@@ -174,6 +174,51 @@ fn record_trigger(selection: &mut String, name: &str) -> bool {
     true
 }
 
+// GPUI reports a modifier family. The platform backend identifies its side.
+fn held_triggers(
+    mods: Modifiers,
+    down: impl Fn(&str) -> bool,
+) -> impl Iterator<Item = &'static str> {
+    TRIGGERS.iter().filter_map(move |&(name, _)| {
+        let held = match crate::config::trigger_modifier(name) {
+            Some("fn") => mods.function,
+            Some("ctrl") => mods.control,
+            Some("alt") => mods.alt,
+            Some("cmd") => mods.platform,
+            Some("shift") => mods.shift,
+            _ => false,
+        };
+        (held && down(name)).then_some(name)
+    })
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_trigger(
+    mods: Modifiers,
+    previous: &str,
+    down: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    if mods.platform || mods.function {
+        return None;
+    }
+    let keys: Vec<_> = held_triggers(mods, down).collect();
+    match keys.as_slice() {
+        // AltGr layouts send a synthetic left Ctrl around right Alt.
+        ["right-alt", "left-control"] | ["left-control", "right-alt"]
+            if matches!(previous, "" | "left-control" | "right-alt") =>
+        {
+            Some("right-alt")
+        }
+        ["left-control"] if previous == "right-alt" && mods == Modifiers::control() => {
+            Some("right-alt")
+        }
+        [key] if mods.number_of_modifiers() == 1 && (previous.is_empty() || previous == *key) => {
+            Some(*key)
+        }
+        _ => None,
+    }
+}
+
 impl Settings {
     pub(super) fn focus_sector(&mut self, i: usize) {
         self.ui.selected = Some(i);
@@ -615,6 +660,10 @@ impl Settings {
         }
     }
     pub(super) fn close(&mut self) {
+        #[cfg(target_os = "windows")]
+        if self.ui.sheet == Some(Sheet::Trigger) {
+            self.ui.recorder = Default::default();
+        }
         if self.ui.sheet == Some(Sheet::Update) {
             if self.ui.updater.installing() {
                 return;
@@ -752,6 +801,20 @@ impl Settings {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    pub(super) fn reject_trigger(&mut self) {
+        self.close();
+        self.open(Sheet::Message("请单独按下 Ctrl、Alt、Shift 或鼠标中键。"));
+    }
+
+    pub(super) fn commit_trigger(&mut self, cx: &mut Cx) {
+        if self.ui.sheet == Some(Sheet::Trigger) && !self.ui.query.is_empty() {
+            self.cfg.trigger = std::mem::take(&mut self.ui.query);
+            self.close();
+            self.save(cx);
+        }
+    }
+
     pub(super) fn modifiers_changed(
         &mut self,
         event: &ModifiersChangedEvent,
@@ -763,42 +826,40 @@ impl Settings {
         }
         let mods = event.modifiers;
         if !mods.modified() {
-            if !self.ui.query.is_empty() {
-                self.cfg.trigger = std::mem::take(&mut self.ui.query);
-                self.close();
-                self.save(cx);
-            }
+            self.commit_trigger(cx);
             return;
         }
-        // GPUI reports the modifier family. The platform backend retains
-        // physical left/right information, including the dedicated Fn key.
-        for &(name, _) in TRIGGERS {
-            let down = match name {
-                "fn" => mods.function,
-                "left-control" | "right-control" => mods.control,
-                "left-alt" | "right-alt" => mods.alt,
-                "left-command" | "right-command" => mods.platform,
-                "left-shift" | "right-shift" => mods.shift,
-                _ => false,
-            };
-            if down && platform::poll(name, &[]).is_ok_and(|state| state.trigger) {
-                #[cfg(target_os = "macos")]
-                if !record_trigger(&mut self.ui.query, name) {
-                    self.open(Sheet::Message("触发键最多只能使用 5 个修饰键。"));
+        #[cfg(target_os = "windows")]
+        {
+            // Read the same queued key state as GPUI. An asynchronous poll can
+            // already see key-up while we're still handling a short key-down.
+            if let Some(key) = windows_trigger(mods, &self.ui.query, platform::recording_key_down) {
+                self.ui.query = key.into();
+            } else {
+                self.reject_trigger();
+            }
+            cx.notify();
+        }
+        #[cfg(not(target_os = "windows"))]
+        for name in held_triggers(mods, |name| {
+            platform::poll(name, &[]).is_ok_and(|state| state.trigger)
+        }) {
+            #[cfg(target_os = "macos")]
+            if !record_trigger(&mut self.ui.query, name) {
+                self.open(Sheet::Message("触发键最多只能使用 5 个修饰键。"));
+                cx.notify();
+                return;
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                if !self.ui.query.is_empty() && self.ui.query != name {
+                    self.open(Sheet::Message("请按下一个修饰键作为触发键。"));
                     cx.notify();
                     return;
                 }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    if !self.ui.query.is_empty() && self.ui.query != name {
-                        self.open(Sheet::Message("请按下一个修饰键作为触发键。"));
-                        cx.notify();
-                        return;
-                    }
-                    self.ui.query = name.to_string();
-                }
-                cx.notify();
+                self.ui.query = name.to_string();
             }
+            cx.notify();
         }
     }
 
@@ -859,6 +920,13 @@ impl Settings {
             return;
         }
         if let Some(sheet) = self.ui.sheet {
+            #[cfg(target_os = "windows")]
+            if sheet == Sheet::Trigger {
+                cx.stop_propagation();
+                self.reject_trigger();
+                cx.notify();
+                return;
+            }
             #[cfg(target_os = "macos")]
             if sheet == Sheet::Trigger && matches!(k, "delete" | "backspace") {
                 cx.stop_propagation();
@@ -976,9 +1044,62 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, Config, GestureBinding, GestureEdit, GestureKind, MAX_SLOTS, add_sector,
-        can_remove_sector, neighbour, submit_gesture,
+        Action, Config, GestureBinding, GestureEdit, GestureKind, MAX_SLOTS, Modifiers, add_sector,
+        can_remove_sector, neighbour, submit_gesture, windows_trigger,
     };
+
+    #[test]
+    fn windows_trigger_preserves_the_physical_side_of_each_modifier() {
+        for (mods, sides) in [
+            (Modifiers::control(), ["left-control", "right-control"]),
+            (Modifiers::alt(), ["left-alt", "right-alt"]),
+            (Modifiers::shift(), ["left-shift", "right-shift"]),
+        ] {
+            for name in sides {
+                let down = |key: &str| key == name;
+                assert_eq!(windows_trigger(mods, "", down), Some(name));
+                assert_eq!(windows_trigger(mods, name, down), Some(name));
+                assert!(crate::config::valid_trigger(name));
+            }
+            assert_eq!(windows_trigger(mods, "", |_| false), None);
+            assert_eq!(windows_trigger(mods, "", |_| true), None);
+        }
+    }
+
+    #[test]
+    fn windows_trigger_rejects_an_unsupported_or_second_modifier() {
+        let both = Modifiers {
+            shift: true,
+            ..Modifiers::control()
+        };
+        assert_eq!(
+            windows_trigger(both, "right-control", |k| k.starts_with("right-")),
+            None
+        );
+        assert_eq!(
+            windows_trigger(Modifiers::control(), "", |k| k == "left-shift"),
+            None
+        );
+        assert_eq!(windows_trigger(Modifiers::windows(), "", |_| true), None);
+        assert_eq!(windows_trigger(Modifiers::function(), "", |_| true), None);
+    }
+
+    #[test]
+    fn windows_altgr_records_right_alt_even_if_left_ctrl_is_released_last() {
+        let both = Modifiers {
+            alt: true,
+            ..Modifiers::control()
+        };
+        let paired = |k: &str| matches!(k, "left-control" | "right-alt");
+        assert_eq!(
+            windows_trigger(both, "left-control", paired),
+            Some("right-alt")
+        );
+        assert_eq!(
+            windows_trigger(Modifiers::control(), "right-alt", paired),
+            Some("right-alt")
+        );
+    }
 
     #[test]
     fn remove_only_explicitly_selected_bindings() {

@@ -10,7 +10,7 @@ pub struct Screen {
 
 #[derive(Clone, Debug, Default)]
 pub struct Input {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub preview_only: bool,
     /// Set only on a dispatched shortcut edge (including allowed auto-repeat).
     /// Physical state and key-up samples never select an action.

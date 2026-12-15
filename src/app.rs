@@ -176,7 +176,16 @@ impl Settings {
                 if !s.demo {
                     s.ready = platform::status().is_ok();
                 }
-                s.monitor = None;
+                #[cfg(not(target_os = "windows"))]
+                {
+                    s.monitor = None;
+                }
+                // Windows decides whether to preview at key-down. Keep both
+                // hooks installed across focus changes so the first press lands.
+                #[cfg(target_os = "windows")]
+                if let Some(m) = s.monitor.as_mut() {
+                    m.cancel();
+                }
                 s.engine.suspend();
             }
             cx.notify();
@@ -371,13 +380,13 @@ impl Settings {
                         }
                         cx.notify();
                     }
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
                     let paused = s.active
                         && (!s.cfg.radial
                             || s.recording.is_some()
                             || s.ui.editing()
                             || s.drag.is_some());
-                    #[cfg(not(target_os = "macos"))]
+                    #[cfg(target_os = "linux")]
                     let paused = s.active;
                     if !s.cfg.enabled || paused || !s.ready {
                         if s.monitor.take().is_some() {
@@ -412,6 +421,17 @@ impl Settings {
                         let monitor = s.monitor.as_mut().unwrap();
                         let mut visual = None;
                         for input in monitor.samples(&s.cfg)? {
+                            // Keep idle mouse and touch samples in settings
+                            // out of the global drag and gesture handlers.
+                            #[cfg(target_os = "windows")]
+                            let input = if s.active {
+                                platform::Input {
+                                    preview_only: true,
+                                    ..input
+                                }
+                            } else {
+                                input
+                            };
                             visual = s.engine.tick(&s.cfg, input)?;
                             if s.engine.blocked() {
                                 monitor.cancel();

@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod app;
 mod automation;
 mod config;
@@ -35,6 +37,16 @@ fn main() -> Result<()> {
     platform::init_dpi();
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
+    #[cfg(windows)]
+    if !matches!(args.as_slice(), [] | ["--demo" | "--preview"]) {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+
+        // CLI only. AttachConsole never creates a console and keeps redirected
+        // handles supplied via STARTF_USESTDHANDLES (including the updater's pipe).
+        unsafe {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
     match args.as_slice() {
         ["--version" | "-V"] => println!("Xoop {}", env!("CARGO_PKG_VERSION")),
         ["--help" | "help" | "-h"] => println!(

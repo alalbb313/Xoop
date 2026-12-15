@@ -177,6 +177,9 @@ pub struct Binding {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub bypass_trigger_key: bool,
+    /// Constrain a detached Cmd (Windows logo) modifier to its left key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_command: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<crate::custom::ActionSettings>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -191,6 +194,7 @@ impl Default for Binding {
             cycle: None,
             name: None,
             bypass_trigger_key: false,
+            left_command: false,
             settings: None,
             cycle_settings: Vec::new(),
         }
@@ -198,6 +202,22 @@ impl Default for Binding {
 }
 
 impl Binding {
+    fn screen_shortcuts() -> impl Iterator<Item = Self> {
+        [
+            ("cmd+ctrl+right", Action::Next),
+            ("cmd+ctrl+left", Action::Prev),
+        ]
+        .into_iter()
+        .filter(|_| cfg!(any(target_os = "macos", target_os = "windows")))
+        .map(|(key, action)| Self {
+            key: key.into(),
+            action,
+            bypass_trigger_key: true,
+            left_command: true,
+            ..Self::default()
+        })
+    }
+
     pub fn settings_at(&self, index: usize) -> Option<&crate::custom::ActionSettings> {
         if self.cycle.is_some() {
             self.cycle_settings.get(index)?.as_ref()
@@ -230,6 +250,7 @@ impl Binding {
         }
         self.key = keys.join("+");
         self.bypass_trigger_key = !self.bypass_trigger_key;
+        self.left_command = false;
     }
 }
 
@@ -362,6 +383,8 @@ pub struct Config {
     pub dark: bool,
     pub cycles: Vec<Vec<Action>>,
     pub outer_padding: Option<[u32; 4]>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub screen_shortcuts_added: bool,
     pub bindings: Vec<Binding>,
 }
 impl Default for Config {
@@ -440,6 +463,8 @@ impl Default for Config {
             dark: false,
             cycles: CYCLES.map(|a| a.to_vec()).to_vec(),
             outer_padding: None,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            screen_shortcuts_added: true,
             bindings: [
                 ("space", Maximize, None),
                 ("enter", Center, None),
@@ -460,6 +485,7 @@ impl Default for Config {
                 cycle: slot.map(|i: usize| CYCLES[i].to_vec()),
                 ..Default::default()
             })
+            .chain(Binding::screen_shortcuts())
             .collect(),
         }
     }
@@ -501,6 +527,16 @@ impl Config {
             }
         }
         let mut cfg = Self::deserialize(&raw)?;
+        // Upgrade existing profiles once. An existing assignment wins, and a
+        // shortcut the user later removes must stay removed on the next launch.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if raw.get("screen_shortcuts_added").is_none() {
+            for binding in Binding::screen_shortcuts() {
+                if cfg.conflict_for(usize::MAX, &binding).is_none() {
+                    cfg.bindings.push(binding);
+                }
+            }
+        }
         if !cfg.icon_unlocked(cfg.icon) {
             cfg.icon = 0;
         }
@@ -595,6 +631,10 @@ impl Config {
         );
         let mut keys = std::collections::HashSet::new();
         for b in &self.bindings {
+            ensure!(
+                !b.left_command || (b.bypass_trigger_key && b.key.split('+').any(|k| k == "cmd")),
+                "左侧 Command 或 Win 限定需要包含该键的独立快捷键"
+            );
             ensure!(
                 b.settings
                     .iter()
@@ -838,16 +878,41 @@ impl Config {
                     && binding_identity(&b.key, bypass).as_ref() == Some(&keys)
                 {
                     b.key.clear();
+                    b.left_command = false;
                 }
             }
         }
         self.bindings[index].key = key;
+        self.bindings[index].left_command = false;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn existing_profiles_gain_free_screen_shortcuts_once() {
+        let old = serde_json::json!({
+            "bindings": [
+                {"key":"right","action":"right-half"},
+                {"key":"ctrl+left+cmd","action":"center","bypass_trigger_key":true}
+            ],
+            "times_looped": 57
+        });
+        let mut cfg = Config::from_profile(&old.to_string()).unwrap();
+        assert_eq!(cfg.times_looped, 57);
+        assert_eq!(cfg.bindings.len(), 3);
+        assert_eq!(cfg.bindings[0].action, Action::Right);
+        assert_eq!(cfg.bindings[1].action, Action::Center);
+        let b = cfg.bindings.pop().unwrap();
+        assert_eq!(b.action, Action::Next);
+        assert!(b.bypass_trigger_key && b.left_command);
+        assert_eq!(b.effective_keys("left-alt"), ["cmd", "ctrl", "right"]);
+        let saved = serde_json::to_string(&cfg).unwrap();
+        assert_eq!(Config::from_profile(&saved).unwrap().bindings, cfg.bindings);
+    }
 
     #[test]
     fn classic_is_the_only_initial_icon_and_unlocks_require_completed_loops() {

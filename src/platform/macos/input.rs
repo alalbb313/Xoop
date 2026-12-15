@@ -413,6 +413,19 @@ fn pair_bits(mask: Flags) -> u64 {
     }
 }
 
+fn only_left_command(raw: Flags, down: impl Fn(u16) -> bool) -> bool {
+    let Some((right, left, mask, left_bit)) = modifier_codes("left-command") else {
+        return false;
+    };
+    let sides = raw.0 & pair_bits(mask);
+    if sides != 0 {
+        return sides == left_bit;
+    }
+    // Some devices provide only the combined Command flag. Never guess a
+    // side if neither physical key (or both) can be identified as pressed.
+    raw.contains(mask) && down(left) && !down(right)
+}
+
 // Requesting both physical sides explicitly should still require two keys
 // when matching an ordinary left or right trigger is side-independent.
 fn exact_side(cfg: &Config, key: &str) -> bool {
@@ -630,6 +643,28 @@ struct Shortcut {
     reverse: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct DetachedModifiers {
+    required: Flags,
+    left_command: bool,
+}
+
+impl DetachedModifiers {
+    fn new(binding: &Binding, required: Flags) -> Self {
+        Self {
+            required,
+            left_command: binding.bypass_trigger_key
+                && binding.left_command
+                && required.contains(Flags::MaskCommand),
+        }
+    }
+
+    fn held(self, raw: Flags, all: Flags) -> bool {
+        all.contains(self.required)
+            && (!self.left_command || only_left_command(raw, physical_key_down))
+    }
+}
+
 fn repeatable(binding: &Binding) -> bool {
     binding.cycle.is_none()
         && (binding.action.adjusts() || binding.action.focuses() || binding.action == Action::Undo)
@@ -640,6 +675,7 @@ fn repeatable(binding: &Binding) -> bool {
 fn resolve(
     cfg: &Config,
     keys: &[&str],
+    raw: Flags,
     flags: Flags,
     bypass: bool,
     prefix: &mut bool,
@@ -674,6 +710,9 @@ fn resolve(
             && flags == required | Flags::MaskShift
             && !cfg.trigger.split('+').any(|key| key.ends_with("-shift"));
         if required != flags && !backwards {
+            continue;
+        }
+        if bypass && !DetachedModifiers::new(binding, required).held(raw, flags) {
             continue;
         }
         if matched < count {
@@ -786,7 +825,7 @@ struct State {
     pressed: Option<Instant>,
     waiting: Option<CGPoint>,
     pending: Option<Shortcut>,
-    independent: Option<Flags>,
+    independent: Option<DetachedModifiers>,
     active: bool,
     armed: bool,
     origin: CGPoint,
@@ -1023,7 +1062,7 @@ impl State {
 
     fn check_independent(&mut self, flags: Flags, p: CGPoint, now: Instant) {
         if let Some(required) = self.independent
-            && !modifiers(flags, self.function.held).contains(required)
+            && !required.held(flags, modifiers(flags, self.function.held))
         {
             self.finish(p, now);
         }
@@ -1103,6 +1142,8 @@ impl State {
         all: Flags,
         prefix: &mut bool,
     ) -> Option<Shortcut> {
+        let mut lookup =
+            |keys: &[&str], flags, bypass| resolve(&self.cfg, keys, raw, flags, bypass, prefix);
         if (self.active || self.armed) && self.independent.is_none() {
             let extra = if self.middle {
                 all
@@ -1111,16 +1152,16 @@ impl State {
             };
             // A second fast key can overlap the first one's release. Prefer
             // an exact chord before falling back to the newest key alone.
-            if let Some(found) = resolve(&self.cfg, names, extra, false, prefix) {
+            if let Some(found) = lookup(names, extra, false) {
                 return Some(found);
             }
             if !all.is_empty()
-                && let Some(found) = resolve(&self.cfg, names, all, true, prefix)
+                && let Some(found) = lookup(names, all, true)
             {
                 return Some(found);
             }
             if names.len() > 1 {
-                return resolve(&self.cfg, &names[names.len() - 1..], extra, false, prefix);
+                return lookup(&names[names.len() - 1..], extra, false);
             }
             return None;
         }
@@ -1130,11 +1171,11 @@ impl State {
             return None;
         }
         if self.cfg.trigger.is_empty()
-            && let Some(found) = resolve(&self.cfg, names, all, false, prefix)
+            && let Some(found) = lookup(names, all, false)
         {
             return Some(found);
         }
-        resolve(&self.cfg, names, all, true, prefix)
+        lookup(names, all, true)
     }
 
     fn key(
@@ -1279,7 +1320,10 @@ impl State {
                     return false;
                 }
             }
-            self.independent = Some(all);
+            self.independent = Some(DetachedModifiers::new(
+                &self.cfg.bindings[shortcut.index],
+                all,
+            ));
             self.start(false, p, now);
         }
         // While opening, keep the most recent action without restarting the
@@ -1395,7 +1439,7 @@ mod tests {
         assert!(!s.key(event, CGPoint::default(), Instant::now(), |_| false));
         assert!(s.queue.is_empty());
         assert!(route(&mut s, event));
-        assert_eq!(s.independent, Some(Flags::MaskCommand));
+        assert_eq!(s.independent.unwrap().required, Flags::MaskCommand);
         assert_eq!(actions(&s), [1]);
         assert!(send(&mut s, 0, false));
         assert!(s.active);
@@ -1409,6 +1453,69 @@ mod tests {
         assert!(!route(&mut s, down(0, Flags::empty())));
         assert!(route(&mut s, event));
         assert_eq!(actions(&s), [1, 0, 0]);
+    }
+
+    #[test]
+    fn detached_screen_shortcuts_require_left_command_and_keep_trigger_arrows() {
+        let cfg = Config {
+            trigger: "left-command+left-alt".into(),
+            ..Default::default()
+        };
+        let selected = |s: &State| {
+            actions(s)
+                .into_iter()
+                .map(|i| cfg.bindings[i].action)
+                .collect::<Vec<_>>()
+        };
+        let modifiers = Flags::MaskCommand | Flags::MaskControl | Flags::MaskSecondaryFn;
+        for (code, screen, half) in [
+            (123, Action::Prev, Action::Left),
+            (124, Action::Next, Action::Right),
+        ] {
+            for ctrl in [0x01, 0x2000] {
+                let mut s = State::new(&cfg, Duration::from_millis(300));
+                for cmd in [0x10, 0x18] {
+                    assert!(!route(&mut s, down(code, modifiers | Flags(cmd | ctrl))));
+                    assert!(!send(&mut s, code, false));
+                    assert!(!s.active && s.queue.is_empty());
+                }
+                assert!(route(&mut s, down(code, modifiers | Flags(0x08 | ctrl))));
+                assert!(send(&mut s, code, false));
+                let capture = s.independent.unwrap();
+                assert!(!capture.held(modifiers | Flags(0x10 | ctrl), capture.required));
+                assert_eq!(selected(&s), [screen]);
+            }
+            let mut s = State::new(&cfg, Duration::from_millis(300));
+            let trigger = Flags::MaskCommand | Flags::MaskAlternate | Flags(0x28);
+            s.start(false, CGPoint::default(), Instant::now());
+            assert!(route(&mut s, down(code, trigger)));
+            assert!(send(&mut s, code, false));
+            assert!(s.independent.is_none());
+            assert_eq!(selected(&s), [half]);
+        }
+    }
+
+    #[test]
+    fn command_side_prefers_device_flags_and_falls_back_to_physical_keys() {
+        let cmd = Flags::MaskCommand;
+        let no_poll = |_| -> bool { panic!("unexpected poll") };
+        assert!(only_left_command(cmd | Flags(8), no_poll));
+        assert!(!only_left_command(cmd | Flags(16), no_poll));
+        assert!(only_left_command(cmd, |code| code == 55));
+        assert!(!only_left_command(cmd, |code| code == 54));
+        assert!(!only_left_command(cmd, |_| true));
+        assert!(!only_left_command(cmd, |_| false));
+
+        let cfg = Config {
+            bindings: vec![binding("cmd+ctrl+left", Action::Prev, true)],
+            ..Default::default()
+        };
+        let mut s = State::new(&cfg, Duration::from_millis(300));
+        assert!(route(
+            &mut s,
+            down(123, cmd | Flags::MaskControl | Flags(0x11))
+        ));
+        assert_eq!(actions(&s), [0]);
     }
 
     #[test]

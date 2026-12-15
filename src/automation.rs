@@ -194,6 +194,16 @@ pub fn list(cfg: &Config, kind: &str) -> Result<String> {
         }
         "keybinds" => {
             for b in cfg.bindings.iter().filter(|b| !b.key.is_empty()) {
+                let label = if b.left_command {
+                    let cmd = if cfg!(target_os = "windows") {
+                        "左 Win"
+                    } else {
+                        "左 ⌘"
+                    };
+                    key_label(&b.key).replace('⌘', cmd).replace('⌃', "Ctrl")
+                } else {
+                    key_label(&b.key)
+                };
                 writeln!(
                     out,
                     "keybind:{}    {}{}    {}",
@@ -203,7 +213,7 @@ pub fn list(cfg: &Config, kind: &str) -> Result<String> {
                     } else {
                         format!("{} + ", cfg.trigger_name())
                     },
-                    key_label(&b.key),
+                    label,
                     b.action.id()
                 )?;
             }

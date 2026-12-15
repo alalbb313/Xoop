@@ -98,6 +98,7 @@ impl Choice {
 pub(crate) fn legacy_bindings(cfg: &Config) -> bool {
     cfg.bindings
         .iter()
+        .filter(|b| !b.bypass_trigger_key)
         .all(|b| b.cycle.is_none() && !b.key.contains('+'))
 }
 

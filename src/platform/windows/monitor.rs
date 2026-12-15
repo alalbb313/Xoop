@@ -19,6 +19,20 @@ struct Feed {
     edges: shortcuts::Events,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Control,
+    Preview,
+}
+
+// GetForegroundWindow may be NULL while the shell is changing focus. Keep
+// that distinct from an inactive session and pin preview to the initial press.
+#[derive(Clone, Copy)]
+struct Session {
+    owner: HWND,
+    mode: Mode,
+}
+
 struct Router {
     cfg: Config,
     commands: Vec<(VIRTUAL_KEY, String)>,
@@ -28,7 +42,7 @@ struct Router {
     clicks: [Taps; 2],
     swallowed: Vec<VIRTUAL_KEY>,
     chord: shortcuts::Chord,
-    window: HWND,
+    session: Option<Session>,
     feed: Arc<Mutex<Feed>>,
 }
 
@@ -73,6 +87,47 @@ fn trigger_matches(trigger: VIRTUAL_KEY, key: VIRTUAL_KEY, side_dependent: bool)
             ))
 }
 
+fn sided_key(key: VIRTUAL_KEY, scan: u32, extended: bool) -> VIRTUAL_KEY {
+    match key {
+        VK_CONTROL if extended => VK_RCONTROL,
+        VK_CONTROL => VK_LCONTROL,
+        VK_MENU if extended => VK_RMENU,
+        VK_MENU => VK_LMENU,
+        VK_SHIFT if scan == 0x36 => VK_RSHIFT,
+        VK_SHIFT => VK_LSHIFT,
+        _ => key,
+    }
+}
+
+fn preview_surface(own: bool, desktop: bool, class: &str) -> bool {
+    own || desktop || desktop_class(class)
+}
+
+fn command_side_matches(left_only: bool, down: impl Fn(VIRTUAL_KEY) -> bool) -> bool {
+    !left_only || (down(VK_LWIN) && !down(VK_RWIN))
+}
+
+fn window_mode(cfg: &Config, hwnd: HWND) -> Option<Mode> {
+    match target(hwnd) {
+        Ok(t) if !cfg.excluded(&t.app) && !(cfg.ignore_fullscreen && is_fullscreen(&t)) => {
+            Some(Mode::Control)
+        }
+        Err(_) if cfg.radial => {
+            let pid = window_pid(hwnd);
+            let own = pid == std::process::id();
+            let desktop = hwnd.is_null() || hwnd == unsafe { GetDesktopWindow() };
+            if !preview_surface(own, desktop, &class_name(hwnd))
+                || (!cfg.excluded_apps.is_empty()
+                    && process_name(pid).is_some_and(|app| cfg.excluded(&app)))
+            {
+                return None;
+            }
+            Some(Mode::Preview)
+        }
+        _ => None,
+    }
+}
+
 impl Router {
     fn active_trigger(&self) -> VIRTUAL_KEY {
         if self.swallowed.contains(&VK_MBUTTON) {
@@ -107,16 +162,12 @@ impl Router {
         )
     }
 
-    fn eligible(&self) -> bool {
-        if !self.cfg.enabled {
-            return false;
+    fn destination(&self, owner: HWND) -> Option<Session> {
+        let mut mode = window_mode(&self.cfg, owner)?;
+        if mode == Mode::Control && self.cfg.under_pointer {
+            mode = window_mode(&self.cfg, window_at_pointer().ok()?)?;
         }
-        let allowed = |target: Target| {
-            !self.cfg.excluded(&target.app)
-                && (!self.cfg.ignore_fullscreen || !is_fullscreen(&target))
-        };
-        capture(false).is_ok_and(allowed)
-            && (!self.cfg.under_pointer || capture(true).is_ok_and(allowed))
+        Some(Session { owner, mode })
     }
 
     fn event(&mut self, key: VIRTUAL_KEY, down: bool, time: u32) -> bool {
@@ -137,7 +188,7 @@ impl Router {
         if let Some(i) = interrupted {
             if down {
                 if self.cfg.enabled
-                    && !self.window.is_null()
+                    && self.session.is_some()
                     && key != VK_MBUTTON
                     && key != VK_LBUTTON
                 {
@@ -150,7 +201,7 @@ impl Router {
                 self.emit(None, |v| v.left = false);
             } else if key == VK_MBUTTON {
                 self.finish();
-            } else if !self.window.is_null() {
+            } else if self.session.is_some() {
                 self.emit(None, |_| {});
             }
             return true;
@@ -175,7 +226,7 @@ impl Router {
                 }
                 return false;
             }
-            if self.trigger_down || !self.window.is_null() {
+            if self.trigger_down || self.session.is_some() {
                 return false;
             }
             self.began = time;
@@ -186,14 +237,15 @@ impl Router {
             if !self.clicks[usize::from(middle)].press(time, interval) && self.cfg.double_click {
                 return false;
             }
-            if !self.eligible() {
+            let Some(session) = self.destination(unsafe { GetForegroundWindow() }) else {
                 return false;
-            }
-            self.window = unsafe { GetForegroundWindow() };
+            };
+            self.session = Some(session);
             if middle {
                 self.swallowed.push(key);
             }
             self.emit(None, |v| {
+                v.preview_only = session.mode == Mode::Preview;
                 v.trigger = true;
                 v.middle = middle;
                 v.keys.clear();
@@ -205,10 +257,11 @@ impl Router {
             return false;
         }
         if key == VK_LBUTTON {
-            if self.window.is_null()
-                || !self.cfg.pointer_control
+            if !self.cfg.pointer_control
                 || !self.ready(time)
-                || unsafe { GetForegroundWindow() } != self.window
+                || self
+                    .session
+                    .is_none_or(|s| unsafe { GetForegroundWindow() } != s.owner)
             {
                 return false;
             }
@@ -232,13 +285,20 @@ impl Router {
     }
 
     fn command(&mut self, key: VIRTUAL_KEY, time: u32, interval: u32, repeat: bool) -> bool {
-        let active = !self.window.is_null();
+        let active = self.session.is_some();
         let owner = unsafe { GetForegroundWindow() };
-        if active && owner != self.window {
-            if !self.chord.follow_focus || !self.eligible() {
+        if let Some(session) = self.session
+            && owner != session.owner
+        {
+            if session.mode != Mode::Control
+                || !self.chord.follow_focus
+                || self
+                    .destination(owner)
+                    .is_none_or(|s| s.mode != Mode::Control)
+            {
                 return false;
             }
-            self.window = owner;
+            self.session = Some(Session { owner, ..session });
             self.chord.follow_focus = false;
         }
         if key == VK_ESCAPE {
@@ -259,8 +319,16 @@ impl Router {
         let Some(hit) = self.chord.press(&self.cfg, key, name, all, extra, repeat) else {
             return false;
         };
+        let binding = &self.cfg.bindings[hit.index];
+        if !command_side_matches(binding.left_command, pressed)
+            || (binding.bypass_trigger_key && self.session.is_some_and(|s| s.mode == Mode::Preview))
+        {
+            self.chord.release(key, time, interval);
+            return false;
+        }
         if !active {
-            if !self.eligible()
+            let session = self.destination(owner);
+            if session.is_none_or(|s| s.mode != Mode::Control)
                 || !self
                     .chord
                     .activate(key, hit, all, time, interval, self.cfg.double_click)
@@ -269,19 +337,26 @@ impl Router {
                 return false;
             }
             self.began = time;
-            self.window = unsafe { GetForegroundWindow() };
+            self.session = session;
             self.emit(None, |v| {
+                v.preview_only = false;
                 v.trigger = true;
                 v.middle = false;
                 v.keys.clear();
             });
         }
-        let wait = shortcuts::wait(
-            &self.cfg,
-            self.swallowed.contains(&VK_MBUTTON),
-            self.began,
-            time,
-        );
+        // A matched Win+Ctrl+arrow must be claimed on the first key-down or
+        // Windows can switch desktops while we wait for the radial menu.
+        let wait = if binding.bypass_trigger_key && binding.action.changes_screen() {
+            0
+        } else {
+            shortcuts::wait(
+                &self.cfg,
+                self.swallowed.contains(&VK_MBUTTON),
+                self.began,
+                time,
+            )
+        };
         if let Ok(mut feed) = self.feed.lock() {
             let mut input = feed.current.clone();
             if let Ok(point) = cursor() {
@@ -296,22 +371,27 @@ impl Router {
     }
 
     fn finish(&mut self) {
-        if self.window.is_null() {
+        let Some(session) = self.session.take() else {
             return;
-        }
+        };
         // Include motion that both began and ended between UI samples.
-        let cancelled = unsafe { GetForegroundWindow() } != self.window
-            && !(self.chord.follow_focus && self.eligible());
+        let owner = unsafe { GetForegroundWindow() };
+        let cancelled = owner != session.owner
+            && !(session.mode == Mode::Control
+                && self.chord.follow_focus
+                && self
+                    .destination(owner)
+                    .is_some_and(|s| s.mode == Mode::Control));
         self.emit(None, |v| {
             if cancelled {
                 v.keys = vec!["escape".into()]
             }
         });
-        self.window = null_mut();
         self.chord.reset();
         self.emit(None, |v| {
             v.trigger = false;
             v.middle = false;
+            v.preview_only = false;
             v.keys.clear();
         });
     }
@@ -325,7 +405,11 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
         if event.flags & LLKHF_INJECTED == 0
             && route(|r| {
                 r.event(
-                    event.vkCode as u16,
+                    sided_key(
+                        event.vkCode as u16,
+                        event.scanCode,
+                        event.flags & LLKHF_EXTENDED != 0,
+                    ),
                     matches!(msg as u32, WM_KEYDOWN | WM_SYSKEYDOWN),
                     event.time,
                 )
@@ -402,7 +486,7 @@ fn listen(
         feed,
         swallowed: vec![],
         chord: Default::default(),
-        window: null_mut(),
+        session: None,
         trigger_down: false,
         began: 0,
         clicks: Default::default(),
@@ -419,7 +503,7 @@ fn listen(
                 route(|r| {
                     // The UI already cleared its session. Never post a final
                     // command here, but keep consuming already claimed key-ups.
-                    r.window = null_mut();
+                    r.session = None;
                     r.chord.reset();
                     false
                 });
@@ -509,6 +593,7 @@ impl Monitor {
             .map_err(|_| anyhow::anyhow!("快捷键监听异常"))?;
         let mut samples = feed.edges.take();
         latest.trigger = feed.current.trigger;
+        latest.preview_only = latest.trigger && feed.current.preview_only;
         latest.middle = feed.current.middle;
         latest.keys.clone_from(&feed.current.keys);
         if latest.trigger {
@@ -537,6 +622,63 @@ impl Drop for Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_settings_and_shell_surfaces_fall_back_to_preview() {
+        assert!(preview_surface(true, false, "GPUI"));
+        assert!(preview_surface(false, true, ""));
+        for shell in [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+        ] {
+            assert!(preview_surface(false, false, shell));
+        }
+        for other in ["", "CabinetWClass", "tool window", "Notepad"] {
+            assert!(!preview_surface(false, false, other));
+        }
+    }
+
+    #[test]
+    fn generic_modifier_codes_preserve_the_physical_side() {
+        assert_eq!(sided_key(VK_CONTROL, 0x1d, true), VK_RCONTROL);
+        assert_eq!(sided_key(VK_CONTROL, 0x1d, false), VK_LCONTROL);
+        assert_eq!(sided_key(VK_MENU, 0x38, true), VK_RMENU);
+        assert_eq!(sided_key(VK_MENU, 0x38, false), VK_LMENU);
+        assert_eq!(sided_key(VK_SHIFT, 0x36, false), VK_RSHIFT);
+        assert_eq!(sided_key(VK_SHIFT, 0x2a, false), VK_LSHIFT);
+        assert_eq!(sided_key(VK_RCONTROL, 0, false), VK_RCONTROL);
+        assert_eq!(sided_key(VK_LEFT, 0x4b, true), VK_LEFT);
+    }
+
+    #[test]
+    fn screen_shortcuts_require_left_win_and_preserve_the_trigger_arrows() {
+        use crate::layout::Action;
+        let cfg = Config::default();
+        for (vk, arrow, screen, half) in [
+            (VK_LEFT, "left", Action::Prev, Action::Left),
+            (VK_RIGHT, "right", Action::Next, Action::Right),
+        ] {
+            let all = shortcuts::CTRL | shortcuts::CMD;
+            // Either Ctrl works, including right Ctrl, the default trigger.
+            for extra in [None, Some(shortcuts::CMD)] {
+                let hit = shortcuts::Chord::default()
+                    .press(&cfg, vk, arrow, all, extra, false)
+                    .unwrap();
+                let binding = &cfg.bindings[hit.index];
+                assert_eq!(binding.action, screen);
+                assert!(binding.bypass_trigger_key && binding.left_command);
+                assert!(command_side_matches(binding.left_command, |key| key == VK_LWIN));
+                assert!(!command_side_matches(binding.left_command, |key| key == VK_RWIN));
+                assert!(!command_side_matches(binding.left_command, |_| true));
+            }
+            let hit = shortcuts::Chord::default()
+                .press(&cfg, vk, arrow, shortcuts::CTRL, Some(0), false)
+                .unwrap();
+            assert_eq!(cfg.bindings[hit.index].action, half);
+        }
+    }
+
     #[test]
     fn side_selection_ignores_unrelated_modifiers() {
         assert!(!trigger_matches(VK_RCONTROL, VK_LCONTROL, true));

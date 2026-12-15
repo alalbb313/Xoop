@@ -128,11 +128,42 @@ fn sort_key(name: &str) -> (bool, u16) {
 
 impl Settings {
     pub(in crate::app) fn cancel_recording(&mut self) {
+        #[cfg(target_os = "windows")]
+        if self.ui.sheet == Some(Sheet::Trigger) {
+            // A modifier released in another window must not be committed on return.
+            self.close();
+        }
         if self.recording.take().is_some() {
             self.held.clear();
         }
         self.ui.recorder = Recorder::default();
     }
+    #[cfg(target_os = "windows")]
+    pub(super) fn begin_trigger_recording(&mut self, cx: &mut Cx) {
+        self.cancel_recording();
+        self.monitor = None;
+        self.engine.suspend();
+        // GPUI routes Ctrl-Q and Ctrl-M before the settings key-down handler.
+        // Leave the synthetic modifier-only release to modifiers_changed.
+        let view = cx.weak_entity();
+        self.ui.recorder.interceptor = Some(cx.intercept_keystrokes(move |e, w, app| {
+            if !w.is_window_active() || !e.keystroke.modifiers.modified() {
+                return;
+            }
+            let _ = view.update(app, |s, cx| {
+                if s.ui.sheet == Some(Sheet::Trigger) {
+                    cx.stop_propagation();
+                    if e.keystroke.key == "escape" {
+                        s.close();
+                    } else {
+                        s.reject_trigger();
+                    }
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     fn begin_recording(&mut self, i: usize, pos: Point<Pixels>, cx: &mut Cx) {
         if self.recording == Some(i) || self.ui.key_selection.len() > 1 {
             return;
@@ -225,6 +256,7 @@ impl Settings {
             return;
         }
         candidate.key = keys.join("+");
+        candidate.left_command = false;
         self.apply_binding(i, candidate, cx);
     }
     fn apply_binding(&mut self, i: usize, candidate: Binding, cx: &mut Cx) {
@@ -279,6 +311,7 @@ impl Settings {
         if clear {
             item.key.clear();
             item.bypass_trigger_key = false;
+            item.left_command = false;
         } else {
             item.toggle_link(&self.cfg.trigger);
         }
@@ -327,7 +360,10 @@ impl Settings {
             .rounded(px(8.))
             .hover(move |d| d.bg(hover))
             .when(duplicate, |d| d.opacity(0.5))
-            .children(keys.into_iter().map(|k| self.keycap(k, rec, cx)))
+            .children(
+                keys.into_iter()
+                    .map(|k| self.keycap(k, rec, b.left_command, cx)),
+            )
             .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 s.begin_recording(i, bounds.get().unwrap_or_else(|| e.position()), cx);
@@ -404,7 +440,7 @@ impl Settings {
             self.ui.recorder.monitor = None;
         }
         #[cfg(not(target_os = "macos"))]
-        if self.recording.is_none() {
+        if self.recording.is_none() && self.ui.sheet != Some(Sheet::Trigger) {
             self.ui.recorder.interceptor = None;
         }
         #[cfg(not(target_os = "macos"))]

@@ -92,14 +92,14 @@ impl Tween {
 }
 
 /// A preview must not acquire a different application after a press on
-/// the desktop or on Loop itself. There is intentionally no Target here.
-#[cfg(target_os = "macos")]
+/// the desktop or on Xoop itself. There is intentionally no Target here.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 struct RingOnly {
     gesture: Gesture,
     screen: Rect,
     started: Instant,
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl RingOnly {
     fn new(input: &Input) -> Result<Self> {
         let screens = platform::screens()?;
@@ -162,7 +162,7 @@ impl CommitSource {
 
 #[derive(Default)]
 pub struct Engine {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     ring_only: Option<RingOnly>,
     session: Option<Session>,
     history: HashMap<u64, History>,
@@ -336,25 +336,18 @@ impl Session {
         let work = cfg.padded_work(self.screens[self.screen].work);
         let origin = previous.unwrap_or(self.target.frame);
         self.resolved = if action.changes_screen() {
-            let dest = workspace::screen_for(Some(action), &self.screens, self.screen, self.screen);
-            ensure!(dest != self.screen, "该方向没有其他显示器");
-            let to = cfg.padded_work(self.screens[dest].work);
-            let source = if previous.is_some() {
-                work
-            } else {
-                cfg.padded_work(self.screens[self.origin_screen].work)
-            };
-            self.screen = dest;
-            Some(
-                Rect::new(
-                    to.x + (origin.x - source.x) * to.w / source.w,
-                    to.y + (origin.y - source.y) * to.h / source.h,
-                    origin.w * to.w / source.w,
-                    origin.h * to.h / source.h,
-                )
-                .bounded(to)
-                .rounded(),
+            let (dest, frame) = workspace::move_to_screen(
+                cfg,
+                &self.screens,
+                action,
+                self.origin_screen,
+                self.screen,
+                self.target.frame,
+                previous,
             )
+            .context("该方向没有其他显示器")?;
+            self.screen = dest;
+            Some(frame)
         } else if action == FillAvailableSpace {
             let windows = platform::windows()?;
             Some(
@@ -394,7 +387,7 @@ impl Engine {
         let _ = self.animate(true);
     }
     pub fn cancel(&mut self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             self.ring_only = None;
         }
@@ -430,6 +423,11 @@ impl Engine {
             }
             return Ok(None);
         }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if !input.trigger && (self.ring_only.take().is_some() || input.preview_only) {
+            self.pressed = None;
+            return Ok(None);
+        }
         if self.session.as_ref().is_some_and(|s| s.stroke.is_some())
             || (cfg.enable_gestures
                 && input.touch.is_some()
@@ -438,11 +436,6 @@ impl Engine {
                 && !input.left)
         {
             return self.touch(cfg, input);
-        }
-        #[cfg(target_os = "macos")]
-        if !input.trigger && (self.ring_only.take().is_some() || input.preview_only) {
-            self.pressed = None;
-            return Ok(None);
         }
         if !input.trigger {
             self.pressed = None;
@@ -476,14 +469,15 @@ impl Engine {
             if time.elapsed() < Duration::from_millis(delay.into()) {
                 return Ok(None);
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             {
                 if self.ring_only.is_none() {
-                    if input.preview_only {
+                    if start.preview_only || input.preview_only {
                         self.ring_only = Some(RingOnly::new(start)?);
                     } else {
                         match Session::start(cfg, start, false) {
                             Ok(session) => self.session = Some(session),
+                            #[cfg(target_os = "macos")]
                             Err(e) if e.is::<platform::NoWindow>() => {
                                 self.ring_only = Some(RingOnly::new(start)?)
                             }
@@ -499,7 +493,7 @@ impl Engine {
                     return Ok(visual);
                 }
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             {
                 self.session = Some(Session::start(cfg, start, false)?);
             }
@@ -982,7 +976,7 @@ mod tests {
         assert_eq!(command_choice(Left, None, Some(first), false), first);
     }
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn windowless_preview_never_retargets_or_records_a_resize() {
         let start = Input {
             x: 300.,

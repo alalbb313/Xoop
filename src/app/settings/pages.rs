@@ -1,5 +1,15 @@
 use super::*;
 
+fn windows_modifier_label(name: &str) -> Option<&'static str> {
+    match crate::config::trigger_modifier(name).unwrap_or(name) {
+        "ctrl" => Some("Ctrl"),
+        "alt" => Some("Alt"),
+        "shift" => Some("Shift"),
+        "cmd" => Some("Win"),
+        _ => None,
+    }
+}
+
 fn action_row() -> Div {
     div().flex().gap(px(4.)).p(px(4.)).h(px(38.)).flex_none()
 }
@@ -189,7 +199,16 @@ impl Settings {
         ))
     }
 
-    pub(super) fn trigger_icon(&self, name: &str, size: f32) -> Img {
+    pub(super) fn trigger_icon(&self, name: &str, size: f32) -> AnyElement {
+        if cfg!(target_os = "windows")
+            && let Some(label) = windows_modifier_label(name)
+        {
+            let font_size = if size < 13. { 9.5 } else { size };
+            return center()
+                .text_size(px(font_size))
+                .child(label)
+                .into_any_element();
+        }
         let (icon, path) = match name {
             "fn" => (
                 "globe",
@@ -213,9 +232,10 @@ impl Settings {
             if self.cfg.dark { 0xf2f2f4 } else { 0x202026 },
             size,
         )
+        .into_any_element()
     }
 
-    pub(super) fn keycap(&self, name: &str, recording: bool, cx: &Cx) -> Div {
+    pub(super) fn keycap(&self, name: &str, recording: bool, left_command: bool, cx: &Cx) -> Div {
         let plate = center()
             .size(px(27.))
             .rounded(px(8.))
@@ -225,7 +245,17 @@ impl Settings {
             .text_size(px(12.))
             .when(recording, |d| d.border_color(self.accent()))
             .when(!recording && name.is_empty(), |d| d.opacity(0.5));
-        if crate::config::MODIFIERS.contains(&name) {
+        if name == "cmd" && left_command && !recording {
+            let plate = plate.w(px(36.)).text_size(px(11.));
+            if cfg!(target_os = "windows") {
+                plate.child("LWin")
+            } else {
+                plate
+                    .gap(px(3.))
+                    .child("左")
+                    .child(self.trigger_icon(name, 12.))
+            }
+        } else if crate::config::MODIFIERS.contains(&name) {
             plate.child(self.trigger_icon(name, 12.))
         } else if !name.is_empty() {
             // Loop uses the keyboard's display character for normal keys.
@@ -449,7 +479,9 @@ impl Settings {
         let current = if editing { &self.ui.query } else { &c.trigger };
         let trigger_keys = Self::trigger_keys(current, c.side_dependent);
         let bound_keys = Self::trigger_keys(&c.trigger, c.side_dependent);
-        let capture = |s: &mut Settings, _: &mut Cx| {
+        let capture = |s: &mut Settings, _cx: &mut Cx| {
+            #[cfg(target_os = "windows")]
+            s.begin_trigger_recording(_cx);
             s.held.clear();
             s.open(Sheet::Trigger);
         };
@@ -469,7 +501,11 @@ impl Settings {
                 cx.notify()
             }));
         if trigger_keys.is_empty() {
-            indicator = indicator.child(if editing { "设置触发键…" } else { "无" });
+            indicator = indicator.child(match (editing, cfg!(target_os = "windows")) {
+                (true, true) => "按 Ctrl、Alt、Shift 或鼠标中键",
+                (true, false) => "设置触发键…",
+                _ => "无",
+            });
         }
         for (i, &key) in trigger_keys.iter().enumerate() {
             if i > 0 {
@@ -1200,8 +1236,25 @@ impl Settings {
 
 #[cfg(test)]
 mod exclusion_tests {
-    use super::{Modifiers, select_rows};
+    use super::{Modifiers, Settings, select_rows, windows_modifier_label};
     use std::collections::BTreeSet;
+
+    #[test]
+    fn windows_trigger_labels_match_linked_shortcut_modifiers() {
+        for (physical, linked, label) in [
+            ("right-control", "ctrl", "Ctrl"),
+            ("left-alt", "alt", "Alt"),
+            ("right-shift", "shift", "Shift"),
+        ] {
+            assert_eq!(windows_modifier_label(physical), Some(label));
+            assert_eq!(windows_modifier_label(linked), Some(label));
+        }
+        assert_eq!(windows_modifier_label("middle-mouse"), None);
+        assert_eq!(
+            Settings::trigger_keys("right-control", true),
+            ["right-control"]
+        );
+    }
 
     #[test]
     fn shift_range_preserves_anchor_and_command_toggles_rows() {

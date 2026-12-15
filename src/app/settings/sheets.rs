@@ -91,7 +91,7 @@ impl Settings {
             Sheet::Trigger => {
                 // Capture modifiers inline in the trigger button. Clicking
                 // elsewhere cancels recording without changing the shortcut.
-                return div().absolute().inset_0().child(
+                let capture =
                     div()
                         .id("cancel-trigger")
                         .size_full()
@@ -99,8 +99,22 @@ impl Settings {
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.close();
                             cx.notify();
-                        })),
+                        }));
+                #[cfg(target_os = "windows")]
+                let capture = capture.on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        if e.modifiers.modified() {
+                            s.reject_trigger();
+                            cx.notify();
+                            return;
+                        }
+                        s.ui.query = "middle-mouse".into();
+                        s.commit_trigger(cx);
+                    }),
                 );
+                return div().absolute().inset_0().child(capture);
             }
             Sheet::Apps => ("排除的应用", self.app_picker(cx)),
             Sheet::Action(_) => unreachable!("the action picker has its own anchored panel"),

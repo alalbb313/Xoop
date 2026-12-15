@@ -88,6 +88,45 @@ pub fn screen_for(
     }
 }
 
+pub fn move_to_screen(
+    cfg: &crate::config::Config,
+    screens: &[Screen],
+    action: Action,
+    window_screen: usize,
+    current: usize,
+    window: Rect,
+    preview: Option<Rect>,
+) -> Option<(usize, Rect)> {
+    // Next/previous start at the window, even when the pointer (and thus the
+    // radial menu) is on a different screen. Repeated taps move the preview.
+    let source = if preview.is_some() {
+        current
+    } else {
+        window_screen
+    };
+    let from = if matches!(action, Next | Prev) {
+        source
+    } else {
+        current
+    };
+    let dest = screen_for(Some(action), screens, from, current);
+    if dest == from {
+        return None;
+    }
+    let frame = preview.unwrap_or(window);
+    let work = cfg.padded_work(screens[source].work);
+    let to = cfg.padded_work(screens[dest].work);
+    let result = Rect::new(
+        to.x + (frame.x - work.x) * to.w / work.w,
+        to.y + (frame.y - work.y) * to.h / work.h,
+        frame.w * to.w / work.w,
+        frame.h * to.h / work.h,
+    )
+    .bounded(to)
+    .rounded();
+    Some((dest, result))
+}
+
 pub fn intersects(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
 }
@@ -136,6 +175,31 @@ pub fn fill(work: Rect, current: Rect, others: impl Iterator<Item = Rect>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn screen_shortcuts_follow_the_window_and_cycle_the_preview() {
+        let cfg = crate::config::Config::default();
+        let screens = [
+            Rect::new(-1200., 0., 1200., 800.),
+            Rect::new(0., 20., 1600., 1000.),
+            Rect::new(1600., 0., 1000., 600.),
+        ]
+        .map(|r| Screen { bounds: r, work: r });
+        let window = Rect::new(-900., 200., 600., 400.);
+        let step = |action, current, previous| {
+            move_to_screen(&cfg, &screens, action, 0, current, window, previous).unwrap()
+        };
+        let (one, a) = step(Next, 2, None);
+        assert_eq!((one, a), (1, Rect::new(400., 270., 800., 500.)));
+        let (two, b) = step(Next, one, Some(a));
+        assert_eq!((two, b), (2, Rect::new(1850., 150., 500., 300.)));
+        assert_eq!(step(Prev, 1, None), (two, b));
+        assert_eq!(step(Next, two, Some(b)), (0, window));
+        assert_eq!(step(Prev, two, Some(b)), (one, a));
+        assert_eq!(
+            move_to_screen(&cfg, &screens[..1], Next, 0, 0, window, None),
+            None
+        );
+    }
     #[test]
     fn clockwise_and_directional_monitors() {
         let mut screens: Vec<_> = [(1, 1), (1, 0), (0, 1), (0, 0)]

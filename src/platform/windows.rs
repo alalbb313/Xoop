@@ -104,6 +104,12 @@ fn pressed(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(key.into()) < 0 }
 }
 
+// Recording runs on GPUI's message thread. Use the state at the time of
+// the modifier message, even if a quick tap has already been released.
+pub fn recording_key_down(name: &str) -> bool {
+    key_code(name).is_some_and(|key| unsafe { GetKeyState(key.into()) < 0 })
+}
+
 pub fn poll(trigger: &str, keys: &[String]) -> Result<Input> {
     let point = cursor()?;
     let trigger_key = key_code(trigger).context("Windows 不支持该触发键")?;
@@ -179,9 +185,14 @@ pub struct Target {
     pid: u32,
 }
 
-fn owner(hwnd: HWND) -> Result<u32> {
+fn window_pid(hwnd: HWND) -> u32 {
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    pid
+}
+
+fn owner(hwnd: HWND) -> Result<u32> {
+    let pid = window_pid(hwnd);
     ensure!(
         pid != 0 && pid != std::process::id(),
         "请选择其他应用的窗口"
@@ -209,27 +220,40 @@ fn frames(hwnd: HWND) -> Result<(Rect, Rect)> {
     Ok((rect(outer), rect(visible)))
 }
 
+fn window_at_pointer() -> Result<HWND> {
+    Ok(unsafe { GetAncestor(WindowFromPoint(cursor()?), GA_ROOT) })
+}
+
 pub fn capture(under_pointer: bool) -> Result<Target> {
     let hwnd = if under_pointer {
-        unsafe { GetAncestor(WindowFromPoint(cursor()?), GA_ROOT) }
+        window_at_pointer()?
     } else {
         unsafe { GetForegroundWindow() }
     };
     target(hwnd)
 }
 
-fn target(hwnd: HWND) -> Result<Target> {
-    let pid = owner(hwnd)?;
+fn class_name(hwnd: HWND) -> String {
     let mut class = [0u16; 128];
     let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
-    let class = String::from_utf16_lossy(&class[..len as usize]);
+    String::from_utf16_lossy(&class[..len as usize])
+}
+
+fn desktop_class(class: &str) -> bool {
+    matches!(
+        class,
+        "WorkerW" | "Progman" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
+}
+
+fn target(hwnd: HWND) -> Result<Target> {
+    let pid = owner(hwnd)?;
+    let class = class_name(hwnd);
     ensure!(
-        !matches!(
-            class.as_str(),
-            "WorkerW" | "Progman" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-        ) && unsafe {
-            IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && hwnd != GetDesktopWindow()
-        },
+        !desktop_class(&class)
+            && unsafe {
+                IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && hwnd != GetDesktopWindow()
+            },
         "当前窗口不支持调整"
     );
     let mut cloaked: u32 = 0;

@@ -58,3 +58,36 @@ fn product_name_version_and_legacy_urls() {
     assert!(current.status.success() && legacy.status.success());
     assert_eq!(current.stdout, legacy.stdout);
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_exe_uses_gui_subsystem() {
+    let exe = std::fs::read(env!("CARGO_BIN_EXE_xoop")).unwrap();
+    let pe = u32::from_le_bytes(exe[0x3c..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&exe[pe..pe + 4], b"PE\0\0");
+    // Both PE32 and PE32+ store Subsystem at offset 68 of the optional header.
+    let offset = pe + 4 + 20 + 68;
+    let subsystem = u16::from_le_bytes(exe[offset..offset + 2].try_into().unwrap());
+    assert_eq!(subsystem, 2, "Xoop must launch without a console window");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_updater_can_read_version_without_a_console() {
+    use std::{os::windows::process::CommandExt, process::Stdio};
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_xoop"))
+        .arg("--version")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        concat!("Xoop ", env!("CARGO_PKG_VERSION"))
+    );
+}
