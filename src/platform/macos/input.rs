@@ -1358,7 +1358,11 @@ impl State {
 mod tests {
     use super::*;
     fn active() -> State {
-        let mut state = State::new(&Config::default(), Duration::from_millis(300));
+        let cfg = Config {
+            trigger: "fn".into(),
+            ..Config::default()
+        };
+        let mut state = State::new(&cfg, Duration::from_millis(300));
         state.active = true;
         state.pressed = Some(Instant::now());
         state
@@ -1438,6 +1442,7 @@ mod tests {
     #[test]
     fn detached_shortcuts_obey_exclusions_and_are_disambiguated_from_normal_bindings() {
         let cfg = Config {
+            trigger: "fn".into(),
             bindings: vec![
                 binding("cmd+a", Action::Left, false),
                 binding("cmd+a", Action::Right, true),
@@ -1684,6 +1689,7 @@ mod tests {
     #[test]
     fn preheld_modifiers_defer_activation_until_an_exact_binding() {
         let cfg = Config {
+            trigger: "fn".into(),
             bindings: vec![binding("ctrl+a", Action::Center, false)],
             ..Default::default()
         };
@@ -1738,6 +1744,45 @@ mod tests {
         assert!(route(&mut s, event));
         assert!(send(&mut s, 0, false));
         assert_eq!(actions(&s), [0]);
+    }
+
+    #[test]
+    fn default_trigger_requires_left_command_and_left_shift_in_either_order() {
+        let cfg = Config::default();
+        let cmd = Flags::MaskCommand | Flags(0x08);
+        let shift = Flags::MaskShift | Flags(0x02);
+        let event = |code, flags| Some((Event::FlagsChanged, code, flags));
+        for (first, a, second, b) in [(55, cmd, 56, shift), (56, shift, 55, cmd)] {
+            let mut chord = Chord::default();
+            assert_eq!(chord.update(&cfg, event(first, a), |_| false), None);
+            assert_eq!(
+                chord.update(&cfg, event(second, a | b), |_| false),
+                Some(true)
+            );
+            assert_eq!(chord.update(&cfg, event(first, b), |_| false), Some(false));
+        }
+        for (command, shift_key) in [(55, 60), (54, 56), (54, 60)] {
+            let held = |code| code == command || code == shift_key;
+            assert_eq!(Chord::default().update(&cfg, None, held), None);
+            assert!(!polled_trigger(&cfg.trigger, 0, false, held).unwrap());
+        }
+        assert!(polled_trigger(&cfg.trigger, (cmd | shift).0, false, |_| false).unwrap());
+    }
+
+    #[test]
+    fn default_trigger_shift_does_not_reverse_arrow_bindings() {
+        let cfg = Config::default();
+        let flags = Flags::MaskCommand | Flags::MaskShift | Flags(0x0a);
+        assert!(!shift(flags, &cfg));
+        let mut s = State::new(&cfg, Duration::from_millis(300));
+        s.start(false, CGPoint::default(), Instant::now());
+        assert!(route(&mut s, down(123, flags | Flags::MaskSecondaryFn)));
+        let sample = s.queue.last().unwrap();
+        assert_eq!(
+            cfg.bindings[sample.binding_index.unwrap()].action,
+            Action::Left
+        );
+        assert!(!sample.shift && !sample.detached);
     }
 
     #[test]

@@ -6,11 +6,11 @@ fn main() {
         return;
     }
 
-    println!("cargo:rerun-if-changed=assets/icons/White.png");
+    println!("cargo:rerun-if-changed=assets/icons/Classic.png");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
 
     // Windows accepts PNG-compressed ICO entries. Keep the original artwork intact.
-    let png = fs::read("assets/icons/White.png").unwrap();
+    let png = fs::read("assets/icons/Classic.png").unwrap();
     assert_eq!(
         &png[16..24],
         &[0, 0, 1, 0, 0, 0, 1, 0],

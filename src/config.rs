@@ -3,7 +3,9 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-// Loop 1.4.2 unlock counts. Xoop places White first and Classic in the 400 slot.
+const PROFILE_VERSION: u32 = 2;
+
+// Loop 1.4.2 release order, from Classic to Loop Master.
 pub const ICON_UNLOCKS: [u32; 13] = [
     0, 25, 50, 100, 200, 400, 500, 1000, 1500, 2000, 2500, 3000, 5000,
 ];
@@ -426,7 +428,7 @@ impl Default for Config {
     fn default() -> Self {
         use Action::*;
         Self {
-            profile_version: 1,
+            profile_version: PROFILE_VERSION,
             double_click: false,
             middle_click: false,
             middle_delay: false,
@@ -479,7 +481,7 @@ impl Default for Config {
             custom_cycle: vec![Left, Right, Maximize],
             enabled: true,
             trigger: if cfg!(target_os = "macos") {
-                "fn"
+                "left-command+left-shift"
             } else {
                 "left-shift+left-alt"
             }
@@ -533,6 +535,16 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Keep earned progress and system-managed state when resetting preferences.
+    pub fn restored_defaults(&self) -> Self {
+        Self {
+            times_looped: self.times_looped,
+            launch_at_login: self.launch_at_login,
+            dark: self.dark,
+            ..Self::default()
+        }
+    }
+
     pub fn path() -> Result<PathBuf> {
         let exe = std::env::current_exe()?;
         let dir = exe.parent().context("缺少程序目录")?;
@@ -559,6 +571,7 @@ impl Config {
 
     fn from_profile(text: &str) -> Result<Self> {
         let mut raw: serde_json::Value = serde_json::from_str(text)?;
+        let saved_icon = raw.get("icon").and_then(serde_json::Value::as_u64);
         // Recover stale or malformed icon data without discarding unrelated preferences.
         for key in ["times_looped", "icon"] {
             if let Some(value) = raw.get_mut(key)
@@ -578,10 +591,15 @@ impl Config {
                 }
             }
         }
-        // Old profiles used slot 5 for White. Keep that selection and all
-        // earned progress while slot 0 follows the new default icon.
-        if raw.get("profile_version").is_none() && cfg.icon == 5 {
-            cfg.icon = 0;
+        // Only 0.0.3 and 0.0.4 interchanged White and Classic. Profiles
+        // without a version already use the original Loop order.
+        if cfg.profile_version == 1 {
+            cfg.icon = match saved_icon {
+                Some(0) if cfg.icon_unlocked(5) => 5,
+                Some(5) => 0,
+                _ => cfg.icon,
+            };
+            cfg.profile_version = PROFILE_VERSION;
         }
         if !cfg.icon_unlocked(cfg.icon) {
             cfg.icon = 0;
@@ -971,7 +989,7 @@ mod tests {
     }
 
     #[test]
-    fn white_is_the_only_initial_icon_and_unlocks_require_completed_loops() {
+    fn classic_is_the_only_initial_icon_and_unlocks_require_completed_loops() {
         let mut cfg = Config::default();
         assert_eq!((cfg.icon, cfg.times_looped), (0, 0));
         assert!(!cfg.notify_unlock);
@@ -1005,7 +1023,7 @@ mod tests {
             assert!(cfg.show_dock);
         }
         let mut cfg = Config::from_profile(r#"{"icon":5,"times_looped":400}"#).unwrap();
-        assert_eq!((cfg.icon, cfg.times_looped), (0, 400));
+        assert_eq!((cfg.icon, cfg.times_looped), (5, 400));
         assert!(cfg.select_icon(5));
         assert_eq!(
             Config::from_profile(&serde_json::to_string(&cfg).unwrap()).unwrap(),
@@ -1013,6 +1031,49 @@ mod tests {
         );
         cfg.times_looped = 399;
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn icon_order_migrates_once_without_resetting_progress_or_shortcuts() {
+        for (text, icon, count) in [
+            (r#"{"icon":0,"times_looped":410}"#, 0, 410),
+            (r#"{"icon":5,"times_looped":410}"#, 5, 410),
+            (
+                r#"{"profile_version":1,"icon":0,"times_looped":399}"#,
+                0,
+                399,
+            ),
+            (
+                r#"{"profile_version":1,"icon":0,"times_looped":400}"#,
+                5,
+                400,
+            ),
+            (
+                r#"{"profile_version":1,"icon":5,"times_looped":402}"#,
+                0,
+                402,
+            ),
+            (
+                r#"{"profile_version":1,"icon":3,"times_looped":101}"#,
+                3,
+                101,
+            ),
+            (
+                r#"{"profile_version":1,"icon":-1,"times_looped":500}"#,
+                0,
+                500,
+            ),
+            (r#"{"profile_version":1,"times_looped":500}"#, 0, 500),
+        ] {
+            let mut raw: serde_json::Value = serde_json::from_str(text).unwrap();
+            raw["trigger"] = "right-control".into();
+            let cfg = Config::from_profile(&raw.to_string()).unwrap();
+            assert_eq!(cfg.profile_version, PROFILE_VERSION);
+            assert_eq!((cfg.icon, cfg.times_looped), (icon, count), "{text}");
+            assert_eq!(cfg.trigger, "right-control");
+            let saved = serde_json::to_string(&cfg).unwrap();
+            assert_eq!(Config::from_profile(&saved).unwrap(), cfg);
+        }
     }
 
     #[test]
@@ -1243,7 +1304,7 @@ mod tests {
         assert_eq!(
             c.trigger,
             if cfg!(target_os = "macos") {
-                "fn"
+                "left-command+left-shift"
             } else {
                 "left-shift+left-alt"
             }
@@ -1252,7 +1313,7 @@ mod tests {
         assert_eq!(
             c.trigger_name(),
             if cfg!(target_os = "macos") {
-                "Fn"
+                "左 ⌘ + 左 Shift"
             } else {
                 "Shift + Alt"
             }
@@ -1265,6 +1326,44 @@ mod tests {
         assert_eq!(old.trigger, "right-control");
         assert!(!old.under_pointer && old.notify_unlock);
         assert_eq!((old.thickness, old.icon, old.times_looped), (22, 3, 133));
+    }
+
+    #[test]
+    fn restore_defaults_keeps_progress_and_system_state_after_reloading() {
+        let current = Config {
+            enabled: false,
+            trigger: "right-control".into(),
+            bindings: vec![],
+            gestures: vec![],
+            excluded_apps: vec!["example.app".into()],
+            under_pointer: false,
+            inspector: false,
+            custom_radial: true,
+            cycles: vec![vec![Action::Left], vec![Action::Right]],
+            custom_frame: [20, 20, 60, 60],
+            thickness: 22,
+            times_looped: 400,
+            icon: 5,
+            launch_at_login: true,
+            dark: false,
+            ..Config::default()
+        };
+        let restored = current.restored_defaults();
+        let saved = serde_json::to_string(&restored).unwrap();
+        let reloaded = Config::from_profile(&saved).unwrap();
+        assert_eq!(
+            reloaded,
+            Config {
+                times_looped: 400,
+                launch_at_login: true,
+                dark: false,
+                ..Config::default()
+            }
+        );
+        assert_eq!(reloaded.icon, 0);
+        assert!(reloaded.icon_unlocked(5));
+        assert!(!reloaded.icon_unlocked(6));
+        assert_eq!(reloaded.restored_defaults(), reloaded);
     }
 
     #[test]

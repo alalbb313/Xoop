@@ -10,12 +10,12 @@ macro_rules! icon_set {
     };
 }
 icon_set!(
-    "White",
+    "Classic",
     "Holo",
     "Rose Pine",
     "Meta Loop",
     "Keycap",
-    "Classic",
+    "White",
     "Black",
     "Daylight",
     "Neon",
@@ -997,14 +997,14 @@ mod tests {
     use super::{ColorEdit, ICONS, LOCKED_MESSAGES, UNLOCKS, icon_bytes, locked_message};
 
     #[test]
-    fn white_is_the_default_and_classic_unlocks_at_400() {
+    fn classic_is_the_default_and_white_unlocks_at_400() {
         let config = crate::config::Config::default();
-        assert_eq!(ICONS[config.icon].0, "AppIcon-White");
+        assert_eq!(ICONS[config.icon].0, "AppIcon-Classic");
         assert_eq!(
             icon_bytes(config.icon),
-            include_bytes!("../../../assets/icons/White.png")
+            include_bytes!("../../../assets/icons/Classic.png")
         );
-        assert_eq!(ICONS[5].0, "AppIcon-Classic");
+        assert_eq!(ICONS[5].0, "AppIcon-White");
         assert_eq!(UNLOCKS[5], 400);
     }
 

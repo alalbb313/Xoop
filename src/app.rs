@@ -650,6 +650,19 @@ impl Settings {
         .detach();
     }
 
+    #[cfg(target_os = "macos")]
+    fn sync_appearance(&mut self, cx: &mut App) {
+        let appearance = (
+            self.cfg.show_dock,
+            self.cfg.icon,
+            self.cfg.hide_menu_bar_icon,
+        );
+        if self.appearance != appearance {
+            status::appearance(&self.cfg, cx);
+            self.appearance = appearance;
+        }
+    }
+
     fn save(&mut self, cx: &mut Context<Self>) {
         self.monitor = None;
         if !self.cfg.enabled {
@@ -659,20 +672,7 @@ impl Settings {
         if !self.demo {
             #[cfg(target_os = "macos")]
             {
-                if self.appearance
-                    != (
-                        self.cfg.show_dock,
-                        self.cfg.icon,
-                        self.cfg.hide_menu_bar_icon,
-                    )
-                {
-                    status::appearance(&self.cfg, cx);
-                    self.appearance = (
-                        self.cfg.show_dock,
-                        self.cfg.icon,
-                        self.cfg.hide_menu_bar_icon,
-                    );
-                }
+                self.sync_appearance(cx);
                 if self.login_enabled != self.cfg.launch_at_login {
                     match status::login_item(Some(self.cfg.launch_at_login)) {
                         Ok(value) => {

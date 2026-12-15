@@ -67,6 +67,13 @@ enum Target {
     Cycle(usize),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum RestoreScope {
+    Keys,
+    Radial,
+    All,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Sheet {
     Action(Target),
     Gesture(Option<usize>),
@@ -77,7 +84,7 @@ enum Sheet {
     Frame,
     Custom,
     Cycle,
-    Restore(Page),
+    Restore(RestoreScope),
     Update,
     Message(&'static str),
 }

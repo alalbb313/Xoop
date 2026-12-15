@@ -238,12 +238,15 @@ fn apply_icon(app: &NSApplication, index: usize, update_finder: bool) {
         }
     }
 
-    // Use the selected catalog image even for White, as Loop does for that icon.
-    // Reverting to the system icon here can show the previous Dock tile.
-    let image = catalog.or_else(|| {
-        let bytes = super::settings::icon_bytes(index);
-        NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))
-    });
+    // Classic uses the system's native rendering, including Tahoe appearances.
+    let image = match catalog {
+        Some(_) if index == 0 => None,
+        Some(icon) => Some(icon),
+        None => {
+            let bytes = super::settings::icon_bytes(index);
+            NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))
+        }
+    };
     // SAFETY: NSApplication retains the image for as long as it is in use.
     unsafe { app.setApplicationIconImage(image.as_deref()) }
 }

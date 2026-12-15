@@ -155,7 +155,7 @@ jobs:
               prefix=.local/linux
               install -Dm755 "$exe" "$prefix/bin/xoop"
               install -Dm644 assets/linux/app.xoop.gpui.desktop "$prefix/share/applications/app.xoop.gpui.desktop"
-              install -Dm644 assets/icons/White.png "$prefix/share/icons/hicolor/256x256/apps/app.xoop.gpui.png"
+              install -Dm644 assets/icons/Classic.png "$prefix/share/icons/hicolor/256x256/apps/app.xoop.gpui.png"
               tar -C "$prefix" -czf dist/xoop-linux-x86_64.tar.gz bin share
               ;;
           esac

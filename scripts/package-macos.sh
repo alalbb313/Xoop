@@ -30,7 +30,6 @@ test "$(lipo -archs "$bin")" = "$arch"
 work=$(mktemp -d "$PWD/.local/package.XXXXXXXX")
 app="$work/Xoop.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$PWD/dist"
-# Older updaters require this exact .icns path. Its contents match AppIcon-White.
 cp assets/macos/AppIcon-Classic.icns assets/macos/Assets.car LICENSE "$app/Contents/Resources/"
 cp "$bin" "$app/Contents/MacOS/Xoop"
 version=$(awk -F '"' '/^version = /{print $2;exit}' Cargo.toml)
@@ -43,10 +42,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>app.loop.gpui</string>
 <key>CFBundleExecutable</key><string>Xoop</string>
 <key>CFBundleIconFile</key><string>AppIcon-Classic</string>
-<key>CFBundleIconName</key><string>AppIcon-White</string>
+<key>CFBundleIconName</key><string>AppIcon-Classic</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleVersion</key><string>5</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleURLTypes</key><array><dict>

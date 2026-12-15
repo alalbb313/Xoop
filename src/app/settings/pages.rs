@@ -993,7 +993,7 @@ impl Settings {
             radial.push(
                 action_row().child(
                     self.panel_button("restore-slots", "Reset radial menu actions", cx, |s, _| {
-                        s.open(Sheet::Restore(Radial))
+                        s.open(Sheet::Restore(RestoreScope::Radial))
                     })
                     .bg(danger)
                     .rounded_t(px(2.)),
@@ -1010,9 +1010,11 @@ impl Settings {
                     .rounded(px(2.)),
             )
             .child(
-                self.panel_button("reset", "重置", cx, |s, _| s.open(Sheet::Restore(Keys)))
-                    .bg(danger)
-                    .rounded_l(px(2.)),
+                self.panel_button("reset", "重置", cx, |s, _| {
+                    s.open(Sheet::Restore(RestoreScope::Keys))
+                })
+                .bg(danger)
+                .rounded_l(px(2.)),
             );
         let permission = self
             .row()
@@ -1080,6 +1082,19 @@ impl Settings {
                     "命令行工具",
                     self.group()
                         .child(self.open_row("xoop 命令", "查看…", cli, cx)),
+                ),
+            )
+            .child(
+                self.group().child(
+                    action_row().child(
+                        self.panel_button(
+                            "restore-defaults",
+                            "恢复默认设置…",
+                            cx,
+                            |s, _| s.open(Sheet::Restore(RestoreScope::All)),
+                        )
+                        .bg(self.tone(0xff3b30, 0xff514b).alpha(0.16)),
+                    ),
                 ),
             )
     }

@@ -348,6 +348,15 @@ impl Settings {
         cx: &mut Cx,
         f: impl Fn(&mut Settings, &mut Cx) + 'static,
     ) -> Stateful<Div> {
+        self.window_button(id, label, cx, move |s, _, cx| f(s, cx))
+    }
+    pub(super) fn window_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        cx: &mut Cx,
+        f: impl Fn(&mut Settings, &mut Window, &mut Cx) + 'static,
+    ) -> Stateful<Div> {
         let hover = self.selection();
         center()
             .id(id)
@@ -357,8 +366,8 @@ impl Settings {
             .rounded(px(8.))
             .hover(move |d| d.bg(hover))
             .child(label.into())
-            .on_click(cx.listener(move |s, _, _, cx| {
-                f(s, cx);
+            .on_click(cx.listener(move |s, _, w, cx| {
+                f(s, w, cx);
                 cx.notify()
             }))
     }

@@ -128,38 +128,50 @@ impl Settings {
             ),
             Sheet::Update => ("软件更新", self.update_sheet(cx)),
             Sheet::Message(msg) => ("Xoop", column().child(msg).child(self.done("好", cx))),
-            Sheet::Restore(page) => {
-                let title = if page == Keys {
-                    "要重置所有快捷键吗？"
-                } else {
-                    "要重置所有环形菜单操作吗？"
+            Sheet::Restore(scope) => {
+                let (title, message, confirm) = match scope {
+                    RestoreScope::Keys => (
+                        "要重置所有快捷键吗？",
+                        "这将重置所有快捷键为默认值。",
+                        "重置",
+                    ),
+                    RestoreScope::Radial => (
+                        "要重置所有环形菜单操作吗？",
+                        "这将重置所有环形菜单操作为默认配置。",
+                        "重置",
+                    ),
+                    RestoreScope::All => (
+                        "恢复默认设置？",
+                        "所有偏好设置将恢复为默认值，包括外观、窗口行为、触发键、快捷键和手势。自定义布局和应用排除列表将被清空。",
+                        "恢复默认设置",
+                    ),
                 };
                 let body = column()
-                    .child(if page == Keys {
-                        "这将重置所有快捷键为默认值。"
-                    } else {
-                        "这将重置所有环形菜单操作为默认配置。"
+                    .child(div().px(px(12.)).line_height(px(20.)).child(message))
+                    .when(scope == RestoreScope::All, |d| {
+                        d.child(
+                            self.caption(if cfg!(target_os = "macos") {
+                                "保留使用次数、已解锁的图标和登录启动设置。"
+                            } else {
+                                "保留使用次数和已解锁的图标。"
+                            })
+                            .px(px(12.)),
+                        )
                     })
                     .child(
                         div()
                             .flex()
-                            .child(self.button("cancel", "取消", cx, |s, _| s.close()))
+                            .gap(px(6.))
                             .child(
-                                self.button("confirm", "重置", cx, move |s, cx| {
-                                    if page == Keys {
-                                        s.ui.key_selection.clear();
-                                        s.cfg.bindings = Config::default().bindings
-                                    } else {
-                                        s.cfg.cycles = Config::default().cycles;
-                                        s.choice = Choice::default();
-                                        s.choice.pointer(Some(0), false, false, &s.cfg);
-                                        s.ui.cycle_step = 0;
-                                    }
-                                    s.ui.selected = None;
-                                    s.close();
-                                    s.save(cx)
+                                self.button("cancel", "取消", cx, |s, _| s.close())
+                                    .bg(self.fill()),
+                            )
+                            .child(
+                                self.window_button("confirm", confirm, cx, move |s, w, cx| {
+                                    s.confirm_restore(scope, w, cx);
                                 })
-                                .text_color(rgb(0xd94a42)),
+                                .bg(self.tone(0xff3b30, 0xff514b).alpha(0.16))
+                                .text_color(self.tone(0xb41f1a, 0xff827c)),
                             ),
                     );
                 (title, body)
@@ -258,6 +270,55 @@ impl Settings {
                 }))
                 .child(card),
         )
+    }
+
+    fn confirm_restore(&mut self, scope: RestoreScope, w: &mut Window, cx: &mut Cx) {
+        self.close();
+        match scope {
+            RestoreScope::Keys => {
+                self.ui.key_selection.clear();
+                self.cfg.bindings = Config::default().bindings;
+            }
+            RestoreScope::Radial => {
+                self.cfg.cycles = Config::default().cycles;
+                self.choice = Choice::default();
+                self.choice.pointer(Some(0), false, false, &self.cfg);
+                self.ui.cycle_step = 0;
+            }
+            RestoreScope::All => {
+                let defaults = self.cfg.restored_defaults();
+                // Commit first so a read-only settings directory cannot leave
+                // the live shortcuts or appearance out of sync with the file.
+                if !self.demo
+                    && let Err(e) = defaults.save()
+                {
+                    self.error = Some(format!("无法恢复默认设置 • {e}"));
+                    return;
+                }
+                let resize = !self.cfg.inspector && defaults.inspector;
+                self.monitor = None;
+                self.engine.suspend();
+                self.held.clear();
+                self.cfg = defaults;
+                self.error = None;
+                self.ui = Ui {
+                    expanded: self.ui.expanded,
+                    ..Ui::default()
+                };
+                self.choice = Choice::default();
+                self.choice.pointer(Some(0), false, false, &self.cfg);
+                #[cfg(target_os = "macos")]
+                if !self.demo {
+                    self.sync_appearance(cx);
+                }
+                if resize {
+                    w.resize(size(px(WIDTH), w.viewport_size().height));
+                }
+                return;
+            }
+        }
+        self.ui.selected = None;
+        self.save(cx);
     }
 
     fn padding_sheet(&self, cx: &mut Cx) -> Div {
