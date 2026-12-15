@@ -1,5 +1,16 @@
 # Xoop 构建和验证记录
 
+## 0.0.5
+
+[GitHub Actions](https://github.com/alalbb313/Xoop/actions/runs/49637020875) 从 `33a7ca0` 构建并发布了 [0.0.5 正式版](https://github.com/alalbb313/Xoop/releases/tag/v0.0.5)。Windows x64、Linux x86-64 和 Intel Mac 运行原生测试，Apple Silicon 包在 Intel Mac 上交叉编译，ARM64 测试另在本机运行。
+
+- 本机通过 142 项单元测试和 4 项命令行测试。模拟 macOS 事件验证了左 Command 和左 Shift 的两种按键顺序、左右键区分、松键结束和方向键正向循环。保留了 Fn 单独作为触发键的测试。未用实体键盘做全局触发测试。
+- 在隔离的 macOS 设置窗口中核对新配置、旧配置升级、恢复默认设置和重开后的状态。恢复后显示左 ⌘ + 左 ⇧，升级保留自定义组合。取消恢复或模拟写入失败时，原配置文件内容不变。
+- 实测未满 400 次时 White 保持锁定，恢复设置后仍保留已获得的解锁进度。依次选择 Classic、White、Classic 时，程序坞和访达跟随切换，三次菜单栏图标截图一致。White 加载完成后，11 种尺寸的渲染结果均与 Loop 1.4.2 一致。
+- Linux 在 Blink 中通过 113 项单元测试，托盘协议另在独立 D-Bus 会话中测试。Windows EXE 的主图标和 Linux 压缩包内的桌面图标均与 Classic 原图一致。未在 Windows 或 Linux 实机桌面目视核对任务栏和托盘。
+
+回下载的五个发行文件均通过 GitHub 和 SHA256SUMS 双重校验。两种 macOS 架构的签名、版本、默认快捷键和轮盘动作均已核对。使用 0.0.4 更新模块读取最新正式版，验证四个目标的文件选择、大小和摘要，并在两种 macOS 架构下验证解压及签名匹配。测试没有替换本机安装。
+
 ## 0.0.4
 
 [GitHub Actions](https://github.com/alalbb313/Xoop/actions/runs/49630602726) 从 `0c5a40f` 构建四个目标并发布 [0.0.4 正式版](https://github.com/alalbb313/Xoop/releases/tag/v0.0.4)。Windows x64、Linux x86-64 和 Intel Mac 运行原生测试，ARM64 在 Intel Mac 上交叉编译，ARM64 测试另在本机 Apple Silicon 上执行。
