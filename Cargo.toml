@@ -14,6 +14,9 @@ path = "src/main.rs"
 embed-resource = "3"
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+async-channel = "2.5"
+futures-lite = "2"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["x11", "runtime_shaders", "font-kit"] }
 serde = { version = "1", features = ["derive"] }
@@ -30,18 +33,14 @@ raw-window-handle = "0.6"
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-async-channel = "2.5"
 ksni = { version = "0.3.9", default-features = false, features = ["async-io"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
 x11rb = { version = "0.13", features = ["randr", "shape", "xinput", "xkb"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-futures-lite = "2"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
-windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Pipes", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_Devices_HumanInterfaceDevice"] }
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Pipes", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_Devices_HumanInterfaceDevice"] }
 
 [profile.dev]
 debug = 0
@@ -53,7 +52,7 @@ strip = true
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSString", "NSBundle", "NSUserDefaults", "NSArray", "NSValue", "NSDictionary"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSScreen", "NSAppearance", "NSApplication", "NSAlert", "NSMenu", "NSMenuItem", "NSColor", "NSColorSpace", "NSVisualEffectView", "NSGraphics", "objc2-core-graphics", "objc2-quartz-core", "NSResponder", "NSWindow", "NSView", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSEvent", "block2", "NSControl", "NSImage", "NSColorSampler", "NSBitmapImageRep", "NSImageRep", "objc2-core-foundation", "NSWorkspace", "NSRunningApplication", "NSHapticFeedback", "libc"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSScreen", "NSAppearance", "NSApplication", "NSAlert", "NSMenu", "NSMenuItem", "NSColor", "NSColorSpace", "NSVisualEffectView", "NSGraphics", "NSGraphicsContext", "objc2-core-graphics", "objc2-quartz-core", "NSResponder", "NSWindow", "NSView", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSEvent", "block2", "NSControl", "NSImage", "NSColorSampler", "NSBitmapImageRep", "NSImageRep", "objc2-core-foundation", "NSWorkspace", "NSRunningApplication", "NSHapticFeedback", "libc"] }
 objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "AXUIElement", "AXError", "AXValue", "HIServices", "libc"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber", "CFCGTypes", "CFRunLoop", "CFMachPort", "CFArray"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGWindow", "CGError"] }

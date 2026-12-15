@@ -1,10 +1,37 @@
-//! Windows and Linux tray icons use the macOS menu bar template.
-use image::{ImageFormat, ImageResult, RgbaImage, imageops};
+//! Monochrome macOS menu bar and Windows/Linux tray artwork.
+use image::{ImageFormat, ImageResult, Rgba, RgbaImage, imageops};
+
+// Loop ships 2x and 3x templates only. At 1x, downsampling spreads each
+// one-pixel ring across two translucent pixels. Snap both rims to pixel
+// boundaries and integrate the coverage of the original 45-degree sector.
+fn small_template(shade: u8) -> RgbaImage {
+    const SAMPLES: u32 = 8;
+    RgbaImage::from_fn(16, 16, |x, y| {
+        let mut covered = 0;
+        let offset = |v, step| v as f32 - 8. + (step as f32 + 0.5) / SAMPLES as f32;
+        for dy in 0..SAMPLES {
+            for dx in 0..SAMPLES {
+                let x = offset(x, dx);
+                let y = offset(y, dy);
+                let r2 = x * x + y * y;
+                let sector = x.abs() <= -y * (std::f32::consts::SQRT_2 - 1.);
+                if (9.0..64.0).contains(&r2) && (!(16.0..49.0).contains(&r2) || sector) {
+                    covered += 1;
+                }
+            }
+        }
+        let alpha = (covered * 255 + SAMPLES * SAMPLES / 2) / (SAMPLES * SAMPLES);
+        Rgba([shade, shade, shade, alpha as u8])
+    })
+}
 
 pub fn status_image(size: u32, shade: u8) -> ImageResult<RgbaImage> {
+    if size == 16 {
+        return Ok(small_template(shade));
+    }
     // Both resolutions are from Loop 1.4.2's menubarIcon.imageset. Tint the
     // alpha mask after resampling to avoid coloured fringes on dark themes.
-    let template: &[u8] = if size <= 32 {
+    let template: &[u8] = if size == 32 {
         include_bytes!("../../assets/status.png")
     } else {
         include_bytes!("../../assets/status@3x.png")
@@ -17,7 +44,7 @@ pub fn status_image(size: u32, shade: u8) -> ImageResult<RgbaImage> {
     Ok(image)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn status_png(size: u32, shade: u8) -> ImageResult<Vec<u8>> {
     let mut png = std::io::Cursor::new(Vec::new());
     status_image(size, shade)?.write_to(&mut png, ImageFormat::Png)?;
@@ -55,5 +82,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn one_pixel_strokes_have_solid_centers_at_1x() {
+        let image = status_image(16, 0).unwrap();
+        let row: Vec<_> = image.rows().nth(8).unwrap().map(|pixel| pixel[3]).collect();
+        assert_eq!(row[7], 0);
+        assert!(row[0] > 230 && row[4] > 230);
+        assert!(row[1] < 30 && row[5] < 30);
+        assert!(row.iter().eq(row.iter().rev()));
+        assert_eq!(image[(8, 2)][3], 255);
     }
 }

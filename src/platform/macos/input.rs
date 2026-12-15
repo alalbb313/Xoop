@@ -18,17 +18,42 @@ use std::time::{Duration, Instant};
 pub struct Monitor {
     port: CFRetained<CFMachPort>,
     source: CFRetained<CFRunLoopSource>,
-    state: Rc<RefCell<State>>,
+    tap: Rc<Tap>,
     gestures: Option<touch::Trackpad>,
 }
 
+struct Tap {
+    state: RefCell<State>,
+    wake: async_channel::Sender<()>,
+}
+
+impl Tap {
+    fn dispatch(&self, handle: impl FnOnce(&mut State) -> bool) -> bool {
+        // A nested run loop should pass input through unchanged.
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            return false;
+        };
+        let empty = state.queue.is_empty();
+        let consumed = handle(&mut state);
+        // Only wake for new native events. The hardware poll can also emit
+        // edges, but those are already drained by the current sample.
+        if empty && !state.queue.is_empty() {
+            let _ = self.wake.try_send(());
+        }
+        consumed
+    }
+}
+
 impl Monitor {
-    pub fn new(cfg: &Config, preview: bool) -> Result<Self> {
+    pub fn new(cfg: &Config, preview: bool, wake: async_channel::Sender<()>) -> Result<Self> {
         status()?;
         MainThreadMarker::new().context("全局快捷键需要主线程")?;
         let interval = Duration::from_secs_f64(NSEvent::doubleClickInterval().clamp(0.01, 0.4));
-        let state = Rc::new(RefCell::new(State::new(cfg, interval)));
-        state.borrow_mut().preview = preview;
+        let tap = Rc::new(Tap {
+            state: RefCell::new(State::new(cfg, interval)),
+            wake,
+        });
+        tap.state.borrow_mut().preview = preview;
         let events = [
             Event::KeyDown,
             Event::KeyUp,
@@ -51,7 +76,7 @@ impl Monitor {
                 CGEventTapOptions::Default,
                 mask,
                 Some(handle_event),
-                Rc::as_ptr(&state).cast_mut().cast(),
+                Rc::as_ptr(&tap).cast_mut().cast(),
             )
         }
         .context("无法启用全局快捷键，请检查辅助功能和输入监控权限")?;
@@ -61,12 +86,12 @@ impl Monitor {
         event_loop.add_source(Some(&source), unsafe { kCFRunLoopCommonModes });
         CGEvent::tap_enable(&port, true);
         let gestures = (cfg.enable_gestures && !preview).then(touch::Trackpad::new);
-        state.borrow_mut().filter.fallback =
+        tap.state.borrow_mut().filter.fallback =
             gestures.as_ref().is_some_and(touch::Trackpad::fallback);
         Ok(Self {
             port,
             source,
-            state,
+            tap,
             gestures,
         })
     }
@@ -76,15 +101,15 @@ impl Monitor {
     }
 
     pub fn preview_only(&self) -> bool {
-        self.state.borrow().preview
+        self.tap.state.borrow().preview
     }
 
     pub fn trigger_count(&self) -> u64 {
-        self.state.borrow().trigger_count
+        self.tap.state.borrow().trigger_count
     }
 
     pub fn cancel(&mut self) {
-        let mut state = self.state.borrow_mut();
+        let mut state = self.tap.state.borrow_mut();
         state.reset();
         state.queue.clear();
         state.filter.reset();
@@ -102,7 +127,7 @@ impl Monitor {
         }
         let source = CGEventSourceStateID::CombinedSessionState;
         let point = cursor()?;
-        let mut state = self.state.borrow_mut();
+        let mut state = self.tap.state.borrow_mut();
         if &state.cfg != cfg {
             if state.cfg.trigger != cfg.trigger || state.cfg.side_dependent != cfg.side_dependent {
                 state.chord = Chord::default();
@@ -161,14 +186,14 @@ impl Monitor {
         if !preview && cfg.enable_gestures && cfg.enabled {
             let device = self.gestures.get_or_insert_with(touch::Trackpad::new);
             let titlebar = device.append(cfg, &latest, &mut batch);
-            let mut state = self.state.borrow_mut();
+            let mut state = self.tap.state.borrow_mut();
             state.filter.fallback = device.fallback();
             for delta in batch.iter().filter_map(|input| input.touch) {
                 state.filter.observe(cfg, delta, titlebar);
             }
         } else {
             self.gestures = None;
-            self.state.borrow_mut().filter.reset();
+            self.tap.state.borrow_mut().filter.reset();
         }
         batch.push(latest);
         Ok(batch)
@@ -197,26 +222,30 @@ unsafe extern "C-unwind" fn handle_event(
     ) {
         return event.as_ptr();
     }
-    // SAFETY: Monitor owns this state and the tap only borrows it on the
-    // main thread. A nested run loop should pass input through unchanged.
-    let cell = unsafe { &*data.cast::<RefCell<State>>() };
-    let Ok(mut state) = cell.try_borrow_mut() else {
-        return event.as_ptr();
-    };
+    // SAFETY: Monitor owns this tap on the main thread. Core Graphics
+    // lends the event for the duration of this callback.
+    let tap = unsafe { &*data.cast::<Tap>() };
     let borrowed = unsafe { event.as_ref() };
+    if tap.dispatch(|state| handle_input(state, proxy, kind, borrowed)) {
+        ptr::null_mut()
+    } else {
+        event.as_ptr()
+    }
+}
+
+fn handle_input(
+    state: &mut State,
+    proxy: CGEventTapProxy,
+    kind: Event,
+    borrowed: &CGEvent,
+) -> bool {
     if matches!(kind, Event::ScrollWheel | touch::GESTURE | touch::DOCK) {
-        let state = &mut *state;
-        return if state.cfg.enabled
+        return state.cfg.enabled
             && !state.preview
             && state.cfg.enable_gestures
             && !state.active
             && !state.left
-            && state.filter.handle(&state.cfg, kind, borrowed, proxy)
-        {
-            ptr::null_mut()
-        } else {
-            event.as_ptr()
-        };
+            && state.filter.handle(&state.cfg, kind, borrowed, proxy);
     }
     let cg = Some(borrowed);
     let flags = CGEvent::flags(cg);
@@ -242,7 +271,6 @@ unsafe extern "C-unwind" fn handle_event(
         && matches!(kind, Event::FlagsChanged | Event::KeyDown | Event::KeyUp)
     {
         let code = field(Field::KeyboardEventKeycode) as u16;
-        let state = &mut *state;
         if let Some(held) =
             state
                 .chord
@@ -251,7 +279,7 @@ unsafe extern "C-unwind" fn handle_event(
             state.trigger(false, held, flags, point, now);
         }
         if code == FN_CODE && has_modifier(&state.cfg.trigger, "fn") {
-            return event.as_ptr();
+            return false;
         }
     }
     if state.cfg.trigger == "fn"
@@ -267,7 +295,7 @@ unsafe extern "C-unwind" fn handle_event(
             if let Some(held) = state.modifier.event(pressed) {
                 state.trigger(false, held, flags, point, now);
             }
-            return event.as_ptr();
+            return false;
         }
         // Some keyboards deliver the first shortcut in the same sampling
         // interval as the press. Resolve the physical key before routing it.
@@ -279,7 +307,7 @@ unsafe extern "C-unwind" fn handle_event(
             state.trigger(false, held, flags, point, now);
         }
     }
-    let consume = match kind {
+    match kind {
         Event::FlagsChanged => {
             let code = field(Field::KeyboardEventKeycode) as u16;
             if let Some(down) = modifier_change(&state.cfg, code, flags)
@@ -335,11 +363,6 @@ unsafe extern "C-unwind" fn handle_event(
             )
         }
         _ => false,
-    };
-    if consume {
-        ptr::null_mut()
-    } else {
-        event.as_ptr()
     }
 }
 
@@ -1409,6 +1432,34 @@ mod tests {
             .iter()
             .filter_map(|input| input.binding_index)
             .collect()
+    }
+
+    #[test]
+    fn tap_wakes_on_new_edges_without_waking_itself_on_poll() {
+        let (wake, rx) = async_channel::bounded(1);
+        let tap = Tap {
+            state: RefCell::new(State::new(&Config::default(), Duration::from_millis(300))),
+            wake,
+        };
+        let p = CGPoint::default();
+        assert!(!tap.dispatch(|_| false));
+        assert!(rx.is_empty());
+        assert!(!tap.dispatch(|s| {
+            s.start(false, p, Instant::now());
+            false
+        }));
+        assert_eq!(rx.try_recv(), Ok(()));
+        assert!(tap.dispatch(|s| {
+            s.abort(p);
+            true
+        }));
+        assert!(rx.is_empty());
+        let batch = std::mem::take(&mut tap.state.borrow_mut().queue);
+        assert_eq!(batch.len(), 2);
+        assert!(batch[0].trigger);
+        assert_eq!(batch[1].keys, ["escape"]);
+        tap.state.borrow_mut().emit(p);
+        assert!(rx.is_empty());
     }
 
     #[test]

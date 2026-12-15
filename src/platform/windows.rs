@@ -3,6 +3,7 @@ mod icon;
 pub use icon::set_app_icon;
 mod fullscreen;
 mod monitor;
+pub(crate) mod refresh;
 mod touchpad;
 mod tray;
 use anyhow::{Context, bail, ensure};

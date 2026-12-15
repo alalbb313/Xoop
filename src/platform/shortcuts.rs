@@ -1,5 +1,5 @@
 //! Shared timing and transition rules for the two native shortcut listeners.
-use super::Input;
+use super::{Input, Phase};
 use crate::config::{Binding, Config, MODIFIERS};
 use crate::layout::Action;
 use std::time::{Duration, Instant};
@@ -222,13 +222,21 @@ impl Chord {
 /// Keep only the most recent matched action while waiting for the trigger.
 /// A quick release before the deadline discards it, and sampling never
 /// reissues a previous binding_index.
-#[derive(Default)]
 pub(super) struct Events {
     edges: Vec<Input>,
     pending: Option<(Instant, Input)>,
+    wake: async_channel::Sender<()>,
 }
 
 impl Events {
+    pub fn new(wake: async_channel::Sender<()>) -> Self {
+        Self {
+            edges: Vec::new(),
+            pending: None,
+            wake,
+        }
+    }
+
     pub fn clear(&mut self) {
         self.edges.clear();
         self.pending = None;
@@ -248,7 +256,13 @@ impl Events {
         if !edge.trigger || edge.keys.iter().any(|k| k == "escape") {
             self.pending = None;
         }
+        let notify = edge.touch.is_none_or(|t| t.phase != Phase::Move);
         queue(&mut self.edges, edge);
+        // Only the notification is coalesced. The hook must never wait for
+        // the UI, and the next sample must still see every transition.
+        if notify {
+            let _ = self.wake.try_send(());
+        }
     }
     pub fn dispatch(&mut self, mut input: Input, cfg: &Config, hit: Shortcut, wait: u32) {
         input.binding_index = Some(hit.index);
@@ -417,14 +431,17 @@ mod tests {
             trigger: true,
             ..Default::default()
         };
-        let mut events = Events::default();
+        let (wake, rx) = async_channel::bounded(1);
+        let mut events = Events::new(wake);
         let hit = Shortcut {
             index: 1,
             reverse: false,
         };
         events.dispatch(held.clone(), &cfg, hit, 1000);
         assert!(events.take().is_empty());
+        assert!(rx.is_empty());
         events.push(Input::default());
+        assert_eq!(rx.try_recv(), Ok(()));
         assert!(events.pending.is_none());
         assert!(events.take()[0].binding_index.is_none());
         events.dispatch(held.clone(), &cfg, hit, 1000);
@@ -435,6 +452,46 @@ mod tests {
         assert_eq!(edges[0].binding_index, Some(1));
         assert_eq!(edges[1].binding_index, None);
         assert!(events.take().is_empty());
+    }
+
+    #[test]
+    fn wakeups_coalesce_without_losing_edges_or_waking_on_motion() {
+        let (wake, rx) = async_channel::bounded(1);
+        let mut events = Events::new(wake);
+        events.push(Input {
+            touch: Some(crate::platform::Touch {
+                phase: Phase::Move,
+                fingers: 2,
+                dx: 1.,
+                dy: 0.,
+                zoom: 0.,
+            }),
+            ..Input::default()
+        });
+        assert!(rx.is_empty());
+        let held = Input {
+            trigger: true,
+            ..Input::default()
+        };
+        events.push(held.clone());
+        events.dispatch(
+            held,
+            &Config::default(),
+            Shortcut {
+                index: 0,
+                reverse: false,
+            },
+            0,
+        );
+        events.push(Input::default());
+        assert_eq!(rx.try_recv(), Ok(()));
+        assert!(rx.is_empty());
+        let edges = events.take();
+        assert_eq!(edges.len(), 4);
+        assert!(edges[0].touch.is_some() && edges[1].trigger);
+        assert_eq!(edges[2].binding_index, Some(0));
+        assert!(!edges[3].trigger);
+        assert!(rx.is_empty());
     }
 
     #[test]

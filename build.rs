@@ -6,23 +6,31 @@ fn main() {
         return;
     }
 
-    println!("cargo:rerun-if-changed=assets/icons/Classic.png");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
 
-    // Windows accepts PNG-compressed ICO entries. Keep the original artwork intact.
-    let png = fs::read("assets/icons/Classic.png").unwrap();
-    assert_eq!(
-        &png[16..24],
-        &[0, 0, 1, 0, 0, 0, 1, 0],
-        "expected 256px icon"
-    );
-    let mut ico = vec![
-        0, 0, 1, 0, 1, 0, // ICONDIR, one icon
-        0, 0, 0, 0, 1, 0, 32, 0, // 256 x 256, one plane, 32 bits per pixel
-    ];
-    ico.extend((png.len() as u32).to_le_bytes());
-    ico.extend(22u32.to_le_bytes()); // size of ICONDIR + ICONDIRENTRY
-    ico.extend(png);
+    // Explorer and the default GPUI class icon are resolved before WM_SETICON.
+    // Keep every PNG in group #1 so Windows can select the closest DPI.
+    const SIZES: [u32; 13] = [16, 20, 24, 32, 40, 48, 60, 64, 72, 80, 96, 128, 256];
+    let mut ico = vec![0, 0, 1, 0]; // ICONDIR
+    ico.extend((SIZES.len() as u16).to_le_bytes());
+    let mut payload = Vec::new();
+    let header = 6 + 16 * SIZES.len();
+    for size in SIZES {
+        let path = if size == 256 {
+            "assets/icons/Classic.png".to_owned()
+        } else {
+            format!("assets/icons/{size}/Classic.png")
+        };
+        println!("cargo:rerun-if-changed={path}");
+        let png = fs::read(&path).unwrap();
+        assert_eq!(&png[16..24], &size.to_be_bytes().repeat(2), "{path}");
+        // ICONDIRENTRY encodes 256 as zero for both dimensions.
+        ico.extend([size as u8, size as u8, 0, 0, 1, 0, 32, 0]);
+        ico.extend((png.len() as u32).to_le_bytes());
+        ico.extend(((header + payload.len()) as u32).to_le_bytes());
+        payload.extend(png);
+    }
+    ico.extend(payload);
     fs::write(out.join("xoop.ico"), ico).unwrap();
 
     // GPUI loads the application class icon from resource 1 at startup.

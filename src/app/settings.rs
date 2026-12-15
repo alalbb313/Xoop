@@ -17,12 +17,9 @@ mod pages;
 mod sheets;
 mod theming;
 mod updates;
+use crate::overlay::motion;
 pub(super) use controls::Slider;
 pub(super) use theming::UNLOCKS;
-#[cfg(target_os = "macos")]
-pub(super) use theming::icon_asset;
-pub(super) use theming::icon_bytes;
-pub(crate) mod motion;
 
 // Luminare places a one-point separator after each of the first two columns.
 const NAV: f32 = 240. + 1.;
@@ -105,6 +102,7 @@ pub(super) struct Ui {
     hovering: bool,
     typing: Option<Slider>,
     motion: Option<motion::Motion>,
+    ring_motion: Option<motion::RingMotion>,
     cycle_step: usize,
     view_height: f32,
     picker: Option<sheets::Picker>,
@@ -487,6 +485,8 @@ impl Settings {
     ) -> impl IntoElement + use<> {
         let c = &self.cfg;
         let guide = c.custom_radial && self.page == Radial;
+        let now = std::time::Instant::now();
+        let mut moving = false;
         let mut choice = self.choice;
         if choice.action == Some(Action::Cycle) {
             choice.action = Some(c.custom_cycle[self.ui.cycle_step % c.custom_cycle.len()]);
@@ -545,17 +545,22 @@ impl Settings {
                 .ui
                 .motion
                 .get_or_insert_with(|| motion::Motion::new(frame));
-            let (display, animate) = motion.tick(frame, c.animation);
-            if animate {
-                window.request_animation_frame()
-            }
+            let (display, animate) = motion.frame(frame, c.animation, now, now);
+            moving |= animate;
             stage = stage.child(overlay::preview(c, display));
         } else {
             self.ui.motion = None;
         }
         let center = (w / 2., h / 2.);
         if c.radial && self.page != Preview {
-            stage = stage.child(overlay::ring(c, choice, center));
+            let (ring, turning) = overlay::ring(c, choice, center, &mut self.ui.ring_motion, now);
+            moving |= turning;
+            stage = stage.child(ring);
+        } else {
+            self.ui.ring_motion = None;
+        }
+        if moving {
+            window.request_animation_frame();
         }
         if guide {
             let outer = c.slot_count() - 1;
@@ -670,7 +675,7 @@ impl Render for Settings {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         if self.ui.window_icon != Some(self.cfg.icon) {
-            match platform::set_app_icon(w, icon_bytes(self.cfg.icon)) {
+            match platform::set_app_icon(w, self.cfg.icon) {
                 Ok(()) => self.ui.window_icon = Some(self.cfg.icon),
                 Err(e) => eprintln!("无法设置窗口图标 • {e:#}"),
             }

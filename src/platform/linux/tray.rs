@@ -26,7 +26,7 @@ impl TrayItem {
     }
 
     fn icons(dark: bool) -> Result<Vec<Icon>> {
-        [16, 22, 24, 32, 48, 64]
+        [16, 20, 22, 24, 28, 32, 36, 40, 44, 48, 56, 64]
             .into_iter()
             .map(|size| {
                 let mut data = status_image(size, if dark { 255 } else { 0 })?.into_raw();

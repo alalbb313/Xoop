@@ -6,6 +6,7 @@ mod config;
 mod custom;
 mod engine;
 mod gesture;
+mod icons;
 mod ipc;
 mod layout;
 #[cfg(target_os = "macos")]

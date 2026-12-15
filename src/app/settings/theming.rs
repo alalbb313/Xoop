@@ -1,53 +1,8 @@
 use super::*;
 
 pub(in crate::app) use crate::config::ICON_UNLOCKS as UNLOCKS;
-// A single order for the unlock grid, embedded fallback images and Dock catalog.
-macro_rules! icon_set {
-    ($($name:literal),+ $(,)?) => {
-        const ICONS: [(&str, &[u8]); UNLOCKS.len()] = [
-            $((concat!("AppIcon-", $name), include_bytes!(concat!("../../../assets/icons/", $name, ".png")))),+
-        ];
-    };
-}
-icon_set!(
-    "Classic",
-    "Holo",
-    "Rose Pine",
-    "Meta Loop",
-    "Keycap",
-    "White",
-    "Black",
-    "Daylight",
-    "Neon",
-    "Synthwave Sunset",
-    "Black Hole",
-    "Summer",
-    "Loop Master",
-);
+use crate::icons::icon;
 
-pub(in crate::app) fn icon_bytes(index: usize) -> &'static [u8] {
-    ICONS.get(index).unwrap_or(&ICONS[0]).1
-}
-
-#[cfg(target_os = "macos")]
-pub(in crate::app) fn icon_asset(index: usize) -> &'static str {
-    ICONS.get(index).unwrap_or(&ICONS[0]).0
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn app_image(index: usize, points: f32) -> Img {
-    use std::sync::OnceLock;
-    static CACHE: [OnceLock<Arc<Image>>; 13] = [const { OnceLock::new() }; 13];
-    let cached = CACHE[index].get_or_init(|| {
-        Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            icon_bytes(index).to_vec(),
-        ))
-    });
-    img(cached.clone()).size(px(points))
-}
-
-#[cfg(target_os = "macos")]
 pub(super) fn app_image(index: usize, points: f32) -> Img {
     use std::{cell::RefCell, collections::HashMap};
     type Cache = HashMap<(usize, u32, u8), Arc<RenderImage>>;
@@ -57,16 +12,22 @@ pub(super) fn app_image(index: usize, points: f32) -> Img {
     // moved between displays. Resolve the appropriate AppKit representation
     // once per size and appearance, outside the cache borrow.
     img(move |w: &mut Window, cx: &mut App| {
-        let pixels = (points * w.scale_factor()).round() as u32;
+        let pixels = (points * w.scale_factor()).round().max(1.) as u32;
         let appearance = w.appearance();
         let key = (index, pixels, appearance as u8);
         if let Some(rendered) = ICON_CACHE.with_borrow(|icons| icons.get(&key).cloned()) {
             return Some(Ok(rendered));
         }
 
-        let icon = catalog_icon(index, pixels, appearance)
-            .unwrap_or_else(|| Image::from_bytes(ImageFormat::Png, icon_bytes(index).to_vec()));
-        let rendered = icon
+        #[cfg(target_os = "macos")]
+        let catalog = catalog_icon(index, pixels, appearance);
+        #[cfg(not(target_os = "macos"))]
+        let catalog: Option<Image> = None;
+        let tile = catalog.or_else(|| {
+            let png = icon(index).png(pixels).ok()?;
+            Some(Image::from_bytes(ImageFormat::Png, png.into_owned()))
+        })?;
+        let rendered = tile
             .to_image_data(cx.svg_renderer())
             .map_err(ImageCacheError::from);
         if let Ok(image) = &rendered {
@@ -79,16 +40,16 @@ pub(super) fn app_image(index: usize, points: f32) -> Img {
 
 #[cfg(target_os = "macos")]
 fn catalog_icon(index: usize, pixels: u32, appearance: WindowAppearance) -> Option<Image> {
-    use block2::{RcBlock, StackBlock};
-    use objc2::runtime::Bool;
+    use block2::StackBlock;
+    use objc2::AnyThread;
     use objc2_app_kit::{
         NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAppearanceNameVibrantDark,
         NSAppearanceNameVibrantLight, NSBitmapImageFileType, NSBitmapImageRep,
-        NSCompositingOperation, NSImage,
+        NSCompositingOperation, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
+        NSImageInterpolation,
     };
-    use objc2_core_foundation::{CGRect, CGSize};
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_foundation::{NSDictionary, NSString};
-    use std::cell::Cell;
 
     // SAFETY: These four immutable AppKit constants exist on macOS 13+.
     let name = unsafe {
@@ -100,26 +61,30 @@ fn catalog_icon(index: usize, pixels: u32, appearance: WindowAppearance) -> Opti
         }
     };
     let appearance = NSAppearance::appearanceNamed(name)?;
-    let icon = NSImage::imageNamed(&NSString::from_str(icon_asset(index)))?;
-    let draw = RcBlock::new(move |rect: CGRect| {
-        icon.drawInRect_fromRect_operation_fraction(
+    let tile = NSImage::imageNamed(&NSString::from_str(icon(index).name))?;
+    // Draw once into a bitmap with the exact backing pixel dimensions. A
+    // point-sized NSImage followed by TIFFRepresentation may pick another scale.
+    // SAFETY: AppKit allocates and owns the planes when the pointer is null.
+    let rep = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(), std::ptr::null_mut(), pixels as isize, pixels as isize,
+            8, 4, true, false, NSDeviceRGBColorSpace, 0, 0,
+        )?
+    };
+    let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
+    let rect = CGRect::new(CGPoint::ZERO, CGSize::new(pixels.into(), pixels.into()));
+    appearance.performAsCurrentDrawingAppearance(&StackBlock::new(|| {
+        NSGraphicsContext::saveGraphicsState_class();
+        NSGraphicsContext::setCurrentContext(Some(&context));
+        context.setImageInterpolation(NSImageInterpolation::High);
+        tile.drawInRect_fromRect_operation_fraction(
             rect,
             CGRect::ZERO,
-            NSCompositingOperation::SourceOver,
+            NSCompositingOperation::Copy,
             1.,
         );
-        Bool::YES
-    });
-    let target = NSImage::imageWithSize_flipped_drawingHandler(
-        CGSize::new(pixels.into(), pixels.into()),
-        false,
-        &draw,
-    );
-    let data = Cell::new(None);
-    appearance.performAsCurrentDrawingAppearance(&StackBlock::new(|| {
-        data.set(target.TIFFRepresentation());
+        NSGraphicsContext::restoreGraphicsState_class();
     }));
-    let rep = NSBitmapImageRep::imageRepWithData(data.into_inner()?.as_ref())?;
     // SAFETY: No custom bitmap properties are supplied.
     let png = unsafe {
         rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())?
@@ -265,7 +230,7 @@ impl Settings {
                 };
                 if c.icon_unlocked(i) {
                     cell = cell.child(app_image(i, 66.));
-                    if ICONS[i].0 == "AppIcon-Classic" && tahoe() {
+                    if icon(i).name == "AppIcon-Classic" && tahoe() {
                         cell = cell.child(
                             self.help_dot("支持macOS Tahoe液态玻璃效果")
                                 .right(px(1.))
@@ -994,17 +959,17 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{ColorEdit, ICONS, LOCKED_MESSAGES, UNLOCKS, icon_bytes, locked_message};
+    use super::{ColorEdit, LOCKED_MESSAGES, UNLOCKS, icon, locked_message};
 
     #[test]
     fn classic_is_the_default_and_white_unlocks_at_400() {
         let config = crate::config::Config::default();
-        assert_eq!(ICONS[config.icon].0, "AppIcon-Classic");
+        assert_eq!(icon(config.icon).name, "AppIcon-Classic");
         assert_eq!(
-            icon_bytes(config.icon),
+            &*icon(config.icon).png(256).unwrap(),
             include_bytes!("../../../assets/icons/Classic.png")
         );
-        assert_eq!(ICONS[5].0, "AppIcon-White");
+        assert_eq!(icon(5).name, "AppIcon-White");
         assert_eq!(UNLOCKS[5], 400);
     }
 

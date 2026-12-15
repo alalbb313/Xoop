@@ -1,16 +1,22 @@
+pub(crate) mod motion;
+mod refresh;
 use crate::{config::Config, engine::Visual, gesture::Choice, layout::Rect, platform};
 use anyhow::Result;
 use gpui::{prelude::*, *};
+use motion::{Appearance, Motion, RingMotion};
 use raw_window_handle::HasWindowHandle;
-use std::{
-    f32::consts::{PI, TAU},
-    time::Instant,
-};
+pub(crate) use refresh::Cadence;
+use refresh::{Entrance, Refresh};
+use std::{f32::consts::TAU, time::Instant};
 
 /// Intersect a ray with a rounded square. Tracing both contours lets the
 /// highlighted wedge follow the ring even when its inner corners become square.
 fn contour(angle: f32, half: f32, r: f32) -> (f32, f32) {
-    let (x, y) = (angle.sin(), -angle.cos());
+    let (x, cos) = angle.sin_cos();
+    let y = -cos;
+    if r == half {
+        return (half * x, half * y);
+    }
     let (a, b) = (x.abs(), y.abs());
     let side = half / a.max(b);
     let k = half - r;
@@ -67,7 +73,10 @@ struct Ring {
 impl Ring {
     // A box shadow shades the transparent hole in the middle as well. Blur the
     // annulus instead, using the integrated Gaussian on both sides of its edge.
-    fn shadow(&self, window: &mut Window, bounds: Bounds<Pixels>) {
+    fn shadow(&self, window: &mut Window, bounds: Bounds<Pixels>, strength: f32) {
+        if strength <= 0. {
+            return;
+        }
         let sigma = self.half / 5.;
         let cdf = |d: f32| {
             let z = d / sigma;
@@ -85,7 +94,7 @@ impl Ring {
                     break;
                 }
                 let intensity = if inner { 0.22 } else { 0.185 };
-                let opacity = intensity * (cdf(d + self.thickness) - cdf(d));
+                let opacity = strength * intensity * (cdf(d + self.thickness) - cdf(d));
                 if opacity < 0.002 {
                     break;
                 }
@@ -114,14 +123,39 @@ impl Ring {
         }
     }
 
-    fn paint(&self, window: &mut Window, origin: Point<Pixels>, angle: Option<f32>, color: Accent) {
+    // Trace the two rounded rectangles in opposite directions. Curves keep
+    // subpixel coordinates while scaling, without sampling a 770-point strip.
+    fn paint_base(&self, window: &mut Window, origin: Point<Pixels>, color: Accent) {
+        let mut path = PathBuilder::fill();
+        for (inset, sign) in [(0., 1.), (self.thickness, -1.)] {
+            let h = self.half - inset;
+            let r = (self.radius - inset).max(0.);
+            let k = h - r;
+            let p = |x: f32, y| origin + point(px(sign * x), px(y));
+            path.move_to(p(-k, -h));
+            for (end, corner) in [
+                (p(k, -h), p(h, -k)),
+                (p(h, k), p(k, h)),
+                (p(-k, h), p(-h, k)),
+                (p(-h, -k), p(-k, -h)),
+            ] {
+                path.line_to(end);
+                if r > 0. {
+                    path.arc_to(point(px(r), px(r)), px(0.), false, sign > 0., corner);
+                }
+            }
+            path.close();
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color.diagonal((self.half, self.half), 0.5, 1., 1.));
+        }
+    }
+
+    fn paint_sector(&self, window: &mut Window, origin: Point<Pixels>, angle: f32, color: Accent) {
         let mut path = PathBuilder::fill();
         // A custom layout changes the angle between directions. The original
         // mask still covers exactly 45 degrees around each selected direction.
-        let (first, count, arc) = match angle {
-            Some(angle) => (angle - TAU / 16., 48, TAU / 8.),
-            None => (0., 384, TAU),
-        };
+        let (first, count, arc) = (angle - TAU / 16., 48, TAU / 8.);
         let (mut x0, mut y0, mut x1, mut y1) = (self.half, self.half, -self.half, -self.half);
         for n in 0..=(2 * count + 1) {
             let inside = n > count;
@@ -246,92 +280,36 @@ fn ring_selection(cfg: &Config, choice: Choice) -> Selection {
     }
 }
 
-struct RingMotion {
-    target: Selection,
-    since: Instant,
-    start_scale: f32,
-    scale: f32,
-    start_angle: f32,
-    angle: f32,
-}
-
-impl RingMotion {
-    fn new(target: Selection) -> Self {
-        let scale = if target == Selection::Filled {
-            0.85
-        } else {
-            1.
-        };
-        let angle = if let Selection::Direction(a) = target {
-            a
-        } else {
-            0.
-        };
-        Self {
-            target,
-            since: Instant::now(),
-            start_scale: scale,
-            scale,
-            start_angle: angle,
-            angle,
-        }
-    }
-
-    fn tick(&mut self, target: Selection, animation: usize, now: Instant) -> bool {
-        if target != self.target {
-            self.since = now;
-            self.start_scale = self.scale;
-            self.start_angle = if matches!(self.target, Selection::Direction(_)) {
-                self.angle
-            } else {
-                Self::new(target).angle
-            };
-            self.target = target;
-        }
-        let elapsed = now.duration_since(self.since).as_secs_f32();
-        let scale = if target == Selection::Filled {
-            0.85
-        } else {
-            1.
-        };
-        let duration = match animation {
-            0..=2 => 0.2,
-            3 => 0.15,
-            _ => 0.1,
-        };
-        self.scale = scale + (self.start_scale - scale) * (1. - elapsed / duration).max(0.).powi(2);
-        let mut running = self.start_scale != scale && elapsed < duration;
-        if let Selection::Direction(angle) = target {
-            let delta = (angle - self.start_angle + PI).rem_euclid(TAU) - PI;
-            if animation < 4
-                && delta.abs() < 179_f32.to_radians()
-                && delta.abs() > 0.001
-                && elapsed < 0.2
-            {
-                // Invert the x coordinate of Loop’s (0.22, 1, 0.36, 1)
-                // timing curve, then evaluate its y coordinate.
-                let (mut lo, mut hi) = (0., 1.);
-                for _ in 0..12 {
-                    let t = (lo + hi) * 0.5;
-                    if t * (0.66 + t * (-0.24 + 0.58 * t)) < elapsed / 0.2 {
-                        lo = t;
-                    } else {
-                        hi = t;
-                    }
-                }
-                self.angle = self.start_angle + delta * (1. - (1. - lo).powi(3));
-                running = true;
-            } else {
-                self.angle = angle;
-            }
-        }
-        running
+impl Selection {
+    fn scale(self) -> f32 {
+        if self == Self::Filled { 0.85 } else { 1. }
     }
 }
 
-pub fn ring(cfg: &Config, choice: Choice, center: (f32, f32)) -> Div {
+pub fn ring(
+    cfg: &Config,
+    choice: Choice,
+    center: (f32, f32),
+    animation: &mut Option<RingMotion>,
+    now: Instant,
+) -> (Div, bool) {
+    draw_ring(cfg, choice, center, Appearance::SHOWN, animation, now, now)
+}
+
+fn draw_ring(
+    cfg: &Config,
+    choice: Choice,
+    center: (f32, f32),
+    appearance: Appearance,
+    motion: &mut Option<RingMotion>,
+    changed: Instant,
+    now: Instant,
+) -> (Div, bool) {
     let accent = Accent::new(cfg);
     let selected = ring_selection(cfg, choice);
+    let state = motion.get_or_insert_with(|| RingMotion::new(selected, now));
+    let (scale, angle, moving) = state.frame(selected, cfg.animation, changed, now);
+    let scale = scale * appearance.scale;
     let filled = selected == Selection::Filled;
     let radius = if cfg.radius >= 48 {
         50.
@@ -339,7 +317,6 @@ pub fn ring(cfg: &Config, choice: Choice, center: (f32, f32)) -> Div {
         cfg.radius as f32
     };
     let thickness = cfg.thickness as f32;
-    let animation = cfg.animation;
     let icon = choice
         .action
         .and_then(|a| action_symbol(a, cfg.accent_rgb(), if filled { 17. } else { 20. }));
@@ -348,34 +325,24 @@ pub fn ring(cfg: &Config, choice: Choice, center: (f32, f32)) -> Div {
     } else {
         rgba(0xfafafade)
     };
-    div()
+    let view = div()
         .absolute()
         .left(px(center.0 - 50.))
         .top(px(center.1 - 50.))
         .size(px(100.))
+        .opacity(appearance.opacity)
         .rounded(px(radius))
         .child(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    let (scale, angle) =
-                        window.with_global_id("radial-motion".into(), |id, window| {
-                            window.with_element_state(id, |previous: Option<RingMotion>, window| {
-                                let mut state =
-                                    previous.unwrap_or_else(|| RingMotion::new(selected));
-                                if state.tick(selected, animation, Instant::now()) {
-                                    window.request_animation_frame();
-                                }
-                                ((state.scale, state.angle), state)
-                            })
-                        });
                     let ring = Ring {
                         half: 50. * scale,
                         radius: radius * scale,
                         thickness: thickness * scale,
                     };
                     let bounds = bounds.inset(px(50. - ring.half));
-                    ring.shadow(window, bounds);
+                    ring.shadow(window, bounds, appearance.shadow);
                     let o = bounds.center();
                     let base = if filled {
                         accent
@@ -385,9 +352,9 @@ pub fn ring(cfg: &Config, choice: Choice, center: (f32, f32)) -> Div {
                             end: material,
                         }
                     };
-                    ring.paint(window, o, None, base);
+                    ring.paint_base(window, o, base);
                     if matches!(selected, Selection::Direction(_)) {
-                        ring.paint(window, o, Some(angle), accent);
+                        ring.paint_sector(window, o, angle, accent);
                     }
                     ring.highlight(window, bounds);
                 },
@@ -404,7 +371,8 @@ pub fn ring(cfg: &Config, choice: Choice, center: (f32, f32)) -> Div {
                     .items_center()
                     .child(icon),
             )
-        })
+        });
+    (view, moving)
 }
 
 pub fn preview(cfg: &Config, frame: Rect) -> Div {
@@ -493,15 +461,49 @@ fn preview_panel(cfg: &Config, frame: Rect, native_blur: bool) -> Div {
 }
 
 pub struct Overlay {
-    pub visual: Visual,
-    motion: Option<crate::app::settings::motion::Motion>,
+    visual: Visual,
+    motion: Option<Motion>,
+    ring_motion: Option<RingMotion>,
+    refresh: Refresh,
+    entrance: Entrance,
+    changed: Instant,
     #[cfg(target_os = "macos")]
     material: Option<crate::material::Material>,
     config: Config,
     pub error: Option<String>,
 }
+
+impl Overlay {
+    pub fn cadence(&self) -> Cadence {
+        self.refresh.cadence.clone()
+    }
+
+    pub fn set_visual(&mut self, visual: Visual, cx: &mut Context<Self>) {
+        // A sleeping display link can resume several milliseconds after input.
+        // Start both transitions at the input, so the first frame already moves.
+        self.changed = Instant::now();
+        self.visual = visual;
+        // A faster desktop clock must not insert extra paints between two
+        // deadlines of a slower output. Keep the latest input for that tick.
+        if !self.refresh.pending() {
+            cx.notify();
+        }
+    }
+}
 impl Render for Overlay {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Opening, sector and preview use one timestamp and request at most
+        // one follow-up frame, even when all three transitions are active.
+        let now = Instant::now();
+        let opened = self.entrance.start;
+        self.entrance.begin_frame(now, &self.refresh.cadence);
+        if self.entrance.start != opened && self.changed == opened {
+            // Rebase the initial preview together with the ring. Never rebase
+            // a new gesture or a key command that has already changed it.
+            self.changed = self.entrance.start;
+            self.motion = None;
+        }
+        let mut moving = false;
         let v = self.visual;
         let scale = if cfg!(target_os = "macos") {
             1.
@@ -518,22 +520,20 @@ impl Render for Overlay {
             );
             let motion = self.motion.get_or_insert_with(|| {
                 let (x, y) = dest.center();
-                crate::app::settings::motion::Motion::new(Rect::new(
+                Motion::new(Rect::new(
                     x - dest.w * 0.39,
                     y - dest.h * 0.39,
                     dest.w * 0.78,
                     dest.h * 0.78,
                 ))
             });
-            let (now, animate) = motion.tick(dest, self.config.animation);
-            if animate {
-                window.request_animation_frame();
-            }
-            now
+            let (current, animate) = motion.frame(dest, self.config.animation, self.changed, now);
+            moving |= animate;
+            current
         });
         self.config.corner = f64::from(v.corner);
         #[cfg(target_os = "macos")]
-        if let Some(material) = &self.material {
+        if let Some(material) = &mut self.material {
             material.update(
                 frame.map(|f| f.inset(self.config.inset as f32)),
                 v.corner,
@@ -554,21 +554,60 @@ impl Render for Overlay {
                 (v.anchor.0 - v.screen.x) / scale,
                 (v.anchor.1 - v.screen.y) / scale,
             );
-            view = view.child(ring(&self.config, v.choice, at));
+            let elapsed = now.duration_since(self.entrance.start);
+            let appearance = if self.config.animation < 4 && !cx.reduce_motion() {
+                let t = (elapsed + self.refresh.cadence.lead()).as_secs_f32();
+                moving |= t < 0.1;
+                Appearance::opening(t)
+            } else {
+                Appearance::SHOWN
+            };
+            let (ring, turning) = draw_ring(
+                &self.config,
+                v.choice,
+                at,
+                appearance,
+                &mut self.ring_motion,
+                self.changed,
+                now,
+            );
+            moving |= turning;
+            view = view.child(ring);
+        } else {
+            self.ring_motion = None;
         }
+        self.refresh.request(moving, now, window, cx);
         view
     }
 }
 
 pub async fn show(visual: Visual, cfg: Config, cx: &mut AsyncApp) -> Result<WindowHandle<Overlay>> {
     let s = visual.screen;
+    #[cfg(target_os = "macos")]
+    let display = platform::overlay_display(s).and_then(|id| cx.update(|cx| cx.find_display(id)));
+    #[cfg(target_os = "windows")]
+    let display =
+        platform::refresh::overlay_display(s).and_then(|id| cx.update(|cx| cx.find_display(id)));
+    #[cfg(target_os = "linux")]
+    let display: Option<std::rc::Rc<dyn PlatformDisplay>> = None;
+    // MacDisplay bounds are screen-relative, WindowsDisplay bounds are in
+    // target-DPI logical pixels. Native positioning below still uses global s.
+    let bounds = display
+        .as_ref()
+        .map(|display| display.bounds())
+        .unwrap_or_else(|| Bounds::new(point(px(s.x), px(s.y)), size(px(s.w), px(s.h))));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-            point(px(s.x), px(s.y)),
-            size(px(s.w), px(s.h)),
-        ))),
+        display_id: display.map(|display| display.id()),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
         focus: false,
+        // The global mouse listener bypasses GPUI's input rate detector.
+        // A non-activating popup would otherwise be paced at just 30 Hz.
+        inactive_frame_interval: None,
+        // Follow the system display clock during this short interaction,
+        // without imposing GPUI's additional 30/60 Hz policy on the popup.
+        low_power_frame_interval: None,
+        thermal_frame_interval: None,
         show: true,
         is_movable: false,
         is_resizable: false,
@@ -594,7 +633,12 @@ pub async fn show(visual: Visual, cfg: Config, cx: &mut AsyncApp) -> Result<Wind
                 } else {
                     None
                 };
-                cx.new(|_| Overlay {
+                let opened = Instant::now();
+                cx.new(|cx| Overlay {
+                    refresh: Refresh::new(s, w, cx),
+                    ring_motion: None,
+                    entrance: Entrance::new(opened),
+                    changed: opened,
                     motion: None,
                     #[cfg(target_os = "macos")]
                     material,
@@ -614,7 +658,7 @@ pub async fn show(visual: Visual, cfg: Config, cx: &mut AsyncApp) -> Result<Wind
 
 #[cfg(test)]
 mod tests {
-    use super::{Accent, Choice, Config, RingMotion, Selection, contour, ring_selection};
+    use super::{Accent, Choice, Config, Selection, contour, ring_selection};
     use crate::layout::Action;
     #[test]
     fn a_center_action_fills_the_ring_but_an_explicit_sector_takes_priority() {
@@ -631,24 +675,6 @@ mod tests {
         assert_eq!(ring_selection(&cfg, choice), Selection::Direction(0.));
         choice.pointer(Some(2), false, false, &cfg);
         assert_eq!(ring_selection(&cfg, choice), Selection::Filled);
-    }
-
-    #[test]
-    fn ring_motion_crosses_zero_by_the_short_arc_and_skips_opposites() {
-        use std::{f32::consts::PI, time::Duration};
-        let mut motion = RingMotion::new(Selection::Direction(0.));
-        let now = motion.since;
-        let target = Selection::Direction(7. * PI / 4.);
-        assert!(motion.tick(target, 1, now));
-        assert!(motion.tick(target, 1, now + Duration::from_millis(50)));
-        assert!(motion.angle < 0. && motion.angle > -PI / 4.);
-        assert!(!motion.tick(target, 1, now + Duration::from_millis(201)));
-        assert!(!motion.tick(
-            Selection::Direction(3. * PI / 4.),
-            1,
-            now + Duration::from_secs(1)
-        ));
-        assert!(!motion.tick(Selection::Direction(0.), 4, now + Duration::from_secs(2)));
     }
 
     #[test]

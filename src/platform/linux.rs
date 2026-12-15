@@ -2,6 +2,7 @@ use super::*;
 mod icon;
 pub use icon::set_app_icon;
 mod monitor;
+pub(crate) mod refresh;
 mod scroll;
 mod tray;
 use anyhow::{Context, bail, ensure};

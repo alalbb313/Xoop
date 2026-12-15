@@ -36,7 +36,7 @@ fn linux_tray_dbus() -> anyhow::Result<()> {
         icons.sort_by_key(|icon| icon.0);
         assert_eq!(
             icons.iter().map(|i| i.0).collect::<Vec<_>>(),
-            [16, 22, 24, 32, 48, 64]
+            [16, 20, 22, 24, 28, 32, 36, 40, 44, 48, 56, 64]
         );
         let mut mask = Vec::new();
         for (width, height, data) in icons {

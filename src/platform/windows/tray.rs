@@ -284,8 +284,8 @@ mod tests {
                 assert!(!large.is_null() && !small.is_null());
                 (large, small)
             };
-            let white = include_bytes!("../../../assets/icons/White.png");
-            let classic = include_bytes!("../../../assets/icons/Classic.png");
+            let white = 5;
+            let classic = 0;
             let dpi = GetDpiForWindow(hwnd);
             icon::apply(hwnd, white, dpi).unwrap();
             let tray = Tray::attach(hwnd).unwrap();

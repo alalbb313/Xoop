@@ -18,7 +18,6 @@ use x11rb::protocol::{
     xproto::{Allow, ButtonIndex, GrabMode, ModMask},
 };
 
-#[derive(Default)]
 struct Feed {
     latest: Input,
     events: shortcuts::Events,
@@ -28,15 +27,20 @@ struct Feed {
 pub struct Monitor {
     cfg: Config,
     feed: Arc<Mutex<Feed>>,
+    wake: async_channel::Sender<()>,
     stop: UnixStream,
     worker: Option<thread::JoinHandle<Result<()>>>,
 }
 
 impl Monitor {
-    pub fn new(cfg: &Config) -> Result<Self> {
+    pub fn new(cfg: &Config, wake: async_channel::Sender<()>) -> Result<Self> {
         let (stop, shutdown) = UnixStream::pair()?;
         let (start, ready) = mpsc::sync_channel(1);
-        let feed = Arc::<Mutex<Feed>>::default();
+        let feed = Arc::new(Mutex::new(Feed {
+            latest: Input::default(),
+            events: shortcuts::Events::new(wake.clone()),
+            cancelled: false,
+        }));
         let data = feed.clone();
         let config = cfg.clone();
         let worker = thread::Builder::new()
@@ -51,6 +55,7 @@ impl Monitor {
         let mut monitor = Self {
             cfg: cfg.clone(),
             feed,
+            wake,
             stop,
             worker: Some(worker),
         };
@@ -92,7 +97,7 @@ impl Monitor {
             || self.cfg.gesture_allowed(2, true) != cfg.gesture_allowed(2, true)
         {
             self.close()?;
-            *self = Self::new(cfg)?;
+            *self = Self::new(cfg, self.wake.clone())?;
         }
         let mut input = poll(&cfg.trigger, &[])?;
         let mut feed = self

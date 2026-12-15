@@ -1,35 +1,38 @@
 use super::*;
-use gpui::{Image, ImageFormat, SvgRenderer};
 use raw_window_handle::HasWindowHandle;
-use std::sync::Arc;
 use x11rb::{
     connection::RequestConnection, protocol::xproto::PropMode, wrapper::ConnectionExt as _,
 };
 
-fn net_wm_icon(png: &[u8]) -> Result<Vec<u32>> {
-    let image = Image::from_bytes(ImageFormat::Png, png.to_vec())
-        .to_image_data(SvgRenderer::new(Arc::new(())))?;
-    let size = image.size(0);
-    let pixels = image.as_bytes(0).context("图标中没有图像数据")?;
-    let mut data = Vec::with_capacity(2 + pixels.len() / 4);
-    data.extend([u32::from(size.width), u32::from(size.height)]);
-    // GPUI decodes PNG into BGRA bytes. EWMH specifies ARGB CARDINALs.
-    data.extend(
-        pixels
-            .as_chunks::<4>()
-            .0
+const ICON_SIZES: [u32; 16] = [
+    16, 20, 22, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96, 128, 256,
+];
+
+fn net_wm_icon(index: usize) -> Result<Vec<u32>> {
+    let artwork = crate::icons::icon(index);
+    let mut data = Vec::with_capacity(
+        ICON_SIZES
             .iter()
-            .copied()
-            .map(u32::from_le_bytes),
+            .map(|size| (2 + size * size) as usize)
+            .sum(),
     );
+    // EWMH stores consecutive width, height, ARGB CARDINALs for each size.
+    for size in ICON_SIZES {
+        let image = artwork.taskbar_rgba(size)?;
+        data.extend([image.width(), image.height()]);
+        data.extend(image.pixels().map(|pixel| {
+            let [r, g, b, a] = pixel.0;
+            u32::from_be_bytes([a, r, g, b])
+        }));
+    }
     Ok(data)
 }
 
-pub fn set_app_icon(window: &gpui::Window, png: &[u8]) -> Result<()> {
+pub fn set_app_icon(window: &gpui::Window, index: usize) -> Result<()> {
     let win = xid(HasWindowHandle::window_handle(window)?.as_raw())?;
-    let data = net_wm_icon(png)?;
+    let data = net_wm_icon(index)?;
     display(|x| {
-        // The 256px image just exceeds the legacy 16-bit X request limit.
+        // The combined icon set exceeds the legacy 16-bit X request limit.
         // Send it in one request on BIG-REQUESTS servers and split otherwise.
         let limit = (x.conn.maximum_request_bytes() - 28) / 4;
         for (index, part) in data.chunks(limit).enumerate() {
@@ -52,14 +55,19 @@ mod tests {
 
     #[test]
     fn x11_icons_keep_dimensions_alpha_and_user_selection() {
-        let classic = net_wm_icon(include_bytes!("../../../assets/icons/Classic.png")).unwrap();
-        let white = net_wm_icon(include_bytes!("../../../assets/icons/White.png")).unwrap();
+        let classic = net_wm_icon(0).unwrap();
+        let white = net_wm_icon(5).unwrap();
         for icon in [&classic, &white] {
-            assert_eq!(icon[..2], [256, 256]);
-            assert_eq!(icon.len(), 2 + 256 * 256);
-            assert!(icon[2..].iter().any(|pixel| pixel >> 24 == 0));
-            assert!(icon[2..].iter().any(|pixel| pixel >> 24 == 255));
+            let mut rest = icon.as_slice();
+            for size in ICON_SIZES {
+                assert_eq!(rest[..2], [size, size]);
+                let (pixels, next) = rest[2..].split_at((size * size) as usize);
+                assert!(pixels.iter().any(|pixel| pixel >> 24 == 0));
+                assert!(pixels.iter().any(|pixel| pixel >> 24 == 255));
+                rest = next;
+            }
+            assert!(rest.is_empty());
         }
-        assert_ne!(classic, white);
+        assert!(classic != white);
     }
 }

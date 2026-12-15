@@ -308,6 +308,24 @@ pub fn screens() -> Result<Vec<Screen>> {
         .collect())
 }
 
+/// GPUI uses NSScreenNumber as its display ID and positions new windows
+/// relative to that screen. Match the same global bounds as `screens` above.
+pub(crate) fn overlay_display(bounds: Rect) -> Option<gpui::DisplayId> {
+    use objc2_foundation::{NSNumber, ns_string};
+
+    let screens = NSScreen::screens(MainThreadMarker::new()?);
+    let height = screens.firstObject()?.frame().size.height;
+    let screen = (0..screens.count())
+        .map(|i| screens.objectAtIndex(i))
+        .find(|screen| from_appkit(screen.frame(), height) == bounds)?;
+    let number = screen
+        .deviceDescription()
+        .objectForKey(ns_string!("NSScreenNumber"))?
+        .downcast::<NSNumber>()
+        .ok()?;
+    Some(gpui::DisplayId::new(u64::from(number.unsignedIntValue())))
+}
+
 pub fn overlay(handle: RawWindowHandle, bounds: Rect) -> Result<()> {
     let RawWindowHandle::AppKit(raw) = handle else {
         bail!("窗口句柄不是 AppKit")

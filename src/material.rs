@@ -13,7 +13,10 @@ use std::{
     ptr::NonNull,
 };
 
-pub struct Material(Retained<NSVisualEffectView>);
+pub struct Material {
+    view: Retained<NSVisualEffectView>,
+    frame: Option<(Rect, f32, f32)>,
+}
 impl Material {
     pub fn new(handle: RawWindowHandle) -> Option<Self> {
         let RawWindowHandle::AppKit(raw) = handle else {
@@ -30,16 +33,29 @@ impl Material {
         fx.setWantsLayer(true);
         fx.layer()?.setMasksToBounds(true);
         content.addSubview_positioned_relativeTo(&fx, NSWindowOrderingMode::Below, None);
-        Some(Self(fx))
+        fx.setHidden(true);
+        Some(Self {
+            view: fx,
+            frame: None,
+        })
     }
-    pub fn update(&self, r: Option<Rect>, radius: f32, height: f32) {
-        self.0.setHidden(r.is_none());
+    pub fn update(&mut self, r: Option<Rect>, radius: f32, height: f32) {
+        // Ring-only rotation must not relayout the native backdrop each tick.
+        let frame = r.map(|rect| (rect, radius, height));
+        if self.frame == frame {
+            return;
+        }
+        if self.frame.is_some() != frame.is_some() {
+            self.view.setHidden(frame.is_none());
+        }
+        let radius_changed = self.frame.is_none_or(|(_, old, _)| old != radius);
+        self.frame = frame;
         if let Some(r) = r {
-            self.0.setFrame(CGRect::new(
+            self.view.setFrame(CGRect::new(
                 CGPoint::new(r.x.into(), (height - r.y - r.h).into()),
                 CGSize::new(r.w.into(), r.h.into()),
             ));
-            if let Some(layer) = self.0.layer() {
+            if radius_changed && let Some(layer) = self.view.layer() {
                 layer.setCornerRadius(radius.into());
             }
         }

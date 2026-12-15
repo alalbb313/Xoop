@@ -13,7 +13,6 @@ use windows_sys::Win32::{
 
 // Only bound commands enter the queue. No character translation, global key
 // history or disk logging. A separate message loop keeps hooks off the UI path.
-#[derive(Default)]
 struct Feed {
     current: Input,
     edges: shortcuts::Events,
@@ -655,13 +654,17 @@ fn listen(
 pub struct Monitor {
     cfg: Config,
     feed: Arc<Mutex<Feed>>,
+    wake: async_channel::Sender<()>,
     thread: u32,
 }
 
 impl Monitor {
-    pub fn new(cfg: &Config) -> Result<Self> {
+    pub fn new(cfg: &Config, wake: async_channel::Sender<()>) -> Result<Self> {
         let (send, recv) = mpsc::sync_channel(1);
-        let feed = Arc::<Mutex<Feed>>::default();
+        let feed = Arc::new(Mutex::new(Feed {
+            current: Input::default(),
+            edges: shortcuts::Events::new(wake.clone()),
+        }));
         let data = feed.clone();
         let config = cfg.clone();
         thread::Builder::new()
@@ -675,6 +678,7 @@ impl Monitor {
         Ok(Self {
             cfg: cfg.clone(),
             feed,
+            wake,
             thread,
         })
     }
@@ -690,7 +694,7 @@ impl Monitor {
 
     pub fn samples(&mut self, cfg: &Config) -> Result<Vec<Input>> {
         if shortcuts::rebind(&self.cfg, cfg) {
-            *self = Self::new(cfg)?;
+            *self = Self::new(cfg, self.wake.clone())?;
         }
         let mut latest = pointer_input()?;
         let mut feed = self

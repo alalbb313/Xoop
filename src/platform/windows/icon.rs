@@ -64,7 +64,7 @@ fn tray_icon_for(dpi: u32, light: bool) -> Result<Icon> {
 
 struct WindowIcons {
     hwnd: HWND,
-    png: &'static [u8],
+    index: usize,
     dpi: u32,
     large: Icon,
     small: Icon,
@@ -76,7 +76,7 @@ thread_local! {
     static CURRENT: RefCell<Option<WindowIcons>> = const { RefCell::new(None) };
 }
 
-pub fn set_app_icon(window: &gpui::Window, png: &'static [u8]) -> Result<()> {
+pub fn set_app_icon(window: &gpui::Window, index: usize) -> Result<()> {
     let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .as_raw()
@@ -84,37 +84,45 @@ pub fn set_app_icon(window: &gpui::Window, png: &'static [u8]) -> Result<()> {
         bail!("需要 Win32 窗口");
     };
     let hwnd = handle.hwnd.get() as HWND;
-    apply(hwnd, png, unsafe { GetDpiForWindow(hwnd) })
+    apply(hwnd, index, unsafe { GetDpiForWindow(hwnd) })
 }
 
 pub(super) fn rescale(hwnd: HWND) -> Result<()> {
-    let png = CURRENT.with_borrow(|current| {
+    let index = CURRENT.with_borrow(|current| {
         current
             .as_ref()
             .filter(|icons| icons.hwnd == hwnd)
-            .map(|icons| icons.png)
+            .map(|icons| icons.index)
     });
-    if let Some(png) = png {
-        apply(hwnd, png, unsafe { GetDpiForWindow(hwnd) })?;
+    if let Some(index) = index {
+        apply(hwnd, index, unsafe { GetDpiForWindow(hwnd) })?;
     }
     Ok(())
 }
 
-pub(super) fn apply(hwnd: HWND, png: &'static [u8], dpi: u32) -> Result<()> {
+fn app_icon(index: usize, metric: SYSTEM_METRICS_INDEX, dpi: u32) -> Result<Icon> {
+    let size = unsafe { GetSystemMetricsForDpi(metric, dpi) };
+    ensure!(size > 0, "无法获取窗口图标尺寸");
+    // Supply native pixels for each slot so USER32 never resizes the artwork.
+    let png = crate::icons::icon(index).taskbar_png(size as u32)?;
+    icon(&png, size)
+}
+
+pub(super) fn apply(hwnd: HWND, index: usize, dpi: u32) -> Result<()> {
     let unchanged = CURRENT.with_borrow(|current| {
-        current.as_ref().is_some_and(|icons| {
-            icons.hwnd == hwnd && icons.dpi == dpi && std::ptr::eq(icons.png, png)
-        })
+        current
+            .as_ref()
+            .is_some_and(|icons| icons.hwnd == hwnd && icons.dpi == dpi && icons.index == index)
     });
     if unchanged {
         return Ok(());
     }
     let next = WindowIcons {
         hwnd,
-        png,
+        index,
         dpi,
-        large: icon(png, unsafe { GetSystemMetricsForDpi(SM_CXICON, dpi) })?,
-        small: icon(png, unsafe { GetSystemMetricsForDpi(SM_CXSMICON, dpi) })?,
+        large: app_icon(index, SM_CXICON, dpi)?,
+        small: app_icon(index, SM_CXSMICON, dpi)?,
     };
     // Do not hold a borrow across calls that can re-enter a native subclass.
     unsafe {
@@ -133,6 +141,30 @@ pub(super) fn apply(hwnd: HWND, png: &'static [u8], dpi: u32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetObjectW};
+
+    #[test]
+    fn both_window_icon_slots_match_their_dpi_metrics() {
+        for dpi in [96, 120, 144, 168, 192, 240] {
+            for metric in [SM_CXICON, SM_CXSMICON] {
+                let expected = unsafe { GetSystemMetricsForDpi(metric, dpi) };
+                let icon = app_icon(0, metric, dpi).unwrap();
+                let mut info = ICONINFO::default();
+                let mut bitmap = BITMAP::default();
+                let len = size_of::<BITMAP>() as i32;
+                let copied = unsafe {
+                    assert_ne!(GetIconInfo(icon.0, &mut info), 0);
+                    let copied = GetObjectW(info.hbmColor, len, (&raw mut bitmap).cast());
+                    // GetIconInfo gives us independent copies of both bitmaps.
+                    DeleteObject(info.hbmColor);
+                    DeleteObject(info.hbmMask);
+                    copied
+                };
+                assert_eq!(copied, len);
+                assert_eq!((bitmap.bmWidth, bitmap.bmHeight), (expected, expected));
+            }
+        }
+    }
 
     #[test]
     fn windows_decodes_both_tray_themes_at_multiple_dpi() {

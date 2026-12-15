@@ -8,8 +8,8 @@ use objc2::{
     rc::Retained, sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSImage, NSMenu, NSMenuItem, NSStatusBar,
-    NSStatusItem, NSView, NSWindow, NSWorkspace, NSWorkspaceIconCreationOptions,
+    NSApplication, NSApplicationActivationPolicy, NSBitmapImageRep, NSImage, NSMenu, NSMenuItem,
+    NSStatusBar, NSStatusItem, NSView, NSWindow, NSWorkspace, NSWorkspaceIconCreationOptions,
 };
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSBundle, NSData, NSObject, NSString, NSURL};
@@ -135,17 +135,18 @@ pub(super) fn install(w: &mut Window, cx: &mut Context<Settings>) -> Result<()> 
             button.setEnabled(false);
         }
     }
-    let icon = NSImage::imageNamed(&NSString::from_str("menubarIcon"))
-        .or_else(|| {
-            let image = NSImage::initWithData(
-                NSImage::alloc(),
-                &NSData::with_bytes(include_bytes!("../../assets/status.png")),
-            )?;
-            image.setSize(CGSize::new(16., 16.));
-            image.setTemplate(true);
-            Some(image)
-        })
-        .context("状态栏图像加载失败")?;
+    // Give AppKit an exact 1x and 2x representation at the same point size.
+    // Keep template tinting native when the menu bar switches appearance.
+    let size = CGSize::new(16., 16.);
+    let icon = NSImage::initWithSize(NSImage::alloc(), size);
+    let small = crate::platform::status::status_png(16, 0)?;
+    for png in [small.as_slice(), include_bytes!("../../assets/status.png")] {
+        let rep = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(png))
+            .context("状态栏图像加载失败")?;
+        rep.setSize(size);
+        icon.addRepresentation(&rep);
+    }
+    icon.setTemplate(true);
     let bar = NSStatusBar::systemStatusBar();
     // Give the template 8 pt of padding per side. AppKit adds a 1 pt inset.
     let item = bar.statusItemWithLength(icon.size().width + 16.);
@@ -216,8 +217,36 @@ pub(super) fn appearance(cfg: &crate::config::Config, cx: &mut App) {
     apply_icon(&app, cfg.icon, changed);
 }
 
+fn dock_image(index: usize, catalog: Option<&NSImage>) -> Retained<NSImage> {
+    let artwork = crate::icons::icon(index);
+    let tile = NSImage::initWithSize(NSImage::alloc(), CGSize::new(128., 128.));
+    // Keep the original high-resolution catalog for magnification. Replace
+    // only the two representations AppKit uses for its 128pt live Dock tile.
+    if let Some(catalog) = catalog {
+        for rep in catalog.representations().to_vec() {
+            if rep.size().width == 128.
+                && let Ok(png) = artwork.taskbar_png(rep.pixelsWide() as u32)
+                && let Some(scaled) = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&png))
+            {
+                scaled.setSize(rep.size());
+                tile.addRepresentation(&scaled);
+            } else {
+                tile.addRepresentation(&rep);
+            }
+        }
+    } else {
+        // Standalone builds have no AppKit catalog.
+        for &(_, png) in artwork.sizes {
+            if let Some(rep) = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(png)) {
+                tile.addRepresentation(&rep);
+            }
+        }
+    }
+    tile
+}
+
 fn apply_icon(app: &NSApplication, index: usize, update_finder: bool) {
-    let name = super::settings::icon_asset(index);
+    let name = crate::icons::icon(index).name;
     let catalog = NSImage::imageNamed(&NSString::from_str(name));
     // The Finder and Launch Services icon is separate from the live Dock tile.
     // Only touch our own installed app, never the CLI's enclosing directory.
@@ -228,8 +257,11 @@ fn apply_icon(app: &NSApplication, index: usize, update_finder: bool) {
             && bundle
                 .bundleIdentifier()
                 .is_some_and(|id| id.to_string() == super::APP_ID)
+            // Clearing a previous override restores the native, appearance-aware
+            // Classic icon. Don't flatten it into a Finder custom icon at launch.
+            && (index != 0 || std::path::Path::new(&path.to_string()).join("Icon\r").is_file())
             && !NSWorkspace::sharedWorkspace().setIcon_forFile_options(
-                Some(image),
+                (index != 0).then_some(&**image),
                 &path,
                 NSWorkspaceIconCreationOptions::empty(),
             )
@@ -239,14 +271,7 @@ fn apply_icon(app: &NSApplication, index: usize, update_finder: bool) {
     }
 
     // Classic uses the system's native rendering, including Tahoe appearances.
-    let image = match catalog {
-        Some(_) if index == 0 => None,
-        Some(icon) => Some(icon),
-        None => {
-            let bytes = super::settings::icon_bytes(index);
-            NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))
-        }
-    };
+    let image = (index != 0 || catalog.is_none()).then(|| dock_image(index, catalog.as_deref()));
     // SAFETY: NSApplication retains the image for as long as it is in use.
     unsafe { app.setApplicationIconImage(image.as_deref()) }
 }

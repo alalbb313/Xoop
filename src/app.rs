@@ -235,7 +235,7 @@ impl Settings {
         choice.pointer(Some(0), false, false, &cfg);
         let ready = demo || platform::status().is_ok();
         #[cfg(target_os = "windows")]
-        if let Err(e) = platform::set_app_icon(w, settings::icon_bytes(cfg.icon)) {
+        if let Err(e) = platform::set_app_icon(w, cfg.icon) {
             eprintln!("无法设置窗口图标 • {e:#}");
         }
         Self {
@@ -379,6 +379,9 @@ impl Settings {
             let mut overlay: Option<WindowHandle<Overlay>> = None;
             let mut last: Option<Visual> = None;
             let mut delay = 30;
+            let mut cadence: Option<overlay::Cadence> = None;
+            // Only wakeups coalesce. The native queues retain every input edge.
+            let (wake, events) = async_channel::bounded(1);
             #[cfg(target_os = "macos")]
             let mut checked_permission = std::time::Instant::now();
             #[cfg(target_os = "macos")]
@@ -388,9 +391,18 @@ impl Settings {
                 std::time::Instant,
             )> = None;
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(delay))
-                    .await;
+                let timeout = cadence.as_ref().map_or_else(
+                    || Duration::from_millis(delay),
+                    overlay::Cadence::pointer_interval,
+                );
+                let timer = cx.background_executor().timer(timeout);
+                futures_lite::future::or(
+                    async {
+                        let _ = events.recv().await;
+                    },
+                    timer,
+                )
+                .await;
                 let Ok((visual, next_delay)) = this.update(cx, |s, cx| {
                     #[cfg(target_os = "macos")]
                     {
@@ -504,11 +516,12 @@ impl Settings {
                             s.engine.suspend();
                             #[cfg(target_os = "macos")]
                             {
-                                s.monitor = Some(platform::Monitor::new(&s.cfg, s.active)?);
+                                s.monitor =
+                                    Some(platform::Monitor::new(&s.cfg, s.active, wake.clone())?);
                             }
                             #[cfg(not(target_os = "macos"))]
                             {
-                                s.monitor = Some(platform::Monitor::new(&s.cfg)?);
+                                s.monitor = Some(platform::Monitor::new(&s.cfg, wake.clone())?);
                             }
                         }
                         let monitor = s.monitor.as_mut().unwrap();
@@ -570,26 +583,26 @@ impl Settings {
                 if last.map(|v| v.screen) != visual.map(|v| v.screen)
                     && let Some(h) = overlay.take()
                 {
+                    cadence = None;
                     let _ = h.update(cx, |_, w, _| w.remove_window());
                 }
                 last = visual;
                 let Some(v) = visual else { continue };
                 if let Some(h) = overlay {
-                    if h.update(cx, |o, _, cx| {
-                        o.visual = v;
-                        cx.notify();
-                    })
-                    .is_ok()
-                    {
+                    if h.update(cx, |o, _, cx| o.set_visual(v, cx)).is_ok() {
                         continue;
                     }
                     overlay = None;
+                    cadence = None;
                 }
                 let Ok(cfg) = this.update(cx, |s, _| s.cfg.clone()) else {
                     break;
                 };
                 match overlay::show(v, cfg, cx).await {
-                    Ok(h) => overlay = Some(h),
+                    Ok(h) => {
+                        cadence = h.read_with(cx, |view, _| view.cadence()).ok();
+                        overlay = Some(h);
+                    }
                     Err(e) => {
                         let _ = this.update(cx, |s, cx| {
                             s.engine.cancel();

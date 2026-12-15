@@ -2,8 +2,7 @@
 use crate::layout::Rect;
 use anyhow::Result;
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-mod status;
+pub(crate) mod status;
 
 #[derive(Clone, Debug)]
 pub struct Screen {
