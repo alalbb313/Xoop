@@ -1,5 +1,18 @@
 # Xoop 构建和验证记录
 
+## 0.0.4
+
+[GitHub Actions](https://github.com/alalbb313/Xoop/actions/runs/49630602726) 从 `0c5a40f` 构建四个目标并发布 [0.0.4 正式版](https://github.com/alalbb313/Xoop/releases/tag/v0.0.4)。Windows x64、Linux x86-64 和 Intel Mac 运行原生测试，ARM64 在 Intel Mac 上交叉编译，ARM64 测试另在本机 Apple Silicon 上执行。
+
+- Apple Silicon 上的 138 项单元测试和 4 项命令行测试通过。用空白配置打开设置窗口，核对了图标、预览、行为和快捷键四页。Mac 与 Linux 的命令行输出中，9 个轮盘位置和 10 个通用快捷键的动作一致。macOS 上使用 Fn，Windows 和 Linux 上使用 Shift + Alt。已有设置不会被默认值覆盖。
+- Windows 原生测试使用真实窗口和消息队列，模拟 Explorer 通知接口，检查任务栏和托盘图标分开管理，以及切换图标、缩放、收起与重开、主题变化和 Explorer 重启。
+- Linux 在 Blink 中通过 111 项单元测试。托盘协议测试使用独立的 D-Bus 会话，模拟桌面面板并读取实际服务的 6 档 ARGB 图标，检查了深浅颜色、透明度和点击事件。Ubuntu 构建也单独执行了这个测试。
+- 下图使用程序的 White 图片和托盘绘制函数输出，展示两个位置的默认图标。尚未在真实 Windows 或 Linux 桌面目视核对系统面板。
+
+<img src="xoop-icons-windows-linux.png" alt="Windows 和 Linux 浅色和深色主题的应用、任务栏和托盘图标预览" width="560">
+
+回下载的五个发行文件均通过 GitHub 和发布清单的 SHA-256 校验。四个目标的可执行文件均不再包含风景图。Windows EXE 的图标组 1 指向 White 256 像素原图，Linux 发行包的桌面入口也使用 White。两个 macOS 包均通过架构、签名和版本检查。使用 0.0.3 的更新逻辑读取最新正式版，核实了四个目标的文件选择、大小和摘要，并在两种 macOS 架构下验证了解压与版本。测试没有替换本机安装。
+
 ## 0.0.3
 
 [GitHub Actions](https://github.com/alalbb313/Xoop/actions/runs/49622583718) 已从 `ca43f0e` 构建并发布 [0.0.3](https://github.com/alalbb313/Xoop/releases/tag/v0.0.3)。Windows x64、Linux x86-64 和 Intel Mac 运行原生测试，ARM64 应用和测试程序在 Intel Mac 上交叉编译，ARM64 测试另在本地 Apple Silicon 上执行。
