@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: macos-arm64,   os: macos-26,       arch: ARM64 }
+          - { platform: macos-arm64,   os: macos-15,       arch: ARM64 }
           - { platform: macos-x86_64,  os: macos-26-intel, arch: X64 }
           - { platform: windows-x64,   os: windows-2025,   arch: X64 }
           - { platform: linux-x86_64,  os: ubuntu-22.04,   arch: X64 }
