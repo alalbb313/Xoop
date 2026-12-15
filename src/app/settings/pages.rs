@@ -479,6 +479,8 @@ impl Settings {
         let current = if editing { &self.ui.query } else { &c.trigger };
         let trigger_keys = Self::trigger_keys(current, c.side_dependent);
         let bound_keys = Self::trigger_keys(&c.trigger, c.side_dependent);
+        // Windows labels are wider than the single modifier glyphs on macOS.
+        let compact = cfg!(target_os = "windows") && trigger_keys.len() >= 3;
         let capture = |s: &mut Settings, _cx: &mut Cx| {
             #[cfg(target_os = "windows")]
             s.begin_trigger_recording(_cx);
@@ -489,7 +491,7 @@ impl Settings {
         let mut indicator = center()
             .id("trigger")
             .h(px(32.))
-            .px(px(11.))
+            .px(px(if compact { 8. } else { 11. }))
             .rounded(px(12.))
             .bg(self.fill())
             .border_1()
@@ -502,29 +504,37 @@ impl Settings {
             }));
         if trigger_keys.is_empty() {
             indicator = indicator.child(match (editing, cfg!(target_os = "windows")) {
-                (true, true) => "按 Ctrl、Alt、Shift 或鼠标中键",
+                (true, true) => "按下修饰键组合，或单击鼠标中键",
                 (true, false) => "设置触发键…",
                 _ => "无",
             });
         }
         for (i, &key) in trigger_keys.iter().enumerate() {
             if i > 0 {
-                indicator = indicator.child(div().mx(px(12.)).w(px(1.)).h(px(28.)).bg(self.line()));
+                indicator = indicator.child(
+                    div()
+                        .mx(px(if compact { 5. } else { 12. }))
+                        .w(px(1.))
+                        .h(px(28.))
+                        .bg(self.line()),
+                );
             }
-            let side = if key.starts_with("right-") {
-                "右侧"
-            } else {
-                "左侧"
+            let side = match (key.starts_with("right-"), compact) {
+                (true, true) => "右",
+                (false, true) => "左",
+                (true, false) => "右侧",
+                (false, false) => "左侧",
             };
             indicator = indicator.child(
                 center()
-                    .gap(px(4.))
+                    .gap(px(if compact { 2. } else { 4. }))
+                    .when(compact, |d| d.text_size(px(12.)))
                     .when(c.side_dependent && key != "middle-mouse", |d| d.child(side))
                     .child(self.trigger_icon(key, 13.)),
             );
         }
         let trigger = div().flex().justify_between().child(indicator).when(
-            !c.side_dependent || trigger_keys.len() < 5,
+            cfg!(target_os = "windows") || !c.side_dependent || trigger_keys.len() < 5,
             |d| {
                 d.child(
                     self.button("change-trigger", "更改", cx, capture)
@@ -1245,6 +1255,7 @@ mod exclusion_tests {
             ("right-control", "ctrl", "Ctrl"),
             ("left-alt", "alt", "Alt"),
             ("right-shift", "shift", "Shift"),
+            ("left-command", "cmd", "Win"),
         ] {
             assert_eq!(windows_modifier_label(physical), Some(label));
             assert_eq!(windows_modifier_label(linked), Some(label));
@@ -1254,6 +1265,11 @@ mod exclusion_tests {
             Settings::trigger_keys("right-control", true),
             ["right-control"]
         );
+        assert_eq!(
+            Settings::trigger_keys("left-alt+left-command+right-control", true),
+            ["left-command", "left-alt", "right-control"]
+        );
+        assert!(Settings::trigger_keys("", true).is_empty());
     }
 
     #[test]

@@ -92,7 +92,8 @@ fn resolve(
         if reverse
             && (independent
                 || !cfg.reverse
-                || cfg.trigger.ends_with("-shift")
+                || (cfg.trigger.is_empty() && mask == 0)
+                || cfg.trigger.split('+').any(|k| k.ends_with("-shift"))
                 || (b.cycle.is_none() && b.action != Action::Cycle)
                 || mask | SHIFT != flags)
         {

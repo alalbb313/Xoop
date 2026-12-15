@@ -159,7 +159,7 @@ fn submit_gesture(
     GestureEdit::Saved(index.unwrap_or(0))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn record_trigger(selection: &mut String, name: &str) -> bool {
     if selection.split('+').any(|key| key == name) {
         return true;
@@ -193,29 +193,74 @@ fn held_triggers(
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn windows_trigger(
-    mods: Modifiers,
-    previous: &str,
-    down: impl Fn(&str) -> bool,
-) -> Option<&'static str> {
-    if mods.platform || mods.function {
-        return None;
+#[derive(Default)]
+pub(super) struct WindowsTrigger {
+    left_control_at: Option<i32>,
+    altgr: bool,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl WindowsTrigger {
+    fn record(
+        &mut self,
+        selection: &mut String,
+        mods: Modifiers,
+        time: i32,
+        down: impl Fn(&str) -> bool,
+    ) -> bool {
+        if mods.function {
+            return false;
+        }
+        let keys: Vec<_> = held_triggers(mods, down).collect();
+        if keys.is_empty() {
+            return false;
+        }
+        // AltGr inserts a left Ctrl event with the same timestamp as right Alt.
+        // Keep a deliberate Ctrl + right Alt chord if Ctrl was held earlier.
+        if keys.contains(&"left-control") {
+            let at = *self.left_control_at.get_or_insert(time);
+            if keys.contains(&"right-alt")
+                && time == at
+                && !selection.split('+').any(|key| key == "right-alt")
+            {
+                self.altgr = true;
+                *selection = selection
+                    .split('+')
+                    .filter(|&key| key != "left-control")
+                    .collect::<Vec<_>>()
+                    .join("+");
+            }
+        } else {
+            self.left_control_at = None;
+            self.altgr = false;
+        }
+        keys.into_iter()
+            .filter(|&key| !(key == "left-control" && self.altgr))
+            .all(|key| record_trigger(selection, key))
     }
-    let keys: Vec<_> = held_triggers(mods, down).collect();
-    match keys.as_slice() {
-        // AltGr layouts send a synthetic left Ctrl around right Alt.
-        ["right-alt", "left-control"] | ["left-control", "right-alt"]
-            if matches!(previous, "" | "left-control" | "right-alt") =>
-        {
-            Some("right-alt")
+
+    // GPUI coalesces modifier changes within a family. While recording, also
+    // check for a second physical side of each already recorded modifier.
+    pub(super) fn record_other_sides(
+        &self,
+        selection: &mut String,
+        down: impl Fn(&str) -> bool,
+    ) -> bool {
+        for &(name, _) in TRIGGERS {
+            if name == "left-control" && self.altgr {
+                continue;
+            }
+            if let Some(family) = crate::config::trigger_modifier(name)
+                && selection
+                    .split('+')
+                    .any(|k| k != name && crate::config::trigger_modifier(k) == Some(family))
+                && down(name)
+                && !record_trigger(selection, name)
+            {
+                return false;
+            }
         }
-        ["left-control"] if previous == "right-alt" && mods == Modifiers::control() => {
-            Some("right-alt")
-        }
-        [key] if mods.number_of_modifiers() == 1 && (previous.is_empty() || previous == *key) => {
-            Some(*key)
-        }
-        _ => None,
+        true
     }
 }
 
@@ -804,7 +849,9 @@ impl Settings {
     #[cfg(target_os = "windows")]
     pub(super) fn reject_trigger(&mut self) {
         self.close();
-        self.open(Sheet::Message("请单独按下 Ctrl、Alt、Shift 或鼠标中键。"));
+        self.open(Sheet::Message(
+            "请按下最多 5 个 Ctrl、Alt、Shift、Win 修饰键，或单独按鼠标中键。",
+        ));
     }
 
     pub(super) fn commit_trigger(&mut self, cx: &mut Cx) {
@@ -833,9 +880,13 @@ impl Settings {
         {
             // Read the same queued key state as GPUI. An asynchronous poll can
             // already see key-up while we're still handling a short key-down.
-            if let Some(key) = windows_trigger(mods, &self.ui.query, platform::recording_key_down) {
-                self.ui.query = key.into();
-            } else {
+            let time = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetMessageTime() };
+            if !self.ui.recorder.trigger.record(
+                &mut self.ui.query,
+                mods,
+                time,
+                platform::recording_key_down,
+            ) {
                 self.reject_trigger();
             }
             cx.notify();
@@ -920,19 +971,19 @@ impl Settings {
             return;
         }
         if let Some(sheet) = self.ui.sheet {
-            #[cfg(target_os = "windows")]
-            if sheet == Sheet::Trigger {
-                cx.stop_propagation();
-                self.reject_trigger();
-                cx.notify();
-                return;
-            }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             if sheet == Sheet::Trigger && matches!(k, "delete" | "backspace") {
                 cx.stop_propagation();
                 self.cfg.trigger.clear();
                 self.close();
                 self.save(cx);
+                return;
+            }
+            #[cfg(target_os = "windows")]
+            if sheet == Sheet::Trigger {
+                cx.stop_propagation();
+                self.reject_trigger();
+                cx.notify();
                 return;
             }
             if sheet == Sheet::Apps {
@@ -1044,8 +1095,8 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, Config, GestureBinding, GestureEdit, GestureKind, MAX_SLOTS, Modifiers, add_sector,
-        can_remove_sector, neighbour, submit_gesture, windows_trigger,
+        Action, Config, GestureBinding, GestureEdit, GestureKind, MAX_SLOTS, Modifiers,
+        WindowsTrigger, add_sector, can_remove_sector, neighbour, submit_gesture,
     };
 
     #[test]
@@ -1054,51 +1105,84 @@ mod tests {
             (Modifiers::control(), ["left-control", "right-control"]),
             (Modifiers::alt(), ["left-alt", "right-alt"]),
             (Modifiers::shift(), ["left-shift", "right-shift"]),
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            (Modifiers::windows(), ["left-command", "right-command"]),
         ] {
+            let mut recorder = WindowsTrigger::default();
             for name in sides {
-                let down = |key: &str| key == name;
-                assert_eq!(windows_trigger(mods, "", down), Some(name));
-                assert_eq!(windows_trigger(mods, name, down), Some(name));
-                assert!(crate::config::valid_trigger(name));
+                let mut selection = String::new();
+                for time in [10, 20] {
+                    assert!(recorder.record(&mut selection, mods, time, |k| k == name));
+                    assert_eq!(selection, name);
+                }
+                assert!(recorder.record_other_sides(&mut selection, |k| sides.contains(&k)));
+                assert_eq!(selection.split('+').count(), 2);
+                assert!(
+                    sides
+                        .iter()
+                        .all(|side| selection.split('+').any(|k| k == *side))
+                );
             }
-            assert_eq!(windows_trigger(mods, "", |_| false), None);
-            assert_eq!(windows_trigger(mods, "", |_| true), None);
+            assert!(!recorder.record(&mut String::new(), mods, 30, |_| false));
         }
     }
 
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     #[test]
-    fn windows_trigger_rejects_an_unsupported_or_second_modifier() {
-        let both = Modifiers {
-            shift: true,
-            ..Modifiers::control()
+    fn windows_trigger_accumulates_until_all_keys_are_released() {
+        let mut recorder = WindowsTrigger::default();
+        let mut selection = String::new();
+        let chord = Modifiers {
+            alt: true,
+            ..Modifiers::windows()
         };
-        assert_eq!(
-            windows_trigger(both, "right-control", |k| k.starts_with("right-")),
-            None
+        let held = |key: &str| matches!(key, "left-command" | "left-alt");
+        assert!(recorder.record(&mut selection, Modifiers::windows(), 10, held));
+        assert!(recorder.record(&mut selection, chord, 20, held));
+        assert!(recorder.record(&mut selection, Modifiers::alt(), 30, held));
+        assert_eq!(selection, "left-command+left-alt");
+        assert!(crate::config::valid_trigger(&selection));
+        let all = Modifiers {
+            shift: true,
+            control: true,
+            ..chord
+        };
+        assert!(
+            recorder.record(&mut selection, all, 40, |k| k.starts_with("left-")
+                || k == "right-shift")
         );
-        assert_eq!(
-            windows_trigger(Modifiers::control(), "", |k| k == "left-shift"),
-            None
-        );
-        assert_eq!(windows_trigger(Modifiers::windows(), "", |_| true), None);
-        assert_eq!(windows_trigger(Modifiers::function(), "", |_| true), None);
+        assert_eq!(selection.split('+').count(), 5);
+        assert!(crate::config::valid_trigger(&selection));
+        assert!(!recorder.record_other_sides(&mut selection, |key| key == "right-control"));
+        assert!(!recorder.record(&mut selection, all, 50, |_| true));
+        assert_eq!(selection.split('+').count(), 5);
     }
 
     #[test]
-    fn windows_altgr_records_right_alt_even_if_left_ctrl_is_released_last() {
+    fn windows_altgr_distinguishes_explicit_ctrl_and_preserves_other_keys() {
         let both = Modifiers {
             alt: true,
             ..Modifiers::control()
         };
         let paired = |k: &str| matches!(k, "left-control" | "right-alt");
-        assert_eq!(
-            windows_trigger(both, "left-control", paired),
-            Some("right-alt")
-        );
-        assert_eq!(
-            windows_trigger(Modifiers::control(), "right-alt", paired),
-            Some("right-alt")
-        );
+        for (time, expected) in [(10, "right-alt"), (20, "left-control+right-alt")] {
+            let mut recorder = WindowsTrigger::default();
+            let mut selection = String::new();
+            assert!(recorder.record(&mut selection, Modifiers::control(), 10, paired));
+            assert!(recorder.record(&mut selection, both, time, paired));
+            assert!(recorder.record(&mut selection, Modifiers::control(), 30, paired));
+            assert_eq!(selection, expected);
+        }
+        let mut recorder = WindowsTrigger::default();
+        let mut selection = String::new();
+        assert!(recorder.record(&mut selection, Modifiers::alt(), 10, paired));
+        assert!(recorder.record(&mut selection, both, 20, paired));
+        assert_eq!(selection, "right-alt+left-control");
+        let mut recorder = WindowsTrigger::default();
+        let mut selection = "right-shift".to_owned();
+        assert!(recorder.record(&mut selection, both, 10, paired));
+        assert_eq!(selection, "right-shift+right-alt");
+        assert!(!recorder.record(&mut selection, Modifiers::function(), 40, |_| true));
     }
 
     #[test]

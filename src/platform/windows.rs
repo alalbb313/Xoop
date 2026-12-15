@@ -42,6 +42,8 @@ pub fn status() -> Result<()> {
 
 fn key_code(name: &str) -> Option<VIRTUAL_KEY> {
     Some(match name {
+        "left-command" => VK_LWIN,
+        "right-command" => VK_RWIN,
         "left-alt" => VK_LMENU,
         "left-control" => VK_LCONTROL,
         "left-shift" => VK_LSHIFT,
@@ -110,20 +112,30 @@ pub fn recording_key_down(name: &str) -> bool {
     key_code(name).is_some_and(|key| unsafe { GetKeyState(key.into()) < 0 })
 }
 
-pub fn poll(trigger: &str, keys: &[String]) -> Result<Input> {
+fn pointer_input() -> Result<Input> {
     let point = cursor()?;
-    let trigger_key = key_code(trigger).context("Windows 不支持该触发键")?;
-    let trigger = pressed(trigger_key);
-    let mut input = Input {
+    Ok(Input {
         x: point.x as f32,
         y: point.y as f32,
         left: pressed(VK_LBUTTON),
-        shift: (trigger_key != VK_LSHIFT && pressed(VK_LSHIFT))
-            || (trigger_key != VK_RSHIFT && pressed(VK_RSHIFT)),
-        trigger,
+        shift: pressed(VK_LSHIFT) || pressed(VK_RSHIFT),
         ..Default::default()
-    };
-    if trigger {
+    })
+}
+
+pub fn poll(trigger: &str, keys: &[String]) -> Result<Input> {
+    let mut input = pointer_input()?;
+    if !trigger.is_empty() {
+        input.trigger = true;
+        for part in trigger.split('+') {
+            let key = key_code(part).context("Windows 不支持该触发键")?;
+            input.trigger &= pressed(key);
+            if matches!(key, VK_LSHIFT | VK_RSHIFT) {
+                input.shift = false;
+            }
+        }
+    }
+    if input.trigger {
         input.keys.extend(
             keys.iter()
                 .filter(|k| key_code(k).is_some_and(pressed))

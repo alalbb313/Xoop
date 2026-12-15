@@ -17,7 +17,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: macos-arm64,   os: macos-15,       arch: ARM64 }
+          # Use Intel capacity for main when hosted ARM jobs are unavailable.
+          # Release tags and manual builds still run the ARM suite natively.
+          - platform: macos-arm64
+            os: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'macos-26-intel' || 'macos-15' }}
+            arch: ARM64
           - { platform: macos-x86_64,  os: macos-26-intel, arch: X64 }
           - { platform: windows-x64,   os: windows-2025,   arch: X64 }
           - { platform: linux-x86_64,  os: ubuntu-22.04,   arch: X64 }
@@ -56,7 +60,11 @@ jobs:
 
       - name: Check platform and release version
         run: |
-          test "$RUNNER_ARCH" = "$EXPECT_ARCH"
+          if [[ "$RUNNER_OS" == macOS && "$EXPECT_ARCH" == ARM64 && "$RUNNER_ARCH" == X64 ]]; then
+            echo 'CROSS_MAC_ARM64=true' >> "$GITHUB_ENV"
+          else
+            test "$RUNNER_ARCH" = "$EXPECT_ARCH"
+          fi
           mkdir -p .local/tmp .local/cache dist
           version=$(awk -F '"' '/^version = /{print $2; exit}' Cargo.toml)
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" != refs/heads/main ]]; then
@@ -97,6 +105,18 @@ jobs:
             # Keep the downloadable EXE independent of the VC++ redistributable.
             export CARGO_BUILD_TARGET=x86_64-pc-windows-msvc
             export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
+          fi
+          if [[ "${CROSS_MAC_ARM64:-}" == true ]]; then
+            export CARGO_TARGET_DIR="$PWD/target/macos-arm64"
+            rustup target add aarch64-apple-darwin --toolchain "$RUSTUP_TOOLCHAIN"
+            cargo test --locked --release --target aarch64-apple-darwin --no-run
+            XOOP_MACOS_ARCH=arm64 bash scripts/package-macos.sh --archive-only
+            ditto -x -k dist/Xoop-macos-arm64.zip .local/verify
+            app=.local/verify/Xoop.app
+            codesign --verify --strict "$app"
+            test "$(lipo -archs "$app/Contents/MacOS/Xoop")" = arm64
+            test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$XOOP_VERSION"
+            exit 0
           fi
           cargo test --locked --release
           cargo build --locked --release --bin xoop

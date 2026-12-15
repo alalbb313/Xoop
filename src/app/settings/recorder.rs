@@ -9,6 +9,10 @@ mod native;
 pub(super) struct Recorder {
     #[cfg(target_os = "macos")]
     monitor: Option<native::LocalKeys>,
+    #[cfg(target_os = "windows")]
+    pub(super) trigger: actions::WindowsTrigger,
+    #[cfg(target_os = "windows")]
+    _side_sampler: Option<Task<()>>,
     #[cfg(not(target_os = "macos"))]
     interceptor: Option<Subscription>,
     #[cfg(not(target_os = "macos"))]
@@ -143,6 +147,38 @@ impl Settings {
         self.cancel_recording();
         self.monitor = None;
         self.engine.suspend();
+        // GPUI only reports the first press and last release within each
+        // modifier family. The extra sampling lives only as long as this sheet.
+        self.ui.recorder._side_sampler = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let keep = this.update(cx, |s, cx| {
+                    if !s.active || s.ui.sheet != Some(Sheet::Trigger) {
+                        return false;
+                    }
+                    let before = s.ui.query.len();
+                    if !s
+                        .ui
+                        .recorder
+                        .trigger
+                        .record_other_sides(&mut s.ui.query, platform::recording_key_down)
+                    {
+                        s.reject_trigger();
+                        cx.notify();
+                        return false;
+                    }
+                    if before != s.ui.query.len() {
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+        }));
         // GPUI routes Ctrl-Q and Ctrl-M before the settings key-down handler.
         // Leave the synthetic modifier-only release to modifiers_changed.
         let view = cx.weak_entity();
@@ -153,10 +189,14 @@ impl Settings {
             let _ = view.update(app, |s, cx| {
                 if s.ui.sheet == Some(Sheet::Trigger) {
                     cx.stop_propagation();
-                    if e.keystroke.key == "escape" {
-                        s.close();
-                    } else {
-                        s.reject_trigger();
+                    match e.keystroke.key.as_str() {
+                        "escape" => s.close(),
+                        "delete" | "backspace" => {
+                            s.cfg.trigger.clear();
+                            s.close();
+                            s.save(cx);
+                        }
+                        _ => s.reject_trigger(),
                     }
                     cx.notify();
                 }
@@ -397,7 +437,10 @@ impl Settings {
                 d.child(
                     center()
                         .h(px(27.))
-                        .w(px(25. + 17. * bound_keys.len().saturating_sub(1) as f32))
+                        .when(cfg!(target_os = "windows"), |d| d.px(px(5.)))
+                        .when(!cfg!(target_os = "windows"), |d| {
+                            d.w(px(25. + 17. * bound_keys.len().saturating_sub(1) as f32))
+                        })
                         .gap(px(3.))
                         .rounded(px(8.))
                         .border_1()

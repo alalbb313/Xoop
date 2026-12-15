@@ -44,7 +44,9 @@ macOS 发行包初始图标为 Classic。启动或切换图标时，Xoop 同步�
 
 #### 发布可更新的版本
 
-推送到 `main`、创建拉取请求或手动运行 [GitHub Actions](.github/workflows/check.yml) 时，四种原生环境会分别运行测试、构建和打包。可在对应任务的 Artifacts 区域下载测试包。这些构建不会创建正式发布版。
+推送到 `main`、创建拉取请求或手动运行 [GitHub Actions](.github/workflows/check.yml) 时，会构建四个平台的测试包。可在对应任务的 Artifacts 区域下载。这些构建不会创建正式发布版。
+
+由于 GitHub 的 Apple Silicon 机器供应有限，推送到 `main` 时，Intel Mac 交叉编译 ARM64 应用和测试程序，校验应用签名、架构和版本。手动运行、拉取请求和正式发布仍在 Apple Silicon 上运行 ARM64 测试。其余三个平台均在各自的原生环境运行测试。
 
 正式发布时，将 Cargo.toml 与 Cargo.lock 的包版本同步到待发布版本，提交后推送同名的 `v主版本.次版本.修订号` 标签。全部构建成功后生成 SHA256SUMS，并自动创建[正式发布版](https://github.com/alalbb313/Xoop/releases)。
 
@@ -70,7 +72,7 @@ macOS 发行包初始图标为 Classic。启动或切换图标时，Xoop 同步�
 | Xoop → 手势 → 触控板手势 | 默认关闭。开启后默认用双指在窗口顶部 50 点内滑动或缩放。滑动改变外圈方向，拉长或收回行程可切换循环步骤，缩放对应中心。可为 2 至 5 指指定单向、捏合、张开等动作。双指限定标题栏，三指以上可选任意位置。相同指数量和类别的重复绑定会冲突。单向绑定可以覆盖同指数量的轮盘方向。 |
 | 行为 → 窗口贴靠 → 开启窗口吸附 | 默认关闭。将窗口拖至左右边缘、顶部、底部或四角，松开鼠标应用布局。默认距离 2 点，顶部另计菜单栏。沿长边拖动可选三分之一和三分之二。支持拖拽时恢复原始大小。 |
 | 排除的应用 → 添加 | macOS 可在系统选择器多选应用，Windows 可浏览应用，其他平台可从列表或标识选择。标识使用 macOS bundle ID、Windows 可执行文件名或 X11 WM_CLASS。排除的目标不参与快捷键、手势和吸附。 |
-| 快捷键 → 触发键 | 左右 Ctrl、Alt、Shift、中键，macOS 另有 Fn 和左右 ⌘，最多可同时录入五个修饰键。录入触发键时按 Delete 清空，按 Esc 取消。可控制左右键区分、双击、延迟、中键附加触发和 Shift 逆向操作。 |
+| 快捷键 → 触发键 | macOS 和 Windows 支持最多五个修饰键组合，或单独使用鼠标中键。Windows 支持左右 Ctrl、Alt、Shift 和 Win，macOS 支持左右 Control、Option、Shift、⌘ 以及 Fn。点击「更改」，按住需要的键后全部松开以保存。录入时按 Delete 清空，按 Esc 取消。可控制左右键区分、双击、延迟、中键附加触发和 Shift 逆向操作。 |
 | 快捷键 → 快捷键 | 点左侧动作名称打开搜索，方向键选择，回车确认。点右侧键帽录入最多六个按键，松开第一个普通键时确认，Esc 取消。若组合已占用，会显示冲突动作并保留原绑定。选中行后可拖拽排序，按 Delete 移除选中的行。 |
 | 快捷键 → 快捷键 → 右键菜单 | 右键点组合键，选 Unlink Trigger Key 可将当前组合独立保存，今后不跟随触发键变化。独立录入至少需要一个修饰键。Link Trigger Key 恢复关联。Clear Keybind 清空按键并恢复关联，保留动作。 |
 | 快捷键 → 快捷键 → 循环 | 点循环图标编辑名称、增删子项或拖动排序。点子项名称可另选动作。自定义布局和收纳可分别设置尺寸、位置和名称。 |
@@ -151,6 +153,6 @@ macOS 运行 `./scripts/package-macos.sh` 生成本机架构的应用与 ZIP 包
 
 [Craft Anything CLI 0.7.0](https://github.com/storytold/craft-anything) 读取 [Loop 5d72ca4](https://github.com/mrkai77/Loop/tree/5d72ca42940dc2a36e1d0af57ac63abe244b1c49) 并生成[参考快照](docs/craft/loop-reference.json)。Rust 测试覆盖原版可选动作 ID、几何、手势步长、默认参数、图标解锁门槛。三栏宽度和导航顺序另由 [1.4.2 快照](docs/craft/loop-1.4.2.json)记录。[取证说明](docs/craft/README.md)记录了复跑方法。
 
-本版尚未达到逐像素和全功能一致。设置使用简体中文，GPUI 重绘控件，部分图标、模糊、动画和主题与 SwiftUI 有差异。macOS 从系统提供的本地墙纸图像取色，无法读取时保留上次有效颜色或使用内置预览图配色。Windows 和 Linux 使用预览图配色。快捷键和循环子项可保存各自的自定义窗口和收纳参数。轮盘引用在导入时解析为静态动作。macOS 上的快捷键动作选择器可越过设置窗口边界，Windows 和 Linux 在主窗口内弹出。macOS 可录入多修饰键触发，其他平台保留单键触发。未提供 iCloud 同步。命令行使用本项目的本地协议和顺序显示器编号，未完全兼容原版的输出格式及历史链接。macOS Spaces 和目标圆角使用可选系统接口，随系统版本变化。Windows 全屏采用可恢复的无边框方式，无法按编号把其他应用移到虚拟桌面。Windows、Linux 未提供登录项和通用触觉反馈。原生 Wayland 暂不支持。
+本版尚未达到逐像素和全功能一致。设置使用简体中文，GPUI 重绘控件，部分图标、模糊、动画和主题与 SwiftUI 有差异。macOS 从系统提供的本地墙纸图像取色，无法读取时保留上次有效颜色或使用内置预览图配色。Windows 和 Linux 使用预览图配色。快捷键和循环子项可保存各自的自定义窗口和收纳参数。轮盘引用在导入时解析为静态动作。macOS 上的快捷键动作选择器可越过设置窗口边界，Windows 和 Linux 在主窗口内弹出。Linux 目前保留单键触发。未提供 iCloud 同步。命令行使用本项目的本地协议和顺序显示器编号，未完全兼容原版的输出格式及历史链接。macOS Spaces 和目标圆角使用可选系统接口，随系统版本变化。Windows 全屏采用可恢复的无边框方式，无法按编号把其他应用移到虚拟桌面。Windows、Linux 未提供登录项和通用触觉反馈。原生 Wayland 暂不支持。
 
 项目按 [GPL-3.0](LICENSE) 分发。[macOS 图标及来源](assets/macos/README.md)对应原版 Loop 1.4.2。macOS 符号通过 AppKit 在运行时绘制。窗口行为及应用图标、菜单栏图标、解锁图标和关于页素材来自 [Kai Azim 与 Loop 贡献者的原始仓库](https://github.com/mrkai77/Loop/tree/5d72ca42940dc2a36e1d0af57ac63abe244b1c49)。[风景图生成脚本](scripts/landscape.mjs)用于重建演示背景。

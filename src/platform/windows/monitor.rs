@@ -36,7 +36,7 @@ struct Session {
 struct Router {
     cfg: Config,
     commands: Vec<(VIRTUAL_KEY, String)>,
-    trigger: VIRTUAL_KEY,
+    trigger: Trigger,
     trigger_down: bool,
     began: u32,
     clicks: [Taps; 2],
@@ -57,34 +57,88 @@ fn route(f: impl FnOnce(&mut Router) -> bool) -> bool {
     })
 }
 
-fn modifiers(skip: VIRTUAL_KEY) -> u8 {
+const MODIFIER_PAIRS: [(u8, VIRTUAL_KEY, VIRTUAL_KEY); 4] = [
+    (shortcuts::CTRL, VK_LCONTROL, VK_RCONTROL),
+    (shortcuts::SHIFT, VK_LSHIFT, VK_RSHIFT),
+    (shortcuts::ALT, VK_LMENU, VK_RMENU),
+    (shortcuts::CMD, VK_LWIN, VK_RWIN),
+];
+
+fn modifiers(down: impl Fn(VIRTUAL_KEY) -> bool) -> u8 {
     let mut flags = 0;
-    for (flag, left, right) in [
-        (shortcuts::CTRL, VK_LCONTROL, VK_RCONTROL),
-        (shortcuts::SHIFT, VK_LSHIFT, VK_RSHIFT),
-        (shortcuts::ALT, VK_LMENU, VK_RMENU),
-        (shortcuts::CMD, VK_LWIN, VK_RWIN),
-    ] {
-        if (skip != left && pressed(left)) || (skip != right && pressed(right)) {
+    for (flag, left, right) in MODIFIER_PAIRS {
+        if down(left) || down(right) {
             flags |= flag;
         }
     }
     flags
 }
 
-fn extra_shift(trigger: VIRTUAL_KEY) -> bool {
-    (trigger != VK_LSHIFT && pressed(VK_LSHIFT)) || (trigger != VK_RSHIFT && pressed(VK_RSHIFT))
+// Each part accepts its configured side and, optionally, the opposite side.
+// Explicit left+right pairs still require two physical keys.
+struct Trigger {
+    parts: Vec<(VIRTUAL_KEY, VIRTUAL_KEY)>,
+    armed: bool,
+    ctrl_time: Option<u32>,
+    altgr: bool,
 }
 
-fn trigger_matches(trigger: VIRTUAL_KEY, key: VIRTUAL_KEY, side_dependent: bool) -> bool {
-    trigger == key
-        || (!side_dependent
-            && matches!(
-                (trigger, key),
-                (VK_RCONTROL | VK_LCONTROL, VK_RCONTROL | VK_LCONTROL)
-                    | (VK_RSHIFT | VK_LSHIFT, VK_RSHIFT | VK_LSHIFT)
-                    | (VK_RMENU | VK_LMENU, VK_RMENU | VK_LMENU)
-            ))
+impl Trigger {
+    fn new(cfg: &Config) -> Result<Self> {
+        let keys = cfg
+            .trigger
+            .split('+')
+            .filter(|s| !s.is_empty() && *s != "middle-mouse")
+            .map(|s| key_code(s).context("Windows 不支持该触发键"))
+            .collect::<Result<Vec<_>>>()?;
+        let mut parts = Vec::with_capacity(keys.len());
+        for &key in &keys {
+            let (_, left, right) = MODIFIER_PAIRS
+                .into_iter()
+                .find(|&(_, l, r)| l == key || r == key)
+                .context("触发键必须是修饰键")?;
+            let other = if left == key { right } else { left };
+            let alternative = if cfg.side_dependent || keys.contains(&other) {
+                key
+            } else {
+                other
+            };
+            parts.push((key, alternative));
+        }
+        Ok(Self {
+            parts,
+            armed: false,
+            ctrl_time: None,
+            altgr: false,
+        })
+    }
+
+    fn includes(&self, key: VIRTUAL_KEY) -> bool {
+        self.parts.iter().any(|&(a, b)| a == key || b == key)
+    }
+
+    fn complete(&self, down: impl Fn(VIRTUAL_KEY) -> bool) -> bool {
+        !self.parts.is_empty()
+            && self
+                .parts
+                .iter()
+                .all(|&(a, b)| down(a) || (a != b && down(b)))
+    }
+
+    fn track_altgr(&mut self, key: VIRTUAL_KEY, down: bool, time: u32) {
+        match key {
+            VK_LCONTROL => {
+                self.ctrl_time = down.then_some(time);
+                self.altgr = false;
+            }
+            VK_RMENU if down && self.ctrl_time == Some(time) => self.altgr = true,
+            _ => {}
+        }
+    }
+
+    fn physical(&self, key: VIRTUAL_KEY) -> bool {
+        !(self.altgr && key == VK_LCONTROL)
+    }
 }
 
 fn sided_key(key: VIRTUAL_KEY, scan: u32, extended: bool) -> VIRTUAL_KEY {
@@ -129,12 +183,11 @@ fn window_mode(cfg: &Config, hwnd: HWND) -> Option<Mode> {
 }
 
 impl Router {
-    fn active_trigger(&self) -> VIRTUAL_KEY {
-        if self.swallowed.contains(&VK_MBUTTON) {
-            VK_MBUTTON
-        } else {
-            self.trigger
-        }
+    fn extra_modifiers(&self) -> u8 {
+        let middle = self.swallowed.contains(&VK_MBUTTON);
+        modifiers(|k| {
+            (middle || !self.trigger.includes(k)) && self.trigger.physical(k) && pressed(k)
+        })
     }
 
     fn emit(&self, touch: Option<Touch>, change: impl FnOnce(&mut Input)) {
@@ -145,7 +198,7 @@ impl Router {
         let input = &mut feed.current;
         input.x = point.x as f32;
         input.y = point.y as f32;
-        input.shift = extra_shift(self.active_trigger());
+        input.shift = self.extra_modifiers() & shortcuts::SHIFT != 0;
         input.left = pressed(VK_LBUTTON) || self.swallowed.contains(&VK_LBUTTON);
         change(input);
         let mut edge = input.clone();
@@ -170,17 +223,36 @@ impl Router {
         Some(Session { owner, mode })
     }
 
+    fn begin(&mut self, session: Session, middle: bool, time: u32) {
+        self.trigger.armed = false;
+        self.began = time;
+        self.session = Some(session);
+        if middle {
+            self.swallowed.push(VK_MBUTTON);
+        }
+        self.emit(None, |v| {
+            v.preview_only = session.mode == Mode::Preview;
+            v.trigger = true;
+            v.middle = middle;
+            v.keys.clear();
+        });
+    }
+
     fn event(&mut self, key: VIRTUAL_KEY, down: bool, time: u32) -> bool {
         // Complete the same pair even after releasing the modifier, pressing Esc,
         // switching applications, or disabling Xoop. Suppress auto-repeat.
         let interval = unsafe { GetDoubleClickTime() }.min(400);
+        self.trigger.track_altgr(key, down, time);
         if !down {
             self.chord.release(key, time, interval);
             if key == VK_MBUTTON {
                 self.clicks[1].release(time, interval);
             }
             let required = self.chord.independent;
-            if required != 0 && modifiers(key) & required != required {
+            if required != 0
+                && modifiers(|k| k != key && self.trigger.physical(k) && pressed(k)) & required
+                    != required
+            {
                 self.finish();
             }
         }
@@ -209,49 +281,49 @@ impl Router {
         if !self.cfg.enabled {
             return false;
         }
-        let middle = key == VK_MBUTTON;
-        let is_trigger = trigger_matches(
-            key_code(&self.cfg.trigger).unwrap_or_default(),
-            key,
-            self.cfg.side_dependent,
-        ) || (middle && self.cfg.middle_click);
-        if is_trigger {
-            if !down {
-                if self.trigger_down && key == self.trigger {
-                    self.trigger_down = false;
-                    self.clicks[0].release(time, interval);
-                    if !self.swallowed.contains(&VK_MBUTTON) && self.chord.independent == 0 {
-                        self.finish();
+        if key == VK_MBUTTON && (self.cfg.middle_click || self.cfg.trigger == "middle-mouse") {
+            if down
+                && self.session.is_none()
+                && !self.trigger_down
+                && (self.clicks[1].press(time, interval) || !self.cfg.double_click)
+                && let Some(session) = self.destination(unsafe { GetForegroundWindow() })
+            {
+                self.begin(session, true, time);
+                return true;
+            }
+            return false;
+        }
+        if MODIFIER_PAIRS.iter().any(|&(_, l, r)| key == l || key == r) {
+            // A low-level hook runs before Windows updates GetAsyncKeyState
+            // for this event. Overlay the current transition on the other keys.
+            let held = |k| self.trigger.physical(k) && if k == key { down } else { pressed(k) };
+            let complete = self.trigger.complete(held);
+            if self.trigger_down && !complete {
+                self.trigger_down = false;
+                self.trigger.armed = false;
+                self.clicks[0].release(time, interval);
+                if !self.swallowed.contains(&VK_MBUTTON) && self.chord.independent == 0 {
+                    if self.trigger.altgr && key == VK_RMENU && down && self.session.is_some() {
+                        self.emit(None, |v| v.keys = vec!["escape".into()]);
+                    }
+                    self.finish();
+                }
+            } else if complete && self.session.is_none() {
+                let extras = modifiers(|k| !self.trigger.includes(k) && held(k));
+                if !self.trigger_down && down && self.trigger.includes(key) {
+                    self.trigger_down = true;
+                    self.trigger.armed =
+                        self.clicks[0].press(time, interval) || !self.cfg.double_click;
+                }
+                if self.trigger.armed && extras == 0 {
+                    self.trigger.armed = false;
+                    if let Some(session) = self.destination(unsafe { GetForegroundWindow() }) {
+                        self.begin(session, false, time);
                     }
                 }
-                return false;
             }
-            if self.trigger_down || self.session.is_some() {
-                return false;
-            }
-            self.began = time;
-            if !middle {
-                self.trigger_down = true;
-                self.trigger = key;
-            }
-            if !self.clicks[usize::from(middle)].press(time, interval) && self.cfg.double_click {
-                return false;
-            }
-            let Some(session) = self.destination(unsafe { GetForegroundWindow() }) else {
-                return false;
-            };
-            self.session = Some(session);
-            if middle {
-                self.swallowed.push(key);
-            }
-            self.emit(None, |v| {
-                v.preview_only = session.mode == Mode::Preview;
-                v.trigger = true;
-                v.middle = middle;
-                v.keys.clear();
-            });
-            // Forward bare keyboard modifiers so unrelated system shortcuts work.
-            return middle;
+            // Keep the modifier itself available to unrelated system shortcuts.
+            return false;
         }
         if !down {
             return false;
@@ -265,7 +337,7 @@ impl Router {
             {
                 return false;
             }
-            let extras = modifiers(self.active_trigger());
+            let extras = self.extra_modifiers();
             if extras != 0 && !(self.cfg.reverse && extras == shortcuts::SHIFT) {
                 return false;
             }
@@ -313,41 +385,45 @@ impl Router {
         let Some((_, name)) = self.commands.iter().find(|(code, _)| *code == key) else {
             return false;
         };
-        let all = modifiers(0);
-        let extra =
-            (active && self.chord.independent == 0).then(|| modifiers(self.active_trigger()));
+        let all = modifiers(|k| self.trigger.physical(k) && pressed(k));
+        let extra = if (active || self.trigger.armed) && self.chord.independent == 0 {
+            Some(self.extra_modifiers())
+        } else if self.cfg.trigger.is_empty() && all != 0 {
+            Some(all)
+        } else {
+            None
+        };
         let Some(hit) = self.chord.press(&self.cfg, key, name, all, extra, repeat) else {
             return false;
         };
         let binding = &self.cfg.bindings[hit.index];
+        let independent = binding.bypass_trigger_key;
+        let screen_shortcut = independent && binding.action.changes_screen();
         if !command_side_matches(binding.left_command, pressed)
-            || (binding.bypass_trigger_key && self.session.is_some_and(|s| s.mode == Mode::Preview))
+            || (independent && self.session.is_some_and(|s| s.mode == Mode::Preview))
         {
             self.chord.release(key, time, interval);
             return false;
         }
         if !active {
-            let session = self.destination(owner);
-            if session.is_none_or(|s| s.mode != Mode::Control)
-                || !self
-                    .chord
-                    .activate(key, hit, all, time, interval, self.cfg.double_click)
+            let Some(session) = self.destination(owner) else {
+                self.chord.reset();
+                return false;
+            };
+            if (!self.trigger.armed || independent)
+                && (session.mode != Mode::Control
+                    || !self
+                        .chord
+                        .activate(key, hit, all, time, interval, self.cfg.double_click))
             {
                 self.chord.reset();
                 return false;
             }
-            self.began = time;
-            self.session = session;
-            self.emit(None, |v| {
-                v.preview_only = false;
-                v.trigger = true;
-                v.middle = false;
-                v.keys.clear();
-            });
+            self.begin(session, false, time);
         }
         // A matched Win+Ctrl+arrow must be claimed on the first key-down or
         // Windows can switch desktops while we wait for the radial menu.
-        let wait = if binding.bypass_trigger_key && binding.action.changes_screen() {
+        let wait = if screen_shortcut {
             0
         } else {
             shortcuts::wait(
@@ -469,7 +545,7 @@ fn listen(
     feed: Arc<Mutex<Feed>>,
     start: &mpsc::SyncSender<Result<u32>>,
 ) -> Result<()> {
-    let trigger = key_code(&cfg.trigger).context("Windows 不支持该触发键")?;
+    let trigger = Trigger::new(&cfg)?;
     let commands = cfg
         .keys()
         .into_iter()
@@ -504,6 +580,7 @@ fn listen(
                     // The UI already cleared its session. Never post a final
                     // command here, but keep consuming already claimed key-ups.
                     r.session = None;
+                    r.trigger.armed = false;
                     r.chord.reset();
                     false
                 });
@@ -586,7 +663,7 @@ impl Monitor {
         if shortcuts::rebind(&self.cfg, cfg) {
             *self = Self::new(cfg)?;
         }
-        let mut latest = poll(&cfg.trigger, &[])?;
+        let mut latest = pointer_input()?;
         let mut feed = self
             .feed
             .lock()
@@ -598,12 +675,8 @@ impl Monitor {
         latest.keys.clone_from(&feed.current.keys);
         if latest.trigger {
             latest.left = feed.current.left;
-            if latest.middle {
-                latest.shift = pressed(VK_RSHIFT) || pressed(VK_LSHIFT);
-            } else if matches!(cfg.trigger.as_str(), "left-shift" | "right-shift")
-                && !cfg.side_dependent
-            {
-                latest.shift = pressed(VK_RSHIFT) && pressed(VK_LSHIFT);
+            if !latest.middle && cfg.trigger.split('+').any(|k| k.ends_with("-shift")) {
+                latest.shift = false;
             }
         }
         samples.push(latest);
@@ -681,18 +754,59 @@ mod tests {
 
     #[test]
     fn side_selection_ignores_unrelated_modifiers() {
-        assert!(!trigger_matches(VK_RCONTROL, VK_LCONTROL, true));
-        assert!(trigger_matches(VK_RCONTROL, VK_LCONTROL, false));
-        assert!(!trigger_matches(VK_RCONTROL, VK_LMENU, false));
         for (name, left, right) in [
             ("left-alt", VK_LMENU, VK_RMENU),
             ("left-shift", VK_LSHIFT, VK_RSHIFT),
             ("left-control", VK_LCONTROL, VK_RCONTROL),
+            ("left-command", VK_LWIN, VK_RWIN),
         ] {
             assert_eq!(key_code(name), Some(left));
-            assert!(trigger_matches(left, left, true));
-            assert!(!trigger_matches(left, right, true));
-            assert!(trigger_matches(left, right, false));
+            let mut cfg = Config {
+                trigger: name.into(),
+                ..Default::default()
+            };
+            let strict = Trigger::new(&cfg).unwrap();
+            assert!(strict.complete(|k| k == left));
+            assert!(!strict.complete(|k| k == right));
+            cfg.side_dependent = false;
+            let either = Trigger::new(&cfg).unwrap();
+            assert!(either.complete(|k| k == right));
+            assert!(!either.complete(|k| ![left, right].contains(&k)));
+        }
+    }
+
+    #[test]
+    fn win_alt_requires_both_modifiers_and_removes_only_the_trigger_keys() {
+        let cfg = Config {
+            trigger: "left-command+left-alt".into(),
+            ..Default::default()
+        };
+        let trigger = Trigger::new(&cfg).unwrap();
+        for key in [VK_LWIN, VK_LMENU] {
+            assert!(!trigger.complete(|k| k == key));
+        }
+        let held = [VK_LWIN, VK_LMENU, VK_RSHIFT, VK_RMENU];
+        assert!(trigger.complete(|k| held.contains(&k)));
+        assert_eq!(
+            modifiers(|k| !trigger.includes(k) && held.contains(&k)),
+            shortcuts::SHIFT | shortcuts::ALT
+        );
+        assert!(!trigger.complete(|k| [VK_RWIN, VK_LMENU].contains(&k)));
+    }
+
+    #[test]
+    fn double_sided_parts_remain_distinct_and_empty_does_not_activate() {
+        let mut cfg = Config {
+            trigger: "left-control+right-control+left-command".into(),
+            side_dependent: false,
+            ..Default::default()
+        };
+        let trigger = Trigger::new(&cfg).unwrap();
+        assert!(!trigger.complete(|k| [VK_LCONTROL, VK_LWIN].contains(&k)));
+        assert!(trigger.complete(|k| [VK_LCONTROL, VK_RCONTROL, VK_RWIN].contains(&k)));
+        for name in ["", "middle-mouse"] {
+            cfg.trigger = name.into();
+            assert!(!Trigger::new(&cfg).unwrap().complete(|_| true));
         }
     }
 }

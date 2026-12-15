@@ -24,11 +24,15 @@ pub const TRIGGERS: &[(&str, &str)] = &[
     ("right-command", "右 ⌘"),
     #[cfg(target_os = "macos")]
     ("left-command", "左 ⌘"),
+    #[cfg(target_os = "windows")]
+    ("right-command", "右 Win"),
+    #[cfg(target_os = "windows")]
+    ("left-command", "左 Win"),
     ("middle-mouse", "鼠标中键"),
 ];
 pub fn valid_trigger(trigger: &str) -> bool {
     let single = TRIGGERS.iter().any(|t| t.0 == trigger);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         if single || trigger.is_empty() {
             return true;
@@ -41,7 +45,7 @@ pub fn valid_trigger(trigger: &str) -> bool {
                 && keys.len() <= 5
         })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     single
 }
 
@@ -62,10 +66,34 @@ pub fn key_label(key: &str) -> String {
         "enter" => "Return",
         "backspace" => "⌫",
         "tab" => "Tab",
-        "cmd" => "⌘",
-        "ctrl" => "⌃",
-        "alt" => "⌥",
-        "shift" => "⇧",
+        "cmd" => {
+            if cfg!(target_os = "windows") {
+                "Win"
+            } else {
+                "⌘"
+            }
+        }
+        "ctrl" => {
+            if cfg!(target_os = "windows") {
+                "Ctrl"
+            } else {
+                "⌃"
+            }
+        }
+        "alt" => {
+            if cfg!(target_os = "windows") {
+                "Alt"
+            } else {
+                "⌥"
+            }
+        }
+        "shift" => {
+            if cfg!(target_os = "windows") {
+                "Shift"
+            } else {
+                "⇧"
+            }
+        }
         "fn" => "fn",
         "home" => "↖",
         "end" => "↘",
@@ -1160,6 +1188,8 @@ mod tests {
             "+",
             "left-control+",
             "left-control+left-control",
+            "left-command+middle-mouse",
+            "left-alt+left-control+left-shift+right-shift+right-control+left-command",
             "fn+middle-mouse",
             "fn+left-shift+left-control+left-alt+left-command+right-command",
         ] {
@@ -1168,9 +1198,28 @@ mod tests {
         for trigger in [
             "",
             "left-control+left-command",
-            "fn+right-alt+left-shift+right-command+left-control",
+            "right-alt+left-shift+right-command+left-control+right-control",
         ] {
-            assert_eq!(valid_trigger(trigger), cfg!(target_os = "macos"));
+            assert_eq!(
+                valid_trigger(trigger),
+                cfg!(any(target_os = "macos", target_os = "windows"))
+            );
+        }
+        assert_eq!(
+            valid_trigger("fn+right-alt+left-shift+right-command+left-control"),
+            cfg!(target_os = "macos")
+        );
+        #[cfg(target_os = "windows")]
+        {
+            let c = Config {
+                trigger: "left-command+left-alt".into(),
+                ..Config::default()
+            };
+            assert_eq!(c.trigger_name(), "左 Win + 左 Alt");
+            assert_eq!(
+                Config::from_profile(&serde_json::to_string(&c).unwrap()).unwrap(),
+                c
+            );
         }
         #[cfg(target_os = "macos")]
         {

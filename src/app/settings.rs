@@ -29,6 +29,18 @@ const NAV: f32 = 240. + 1.;
 const PANE: f32 = 390. + 1.;
 pub(super) const RAIL: f32 = NAV + PANE;
 pub(super) const WIDTH: f32 = RAIL + 520.;
+// Windows draws its caption outside the client area. Align the first
+// sidebar heading with the pane title instead of reserving traffic lights.
+const NAV_TOP: f32 = if cfg!(target_os = "windows") {
+    12.
+} else {
+    49.
+};
+const HEADER_HEIGHT: f32 = if cfg!(target_os = "windows") {
+    42.
+} else {
+    51.
+};
 type Cx<'a> = Context<'a, Settings>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -252,7 +264,7 @@ impl Settings {
             .border_r_1()
             .border_color(self.line())
             .px(px(12.))
-            .pt(px(49.));
+            .pt(px(NAV_TOP));
         let sections = [
             ("主题", &[Icon, Accent, Radial, Preview][..]),
             ("设置", &[Behavior, Keys][..]),
@@ -356,7 +368,7 @@ impl Settings {
         let hover = self.selection();
         let sidebar_path = "M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2Z M15 4v16";
         div()
-            .h(px(51.))
+            .h(px(HEADER_HEIGHT))
             .flex_none()
             .px(px(12.))
             .flex()
@@ -777,7 +789,18 @@ pub(super) fn badge(index: usize) -> Img {
 
 #[cfg(test)]
 mod reference {
-    use super::{NAV, PANE, RAIL, UNLOCKS, WIDTH};
+    use super::{HEADER_HEIGHT, NAV, NAV_TOP, PANE, RAIL, UNLOCKS, WIDTH};
+    #[test]
+    fn sidebar_and_title_respect_the_platform_caption() {
+        if cfg!(target_os = "windows") {
+            // The sidebar label is 17px high. The pane has a 1px bottom rule.
+            assert_eq!(NAV_TOP, 12.);
+            assert_eq!(NAV_TOP + 17. / 2., (HEADER_HEIGHT - 1.) / 2.);
+        } else {
+            assert_eq!((NAV_TOP, HEADER_HEIGHT), (49., 51.));
+        }
+    }
+
     #[test]
     fn inspector_and_unlocks_match_loop() {
         let source: serde_json::Value =
