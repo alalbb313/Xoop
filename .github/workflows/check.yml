@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
   push:
     tags: ['v*']
+    branches: ['release/v*']
 
 permissions:
   contents: read
@@ -35,8 +36,22 @@ jobs:
       run:
         shell: bash
     steps:
+      # A release branch can retry an existing tag without moving the tag.
+      # Always check out that immutable source, never the retry branch's tree.
+      - name: Select release source
+        id: source
+        run: |
+          ref="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tag="${GITHUB_REF_NAME#release/}"
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            ref="refs/tags/$tag"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ steps.source.outputs.ref }}
           persist-credentials: false
 
       - name: Check platform and release version
@@ -44,9 +59,8 @@ jobs:
           test "$RUNNER_ARCH" = "$EXPECT_ARCH"
           mkdir -p .local/tmp .local/cache dist
           version=$(awk -F '"' '/^version = /{print $2; exit}' Cargo.toml)
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            test "$GITHUB_REF_NAME" = "v$version"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "${GITHUB_REF_NAME#release/}" = "v$version"
           fi
           echo "XOOP_VERSION=$version" >> "$GITHUB_ENV"
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
@@ -120,7 +134,7 @@ jobs:
   publish:
     name: Publish stable release
     needs: build
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -152,6 +166,7 @@ jobs:
 
           macOS 包采用临时签名，未公证。请在系统设置中为 Xoop 授予辅助功能权限。Linux 单文件下载后需添加执行权限。可使用 SHA256SUMS 核对各安装包。后续正式版可在应用内检查和安装。
           NOTES
-          gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS \
+          tag="${GITHUB_REF_NAME#release/}"
+          gh release create "$tag" "${assets[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
-            --title "Xoop ${GITHUB_REF_NAME#v}" --notes-file notes.md
+            --title "Xoop ${tag#v}" --notes-file notes.md
