@@ -1,0 +1,157 @@
+name: Build and release Xoop
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macos-arm64,   os: macos-26,       arch: ARM64 }
+          - { platform: macos-x86_64,  os: macos-26-intel, arch: X64 }
+          - { platform: windows-x64,   os: windows-2025,   arch: X64 }
+          - { platform: linux-x86_64,  os: ubuntu-22.04,   arch: X64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.local/cargo
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      RUSTUP_HOME: ${{ github.workspace }}/.local/rustup
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      XDG_CACHE_HOME: ${{ github.workspace }}/.local/cache
+      CLANG_MODULE_CACHE_PATH: ${{ github.workspace }}/.local/cache/clang
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      EXPECT_ARCH: ${{ matrix.arch }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check platform and release version
+        run: |
+          test "$RUNNER_ARCH" = "$EXPECT_ARCH"
+          mkdir -p .local/tmp .local/cache dist
+          version=$(awk -F '"' '/^version = /{print $2; exit}' Cargo.toml)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          echo "XOOP_VERSION=$version" >> "$GITHUB_ENV"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV
+
+      - name: Prepare Linux X11 and font libraries
+        if: runner.os == 'Linux'
+        run: |
+          export TMPDIR="$PWD/.local/tmp"
+          mkdir -p .local/apt/{lists/partial,cache}
+          cd .local/apt
+          apt=(apt-get -o Dir::State::lists="$PWD/lists" -o Dir::Cache="$PWD/cache")
+          "${apt[@]}" update
+          "${apt[@]}" download libxcb1 libxcb1-dev libxcb-xkb1 \
+            libxkbcommon0 libxkbcommon-dev libxkbcommon-x11-0 libxkbcommon-x11-dev \
+            libfontconfig1 libfontconfig-dev libfreetype6 libfreetype-dev
+          for package in *.deb; do dpkg-deb --extract "$package" deps; done
+
+      - name: Run tests and package release binaries
+        env:
+          TMPDIR: ${{ github.workspace }}/.local/tmp
+          TMP: ${{ github.workspace }}/.local/tmp
+          TEMP: ${{ github.workspace }}/.local/tmp
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            lib="$PWD/.local/apt/deps/usr/lib/x86_64-linux-gnu"
+            export RUST_FONTCONFIG_DLOPEN=1
+            export PKG_CONFIG_PATH="$lib/pkgconfig"
+            export LD_LIBRARY_PATH="$lib"
+            export RUSTFLAGS="-L native=$lib"
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$PWD=."
+          fi
+          cargo test --locked --release
+          cargo build --locked --release --bin xoop
+          case "$RUNNER_OS" in
+            Windows)
+              exe=target/release/xoop.exe
+              cp "$exe" dist/xoop-windows-x86_64.exe
+              ;;
+            macOS)
+              exe=target/release/xoop
+              bash scripts/package-macos.sh --archive-only
+              ditto -x -k "dist/Xoop-macos-$(uname -m).zip" .local/verify
+              codesign --verify --strict .local/verify/Xoop.app
+              exe=.local/verify/Xoop.app/Contents/MacOS/Xoop
+              test "$(lipo -archs "$exe")" = "$(uname -m)"
+              ;;
+            Linux)
+              exe=target/release/xoop
+              cp "$exe" dist/xoop-linux-x86_64
+              prefix=.local/linux
+              install -Dm755 "$exe" "$prefix/bin/xoop"
+              install -Dm644 assets/linux/app.xoop.gpui.desktop "$prefix/share/applications/app.xoop.gpui.desktop"
+              install -Dm644 assets/icons/Classic.png "$prefix/share/icons/hicolor/256x256/apps/app.xoop.gpui.png"
+              tar -C "$prefix" -czf dist/xoop-linux-x86_64.tar.gz bin share
+              ;;
+          esac
+          test "$("$exe" --version | tr -d '\r')" = "Xoop $XOOP_VERSION"
+          "$exe" --standalone list actions > .local/actions.txt
+          test -s .local/actions.txt
+
+      - name: Upload tested packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xoop-${{ matrix.platform }}
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    name: Publish stable release
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: xoop-*
+          merge-multiple: true
+          path: dist
+      - name: Verify the asset set and publish on GitHub
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=(Xoop-macos-arm64.zip Xoop-macos-x86_64.zip xoop-windows-x86_64.exe xoop-linux-x86_64 xoop-linux-x86_64.tar.gz)
+          for asset in "${assets[@]}"; do test -s "$asset"; done
+          sha256sum "${assets[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          cat > notes.md <<'NOTES'
+          Xoop 是使用 Rust 和 GPUI 构建的跨平台窗口管理工具，移植自 [Loop](https://github.com/mrkai77/Loop)。
+
+          | 系统 | 下载文件 |
+          | --- | --- |
+          | macOS 13+ · Apple Silicon | `Xoop-macos-arm64.zip` |
+          | macOS 13+ · Intel | `Xoop-macos-x86_64.zip` |
+          | Windows x64 | `xoop-windows-x86_64.exe` |
+          | Linux x86-64 · X11 | `xoop-linux-x86_64.tar.gz` 或单独的 `xoop-linux-x86_64` |
+
+          macOS 包采用临时签名，未公证。请在系统设置中为 Xoop 授予辅助功能权限。Linux 单文件下载后需添加执行权限。可使用 SHA256SUMS 核对各安装包。后续正式版可在应用内检查和安装。
+          NOTES
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "Xoop ${GITHUB_REF_NAME#v}" --notes-file notes.md

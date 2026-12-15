@@ -1,0 +1,7 @@
+mkdir -p .local/home .local/tmp .local/cache .local/config .local/share .local/cargo
+export LOOP_ROOT="$PWD"
+export HOME="$PWD/.local/home" TMPDIR="$PWD/.local/tmp/" TMP="$PWD/.local/tmp" TEMP="$PWD/.local/tmp" XDG_CACHE_HOME="$PWD/.local/cache" XDG_CONFIG_HOME="$PWD/.local/config" XDG_DATA_HOME="$PWD/.local/share" CARGO_HOME="$PWD/.local/cargo" CARGO_TARGET_DIR="$PWD/target" RUSTUP_HOME="$PWD/.local/rustup" GIT_CONFIG_GLOBAL=/dev/null
+export CLANG_MODULE_CACHE_PATH="$PWD/.local/cache/clang" SWIFT_MODULECACHE_PATH="$PWD/.local/cache/swift" NPM_CONFIG_CACHE="$PWD/.local/cache/npm" PIP_CACHE_DIR="$PWD/.local/cache/pip" UV_CACHE_DIR="$PWD/.local/cache/uv" PYTHONDONTWRITEBYTECODE=1 CCACHE_DIR="$PWD/.local/cache/ccache" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+export PATH="$PWD/.local/rust/bin:$PATH"
+export CARGO_PROFILE_DEV_STRIP=none CARGO_PROFILE_TEST_STRIP=none
+export CFFIXED_USER_HOME="$HOME" MACOSX_DEPLOYMENT_TARGET=13.0

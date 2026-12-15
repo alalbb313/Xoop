@@ -1,0 +1,227 @@
+use super::*;
+use crate::update::{self, Check};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Default)]
+pub(super) struct Updater {
+    state: State,
+    // Dropping the sheet cancels its pending result. Download workers only
+    // have a weak progress handle and cannot initiate an install by themselves.
+    task: Option<Task<()>>,
+}
+
+#[derive(Default)]
+enum State {
+    #[default]
+    Checking,
+    Result(Check),
+    Failed(String),
+    Downloading {
+        bytes: Arc<AtomicU64>,
+        size: u64,
+    },
+    Installing,
+}
+
+impl Updater {
+    pub(super) fn installing(&self) -> bool {
+        matches!(self.state, State::Installing)
+    }
+}
+
+impl Settings {
+    pub(in crate::app) fn check_updates(&mut self, cx: &mut Cx) {
+        if self.ui.sheet.is_some_and(|s| s != Sheet::Update) {
+            // Leave any unfinished shortcut or gesture editor intact.
+            return;
+        }
+        if self.ui.sheet == Some(Sheet::Update)
+            && matches!(
+                self.ui.updater.state,
+                State::Checking | State::Downloading { .. } | State::Installing
+            )
+        {
+            return;
+        }
+        self.cancel_recording();
+        self.open(Sheet::Update);
+        self.ui.updater.state = State::Checking;
+        self.ui.updater.task = Some(cx.spawn(async |view, cx| {
+            let result = cx.background_spawn(async { update::check() }).await;
+            let _ = view.update(cx, |s, cx| {
+                s.ui.updater.state = match result {
+                    Ok(check) => State::Result(check),
+                    Err(e) => State::Failed(e.to_string()),
+                };
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn install_update(&mut self, cx: &mut Cx) {
+        let State::Result(Check::Available(release)) = &self.ui.updater.state else {
+            return;
+        };
+        if self.demo {
+            return;
+        }
+        let release = release.clone();
+        let bytes = Arc::new(AtomicU64::new(0));
+        let progress = Arc::downgrade(&bytes);
+        self.ui.updater.state = State::Downloading {
+            bytes,
+            size: release.size,
+        };
+        self.ui.updater.task = Some(cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_spawn(async move { release.download(progress) })
+                .await;
+            let result = match result {
+                Ok(package) => {
+                    if view
+                        .update(cx, |s, cx| {
+                            s.ui.updater.state = State::Installing;
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                    cx.background_spawn(async move { package.install() }).await
+                }
+                Err(e) => Err(e),
+            };
+            let _ = view.update(cx, |s, cx| match result {
+                Ok(()) => cx.quit(),
+                Err(e) => {
+                    s.ui.updater.state = State::Failed(e.to_string());
+                    cx.notify();
+                }
+            });
+        }));
+        cx.spawn(async |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                if !view
+                    .update(cx, |s, cx| {
+                        let busy = matches!(s.ui.updater.state, State::Downloading { .. });
+                        if busy {
+                            cx.notify();
+                        }
+                        busy
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn update_sheet(&self, cx: &mut Cx) -> Div {
+        use State::*;
+        let current = env!("CARGO_PKG_VERSION");
+        let state = &self.ui.updater.state;
+        let (title, text) = match state {
+            Checking => (
+                "正在检查更新…".into(),
+                "正在从 GitHub 获取 Xoop 最新正式版。".into(),
+            ),
+            Result(Check::NoRelease) => (
+                "暂无正式版".into(),
+                "GitHub 上还没有可用的 Xoop 正式版。".into(),
+            ),
+            Result(Check::Current) => ("Xoop 已是最新版本".into(), "当前没有更新的正式版。".into()),
+            Result(Check::Available(r)) => (
+                format!("发现新版本 {}", r.version),
+                if self.demo {
+                    "请正常启动 Xoop 后安装更新。".into()
+                } else {
+                    format!(
+                        "下载 {:.1} MB，安装后将自动重启 Xoop。你的设置会保留。",
+                        r.size as f64 / 1048576.
+                    )
+                },
+            ),
+            Failed(e) => ("更新失败".into(), e.clone()),
+            Downloading { bytes, size } => {
+                let n = bytes.load(Ordering::Relaxed);
+                (
+                    format!("正在下载更新… {}%", n * 100 / size),
+                    format!(
+                        "{:.1} MB / {:.1} MB",
+                        n as f64 / 1048576.,
+                        *size as f64 / 1048576.
+                    ),
+                )
+            }
+            Installing => (
+                "正在验证并安装…".into(),
+                "完成后 Xoop 将自动重新启动。".into(),
+            ),
+        };
+        let mut content = column()
+            .px(px(4.))
+            .pb(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(theming::app_image(self.cfg.icon, 56.))
+                    .child(
+                        stack()
+                            .flex_1()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(self.caption(format!("Xoop {current}  ·  GitHub 正式版"))),
+                    ),
+            )
+            .child(div().px(px(5.)).line_height(px(19.)).child(text));
+        if let Downloading { bytes, size } = state {
+            let fraction = bytes.load(Ordering::Relaxed) as f32 / *size as f32;
+            content = content.child(
+                div().h(px(5.)).rounded_full().bg(self.fill()).child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .bg(self.accent())
+                        .w(relative(fraction)),
+                ),
+            );
+        }
+        let primary = |cx: &mut Cx, label, action: fn(&mut Self, &mut Cx)| {
+            self.button("update-primary", label, cx, action)
+                .bg(self.accent())
+                .text_color(white())
+        };
+        let mut buttons = div().flex().gap(px(8.));
+        let cancel = |cx: &mut Cx, text: &'static str| {
+            self.button("update-dismiss", text, cx, |s, _| s.close())
+                .bg(self.fill())
+        };
+        buttons = match state {
+            Installing => return content,
+            Checking | Downloading { .. } => buttons.child(cancel(cx, "取消")),
+            Result(Check::Available(_)) if !self.demo => buttons
+                .child(cancel(cx, "稍后"))
+                .child(primary(cx, "更新并重新启动", Self::install_update)),
+            Failed(_) => {
+                buttons
+                    .child(cancel(cx, "关闭"))
+                    .child(primary(cx, "重试", Self::check_updates))
+            }
+            _ => buttons.child(primary(cx, "好", |s, _| s.close())),
+        };
+        content.child(buttons)
+    }
+}

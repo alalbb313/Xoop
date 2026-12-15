@@ -1,0 +1,27 @@
+{
+  "release": "1.4.2",
+  "revision": "742f321d9688049811e8dfecc5f508adc4277e56",
+  "craft": "0.7.0",
+  "file_count": 328,
+  "graph_sha256": "1c7eced9223779c25b83e4c39d787abee99763f1de2b175c3b40cb916bd328ab",
+  "sources": {
+    "Loop/Settings Window/SettingsContentView.swift": "b548f3fce5daea80ad6a9d30460b04fc818f47128514a327fc93e40bc14c0f8a",
+    "Loop/Settings Window/SettingsTab.swift": "84b6aec0eaaeeeb7050df0b76cf9155e4b3f94d264a4ce2cb581896906cbb0fa"
+  },
+  "settings_widths": [
+    240,
+    390,
+    520
+  ],
+  "tabs": [
+    "icon",
+    "accentColor",
+    "radialMenu",
+    "preview",
+    "behavior",
+    "keybinds",
+    "advanced",
+    "excludedApps",
+    "about"
+  ]
+}

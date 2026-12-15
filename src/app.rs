@@ -1,0 +1,678 @@
+use crate::{
+    config::Config,
+    engine::{Engine, Visual},
+    gesture::Choice,
+    layout::{Action, Rect},
+    overlay::{self, Overlay},
+    platform,
+};
+use gpui::{prelude::*, *};
+use std::{sync::Arc, time::Duration};
+
+pub(crate) mod settings;
+#[cfg(target_os = "macos")]
+mod status;
+use settings::{Page, Slider};
+
+actions!(xoop_app, [Quit, Minimize, CheckForUpdates]);
+#[cfg(target_os = "macos")]
+actions!(xoop_app, [CloseSettings]);
+
+// Keep the signed macOS application identity used by previous installations.
+#[cfg(target_os = "macos")]
+const APP_ID: &str = "app.loop.gpui";
+#[cfg(not(target_os = "macos"))]
+const APP_ID: &str = "app.xoop.gpui";
+
+// The About page and the macOS status menu both use the repository for donations.
+const REPOSITORY_URL: &str = "https://github.com/alalbb313/Xoop";
+const FEEDBACK_URL: &str = "https://github.com/alalbb313/Xoop/issues/new";
+
+const CHECK_FOR_UPDATES: &str = "检查更新…";
+
+pub fn launch(cfg: Config, demo: bool) {
+    let app = gpui_platform::application();
+    let (tx, jobs) = std::sync::mpsc::channel();
+    if !demo {
+        if let Err(e) = crate::ipc::listen(tx.clone()) {
+            eprintln!("常驻命令接口启动失败 • {e:#}");
+        }
+        #[cfg(target_os = "macos")]
+        app.on_reopen(|_| status::show_settings());
+        app.on_open_urls(move |urls| {
+            for url in urls {
+                let _ = tx.send(crate::ipc::Job::url(url));
+            }
+        });
+    }
+    app.with_quit_mode(QuitMode::LastWindowClosed)
+        .run(move |cx| {
+            cx.set_app_identity(APP_ID, "Xoop");
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            #[cfg(target_os = "macos")]
+            if !demo {
+                cx.bind_keys([KeyBinding::new("cmd-w", CloseSettings, None)]);
+                cx.on_action(|_: &CloseSettings, cx| status::close_settings(cx));
+            }
+            cx.bind_keys([
+                KeyBinding::new(
+                    if cfg!(target_os = "macos") {
+                        "cmd-q"
+                    } else {
+                        "ctrl-q"
+                    },
+                    Quit,
+                    None,
+                ),
+                KeyBinding::new(
+                    if cfg!(target_os = "macos") {
+                        "cmd-m"
+                    } else {
+                        "ctrl-m"
+                    },
+                    Minimize,
+                    None,
+                ),
+            ]);
+            cx.set_menus([Menu::new("Xoop").items([
+                MenuItem::action(CHECK_FOR_UPDATES, CheckForUpdates),
+                MenuItem::separator(),
+                MenuItem::action("最小化", Minimize),
+                MenuItem::separator(),
+                MenuItem::action("退出 Xoop", Quit),
+            ])]);
+            let bounds = Bounds::centered(
+                None,
+                size(
+                    px(if cfg.inspector {
+                        settings::WIDTH
+                    } else {
+                        settings::RAIL
+                    }),
+                    px(652.),
+                ),
+                cx,
+            );
+            let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Xoop".into()),
+                    appears_transparent: cfg!(target_os = "macos"),
+                    traffic_light_position: Some(point(px(19.), px(18.))),
+                }),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(settings::RAIL), px(546.))),
+                window_background: if cfg!(target_os = "macos") && !demo {
+                    WindowBackgroundAppearance::Blurred
+                } else {
+                    WindowBackgroundAppearance::Opaque
+                },
+                app_id: Some(APP_ID.into()),
+                ..Default::default()
+            };
+            let open = cx.open_window(options, move |w, cx| {
+                cx.activate(true);
+                let settings = cx.new(|cx| Settings::new(cfg, demo, jobs, w, cx));
+                let view = settings.downgrade();
+                cx.on_action(move |_: &CheckForUpdates, cx| {
+                    let _ = view.update(cx, |s, cx| s.check_updates(cx));
+                });
+                settings
+            });
+            cx.spawn(async move |cx| {
+                if let Err(e) = open.await {
+                    eprintln!("Xoop 启动失败 • {e:#}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+        });
+}
+
+struct Settings {
+    cfg: Config,
+    focus: FocusHandle,
+    active: bool,
+    demo: bool,
+    engine: Engine,
+    monitor: Option<platform::Monitor>,
+    #[cfg(target_os = "macos")]
+    login_enabled: bool,
+    #[cfg(target_os = "macos")]
+    appearance: (bool, usize, bool),
+    error: Option<String>,
+    ready: bool,
+    page: Page,
+    choice: Choice,
+    ui: settings::Ui,
+    recording: Option<usize>,
+    held: Vec<String>,
+    drag: Option<Slider>,
+    wallpaper: Arc<Image>,
+}
+
+impl Settings {
+    fn new(
+        cfg: Config,
+        demo: bool,
+        jobs: std::sync::mpsc::Receiver<crate::ipc::Job>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        #[cfg(target_os = "macos")]
+        let cfg = {
+            let mut cfg = cfg;
+            if !demo {
+                cfg.launch_at_login = status::login_item(None).unwrap_or(false);
+            }
+            cfg
+        };
+        let focus = cx.focus_handle();
+        focus.focus(w, cx);
+        cx.observe_window_activation(w, |s, w, cx| {
+            s.active = w.is_window_active();
+            s.held.clear();
+            s.cancel_recording();
+            if s.active {
+                if !s.demo {
+                    s.ready = platform::status().is_ok();
+                }
+                s.monitor = None;
+                s.engine.suspend();
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.on_app_quit(|s, _| {
+            s.monitor = None;
+            s.engine.restore_all();
+            #[cfg(target_os = "windows")]
+            platform::restore_fullscreen();
+            async {}
+        })
+        .detach();
+        if !demo {
+            #[cfg(target_os = "macos")]
+            if let Err(e) = status::install(w, cx) {
+                eprintln!("菜单栏不可用 • {e}");
+            }
+            #[cfg(target_os = "macos")]
+            status::appearance(&cfg, cx);
+            Self::listen(jobs, cx);
+        }
+        let mut choice = Choice::default();
+        Self::preview_clock(cx);
+        choice.pointer(Some(0), false, false, &cfg);
+        let ready = demo || platform::status().is_ok();
+        Self {
+            focus,
+            active: w.is_window_active(),
+            engine: Engine::default(),
+            monitor: None,
+            #[cfg(target_os = "macos")]
+            login_enabled: cfg.launch_at_login,
+            #[cfg(target_os = "macos")]
+            appearance: (cfg.show_dock, cfg.icon, cfg.hide_menu_bar_icon),
+            cfg,
+            error: None,
+            ready,
+            demo,
+            page: Page::Icon,
+            choice,
+            ui: settings::Ui::default(),
+            recording: None,
+            held: vec![],
+            drag: None,
+            wallpaper: Arc::new(Image::from_bytes(
+                ImageFormat::Jpeg,
+                include_bytes!("../assets/landscape.jpg").to_vec(),
+            )),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn diagnostics(&self) -> anyhow::Result<String> {
+        platform::status()?;
+        let monitor = self.monitor.as_ref();
+        let listener = match monitor {
+            _ if !self.cfg.enabled => "已停用",
+            Some(m) if !m.is_listening() => "连接失效，正在重连",
+            Some(m) if m.preview_only() => "设置窗口内，仅预览",
+            Some(_) => "运行中",
+            None if self.active => "设置窗口内，暂停监听",
+            None => "尚未建立",
+        };
+        let window = if self.active {
+            "请切换到目标窗口".into()
+        } else {
+            match platform::capture(self.cfg.under_pointer) {
+                Ok(t) if self.cfg.excluded(&t.app) => "已排除".into(),
+                Ok(t) if self.cfg.ignore_fullscreen && platform::is_fullscreen(&t) => {
+                    "已忽略全屏窗口".into()
+                }
+                Ok(_) => "可操作".into(),
+                Err(e) => e.to_string(),
+            }
+        };
+        Ok(format!(
+            "常驻 Xoop • 辅助功能已授权 • {}\n触发键 {} • 本次监听已触发 {} 次\n前台窗口 • {}\n",
+            listener,
+            self.cfg.trigger_name(),
+            monitor.map_or(0, platform::Monitor::trigger_count),
+            window
+        ))
+    }
+
+    fn save_completions(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        if self.engine.completed > 0 {
+            let old = self.cfg.times_looped;
+            self.cfg.times_looped = old.saturating_add(std::mem::take(&mut self.engine.completed));
+            if self.cfg.notify_unlock
+                && let Some(index) = settings::UNLOCKS
+                    .iter()
+                    .rposition(|&n| n > old && n <= self.cfg.times_looped)
+            {
+                announce(index, cx);
+            }
+            self.cfg.save()?;
+            cx.notify();
+        }
+        Ok(())
+    }
+
+    fn listen(jobs: std::sync::mpsc::Receiver<crate::ipc::Job>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut overlay: Option<WindowHandle<Overlay>> = None;
+            let mut last: Option<Visual> = None;
+            let mut delay = 30;
+            #[cfg(target_os = "macos")]
+            let mut checked_permission = std::time::Instant::now();
+            #[cfg(target_os = "macos")]
+            let mut pending: Option<(
+                crate::ipc::Job,
+                std::time::Instant,
+                std::time::Instant,
+            )> = None;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
+                let Ok((visual, next_delay)) = this.update(cx, |s, cx| {
+                    #[cfg(target_os = "macos")]
+                    {
+                        if status::take_update_request() {
+                            s.check_updates(cx);
+                        }
+                        if checked_permission.elapsed() >= Duration::from_millis(750) {
+                            checked_permission = std::time::Instant::now();
+                            let ready = platform::status().is_ok();
+                            if ready != s.ready {
+                                s.ready = ready;
+                                s.monitor = None;
+                                s.engine.suspend();
+                                cx.notify();
+                            }
+                        }
+                        let active = status::settings_active();
+                        if s.active != active {
+                            s.active = active;
+                            if active {
+                                s.engine.suspend();
+                            }
+                            cx.notify();
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
+                    let next_job = match pending.take() {
+                        Some((job, since, next)) if std::time::Instant::now() < next => {
+                            pending = Some((job, since, next));
+                            None
+                        }
+                        Some((job, since, _)) => Some((job, Some(since))),
+                        None => jobs.try_recv().ok().map(|j| (j, None)),
+                    };
+                    #[cfg(not(target_os = "macos"))]
+                    let next_job = jobs.try_recv().ok().map(|j| (j, ()));
+                    if let Some((job, _since)) = next_job
+                        && !job.expired()
+                    {
+                        let args = job.args.iter().map(String::as_str).collect::<Vec<_>>();
+                        let result = match args.as_slice() {
+                            #[cfg(target_os = "macos")]
+                            ["doctor"] => s.diagnostics(),
+                            _ => crate::automation::execute(&s.cfg, Some(&mut s.engine), &args),
+                        };
+                        if let Err(e) = s.save_completions(cx) {
+                            s.error = Some(e.to_string());
+                        }
+                        #[cfg(target_os = "macos")]
+                        let retry = result
+                            .as_ref()
+                            .err()
+                            .and_then(|e| e.downcast_ref::<crate::automation::MissingAppWindow>())
+                            .is_some_and(|e| match _since {
+                                Some(start) => start.elapsed() < Duration::from_secs(3),
+                                None => status::open_if_stopped(&e.0),
+                            });
+                        #[cfg(target_os = "macos")]
+                        if retry {
+                            // Yield to AppKit while the requested app creates its first window.
+                            let now = std::time::Instant::now();
+                            pending = Some((
+                                job,
+                                _since.unwrap_or(now),
+                                now + Duration::from_millis(100),
+                            ));
+                        } else if let Some(message) = job.finish(result) {
+                            status::present(&message);
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        if let Some(message) = job.finish(result) {
+                            println!("{message}");
+                        }
+                        cx.notify();
+                    }
+                    #[cfg(target_os = "macos")]
+                    let paused = s.active
+                        && (!s.cfg.radial
+                            || s.recording.is_some()
+                            || s.ui.editing()
+                            || s.drag.is_some());
+                    #[cfg(not(target_os = "macos"))]
+                    let paused = s.active;
+                    if !s.cfg.enabled || paused || !s.ready {
+                        if s.monitor.take().is_some() {
+                            s.engine.suspend();
+                        }
+                        if s.active
+                            && let Some(v) = s.custom_preview()
+                        {
+                            return (Some(v), 16);
+                        }
+                        return (None, 50);
+                    }
+                    let result = (|| -> anyhow::Result<Option<Visual>> {
+                        #[cfg(target_os = "macos")]
+                        if s.monitor
+                            .as_ref()
+                            .is_some_and(|m| !m.is_listening() || m.preview_only() != s.active)
+                        {
+                            s.monitor = None;
+                        }
+                        if s.monitor.is_none() {
+                            s.engine.suspend();
+                            #[cfg(target_os = "macos")]
+                            {
+                                s.monitor = Some(platform::Monitor::new(&s.cfg, s.active)?);
+                            }
+                            #[cfg(not(target_os = "macos"))]
+                            {
+                                s.monitor = Some(platform::Monitor::new(&s.cfg)?);
+                            }
+                        }
+                        let monitor = s.monitor.as_mut().unwrap();
+                        let mut visual = None;
+                        for input in monitor.samples(&s.cfg)? {
+                            visual = s.engine.tick(&s.cfg, input)?;
+                            if s.engine.blocked() {
+                                monitor.cancel();
+                            }
+                        }
+                        s.save_completions(cx)?;
+                        Ok(visual)
+                    })();
+                    match result {
+                        Ok(visual) => {
+                            if visual.is_some() && s.error.is_some() {
+                                s.error = None;
+                                cx.notify();
+                            }
+                            (
+                                visual.filter(|v| {
+                                    (v.frame.is_some() && (s.cfg.preview || !v.ring))
+                                        || (v.ring && s.cfg.radial)
+                                }),
+                                if s.engine.busy() { 12 } else { 18 },
+                            )
+                        }
+                        Err(e) => {
+                            s.engine.cancel();
+                            if let Some(m) = s.monitor.as_mut() {
+                                m.cancel();
+                            }
+                            let message = e.to_string();
+                            if s.error.as_ref() != Some(&message) {
+                                s.error = Some(message);
+                                cx.notify();
+                            }
+                            (None, if s.monitor.is_none() { 1000 } else { 100 })
+                        }
+                    }
+                }) else {
+                    break;
+                };
+                delay = next_delay;
+                if visual == last {
+                    continue;
+                }
+                if last.map(|v| v.screen) != visual.map(|v| v.screen)
+                    && let Some(h) = overlay.take()
+                {
+                    let _ = h.update(cx, |_, w, _| w.remove_window());
+                }
+                last = visual;
+                let Some(v) = visual else { continue };
+                if let Some(h) = overlay {
+                    if h.update(cx, |o, _, cx| {
+                        o.visual = v;
+                        cx.notify();
+                    })
+                    .is_ok()
+                    {
+                        continue;
+                    }
+                    overlay = None;
+                }
+                let Ok(cfg) = this.update(cx, |s, _| s.cfg.clone()) else {
+                    break;
+                };
+                match overlay::show(v, cfg, cx).await {
+                    Ok(h) => overlay = Some(h),
+                    Err(e) => {
+                        let _ = this.update(cx, |s, cx| {
+                            s.engine.cancel();
+                            if let Some(m) = s.monitor.as_mut() {
+                                m.cancel();
+                            }
+                            s.error = Some(e.to_string());
+                            cx.notify();
+                        });
+                    }
+                }
+            }
+            if let Some(h) = overlay {
+                let _ = h.update(cx, |_, w, _| w.remove_window());
+            }
+        })
+        .detach();
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn pick_apps(&mut self, cx: &mut Context<Self>) {
+        let response = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("添加".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = response.await else {
+                return;
+            };
+            let _ = this.update(cx, |s, cx| {
+                for path in paths {
+                    #[cfg(target_os = "macos")]
+                    let id = path
+                        .to_str()
+                        .filter(|_| path.extension().is_some_and(|ext| ext == "app"))
+                        .and_then(|p| {
+                            use objc2_foundation::{NSBundle, NSString};
+                            NSBundle::bundleWithPath(&NSString::from_str(p))?
+                                .bundleIdentifier()
+                                .map(|id| id.to_string())
+                        });
+                    #[cfg(target_os = "windows")]
+                    let id = path
+                        .file_name()
+                        .and_then(|p| p.to_str())
+                        .filter(|p| p.to_ascii_lowercase().ends_with(".exe"))
+                        .map(str::to_string);
+                    if let Some(id) = id {
+                        s.add_exclusion(id, cx);
+                    } else {
+                        s.error = Some("所选文件不是可识别的应用".into());
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        self.monitor = None;
+        if !self.cfg.enabled {
+            self.engine.cancel();
+            self.engine.restore_all();
+        }
+        if !self.demo {
+            #[cfg(target_os = "macos")]
+            {
+                if self.appearance
+                    != (
+                        self.cfg.show_dock,
+                        self.cfg.icon,
+                        self.cfg.hide_menu_bar_icon,
+                    )
+                {
+                    status::appearance(&self.cfg, cx);
+                    self.appearance = (
+                        self.cfg.show_dock,
+                        self.cfg.icon,
+                        self.cfg.hide_menu_bar_icon,
+                    );
+                }
+                if self.login_enabled != self.cfg.launch_at_login {
+                    match status::login_item(Some(self.cfg.launch_at_login)) {
+                        Ok(value) => {
+                            self.login_enabled = value;
+                            self.cfg.launch_at_login = value;
+                        }
+                        Err(error) => {
+                            self.cfg.launch_at_login = self.login_enabled;
+                            self.error = Some(error.to_string());
+                            cx.notify();
+                            return;
+                        }
+                    }
+                }
+            }
+            self.error = self.cfg.save().err().map(|e| format!("无法保存设置 • {e}"));
+        }
+        cx.notify();
+    }
+}
+
+/// A short, noninteractive native overlay check. This path never captures or changes a target window.
+pub fn preview_only(cfg: Config) -> anyhow::Result<()> {
+    let screen = platform::screens()?
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("找不到显示器"))?;
+    let mut choice = Choice::default();
+    choice.keyboard(Action::Left, false);
+    let visual = Visual {
+        screen: screen.bounds,
+        ring: true,
+        corner: cfg.corner as f32,
+        anchor: screen.work.center(),
+        choice,
+        frame: Some(Action::Left.frame(screen.work, Rect::default(), cfg.padding(), 0.)),
+    };
+    gpui_platform::application().run(move |cx| {
+        cx.spawn(async move |cx| {
+            match overlay::show(visual, cfg, cx).await {
+                Err(e) => eprintln!("无法打开预览 • {e:#}"),
+                Ok(h) => {
+                    cx.background_executor().timer(Duration::from_secs(3)).await;
+                    let _ = h.update(cx, |_, w, _| w.remove_window());
+                }
+            }
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    Ok(())
+}
+
+struct Unlock(usize);
+impl Render for Unlock {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .p(px(12.))
+            .gap(px(14.))
+            .rounded(px(18.))
+            .bg(rgba(0x171820ed))
+            .child(settings::badge(self.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .text_color(white())
+                    .text_size(px(15.))
+                    .child("已解锁新图标")
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgba(0xffffffbd))
+                            .child(format!("已使用 Xoop {} 次", settings::UNLOCKS[self.0])),
+                    ),
+            )
+    }
+}
+fn announce(index: usize, cx: &mut Context<Settings>) {
+    let Some(display) = cx.primary_display() else {
+        return;
+    };
+    let frame = display.bounds();
+    let bounds = Bounds::new(
+        point(frame.right() - px(302.), frame.top() + px(52.)),
+        size(px(280.), px(86.)),
+    );
+    cx.spawn(async move |_, cx| {
+        let opened = cx
+            .update(|cx| {
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        titlebar: None,
+                        focus: false,
+                        kind: WindowKind::PopUp,
+                        is_resizable: false,
+                        is_minimizable: false,
+                        window_background: WindowBackgroundAppearance::Transparent,
+                        ..Default::default()
+                    },
+                    move |_, cx| cx.new(|_| Unlock(index)),
+                )
+            })
+            .await;
+        if let Ok(handle) = opened {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = handle.update(cx, |_, w, _| w.remove_window());
+        }
+    })
+    .detach();
+}

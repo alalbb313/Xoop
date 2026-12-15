@@ -1,0 +1,145 @@
+# Xoop 0.0.1 · Rust + GPUI
+
+Xoop 是 [Loop](https://github.com/mrkai77/Loop) 的非官方跨平台移植版。按住触发键、移动光标或按方向键，松开时应用窗口布局。桌面界面和覆盖层使用 GPUI 0.3.0。窗口管理可离线使用。
+
+![Xoop 图标设置](docs/xoop-icons.png)
+
+设置界面对照 [Loop 1.4.2](https://github.com/mrkai77/Loop/tree/1.4.2)，保留主题、设置和 Xoop 三组共九个主页。点击侧边栏「Xoop」标题可展开「手势」及「移植版设置」。窗口的明暗外观跟随系统。
+
+## 开始使用
+
+[下载最新正式版](https://github.com/alalbb313/Xoop/releases/latest) · [构建记录](https://github.com/alalbb313/Xoop/actions/workflows/check.yml) · [提交问题](https://github.com/alalbb313/Xoop/issues/new)
+
+Mac 用户请在「关于本机」查看芯片，Apple Silicon 下载 arm64，Intel 下载 x86_64。解压后将 Xoop.app 放在可写入的文件夹内。macOS 包使用临时签名，未公证。Windows 用户请下载 EXE。Linux 用户可选含桌面入口的 tar.gz，或给单文件添加执行权限。
+
+| 系统 | 本地构建 | 默认触发键 | 运行条件 |
+| --- | --- | --- | --- |
+| macOS 13+，Apple Silicon 或 Intel | `dist/Xoop.app` | Fn / 🌐 | 在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Xoop，若全局事件接口仍不可用请检查输入监控权限。终端启动和 Finder 启动的授权可能不同。 |
+| Windows x64 | `dist/xoop-windows-x86_64.exe` | 右 Ctrl | D3D11。目标应用与 Xoop 应处于同一权限级别，程序兼作 CLI，有控制台窗口。 |
+| Linux x86-64 | `dist/xoop-linux-x86_64` | 右 Ctrl | glibc 2.35+、X11、EWMH 窗口管理器、XShape 和合成器。中文界面需要中文字体。 |
+
+新用户默认选中第一枚 Classic 图标。其余 12 枚按原版的 25、50、100、200、400、500、1000、1500、2000、2500、3000、5000 次门槛依次解锁。用触发键、中键或触控板完成一次有效的轮盘操作计一次，取消、预览、切换焦点、拖动吸附和命令行操作都不计数。Xoop 从 `.loop-data` 读取自己的图标、进度和快捷键。导入原版偏好时保留本机 Xoop 的图标及次数。
+
+macOS 发行包初始图标为 Classic。启动或切换图标时，Xoop 同步更新 Finder 中的应用包图标和程序坞图标，需要对自己的应用包有写权限。原版 Loop 和 Xoop 的图标选择相互独立。Windows 的可执行文件和 Linux 桌面入口也使用 Classic，打开窗口后按配置设置任务栏图标。Linux 的 `dist/xoop-linux-x86_64.tar.gz` 包含命令、桌面入口和图标。
+
+1. 运行 `--demo` 可试用设置和布局，无全局监听，不保存设置。演示模式使用项目内的风景图。macOS 正常运行时预览栏显示模糊背景。
+2. 打开常驻应用并切换到要排列的窗口。在 macOS 的 Xoop 设置窗口按住当前触发键可以预览轮盘，松开不会移动设置窗口。录入快捷键或打开编辑面板时暂停预览。实际排列窗口时，先切换到目标应用。按住触发键，移动不超过 10 点不选中，默认移动 10 到 28 点选择中心，更远时选择外圈。按 Esc 或移回起点取消。
+3. 同一方向键连按可在半屏、三分之一和三分之二之间切换。按两个垂直方向键选择对应的四分之一。空格最大化，回车居中。选中轮盘方向后左击可前进，Shift 可反向循环。
+4. macOS 点击红色关闭按钮或按 ⌘W 会收起设置窗口，Xoop 继续在后台运行。点击程序坞中的 Xoop 图标、选择菜单栏的「设置…」或重新打开应用可恢复窗口。按 ⌘Q 退出 Xoop。设置打开时显示程序坞图标，关闭后按「图标 → 在程序坞中显示」决定是否保留，在应用包的「行为」中申请登录启动。Windows、Linux 请最小化设置窗口，关闭会退出。
+
+### 检查更新与发送反馈
+
+从「关于」点击「检查更新…」。macOS 也可以从 Xoop 应用菜单或菜单栏图标检查。Xoop 在后台请求 [GitHub 的最新正式版接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，与当前版本比较，跳过草稿和预发布版。若有新版，窗口会显示版本和下载大小。点击「更新并重新启动」后，Xoop 下载当前平台的文件，验证大小、SHA-256、系统架构和版本，再原位更新并重启。下载时可以取消。没有正式版、已是最新版和下载失败分别显示提示。演示模式只能检查。
+
+更新需要联网、系统 curl 和程序所在文件夹的写权限。macOS 需启动 Xoop.app，Windows 需要系统 Windows PowerShell，Linux 使用系统的 /bin/sh 和 coreutils。暂存目录在应用旁边，设置和解锁进度保存在原位置。macOS 还会校验应用包结构、标识和签名。本地构建使用临时签名，发布来源依赖 GitHub 仓库及其返回的校验值。更新后 macOS 可能要求重新授予辅助功能权限。
+
+#### 发布可更新的版本
+
+将 Cargo.toml 与 Cargo.lock 的包版本同步到待发布版本，提交后推送同名的 `v主版本.次版本.修订号` 标签。[GitHub Actions](.github/workflows/check.yml) 会在四种原生环境中分别运行测试、构建和打包，全部成功后生成 SHA256SUMS，并自动创建[正式发布版](https://github.com/alalbb313/Xoop/releases)。拉取请求和手动运行只构建，不触发发布。
+
+| 平台 | Release 文件名 |
+| --- | --- |
+| macOS Apple Silicon | `Xoop-macos-arm64.zip`，由签名后的干净 Xoop.app 打包 |
+| macOS Intel | `Xoop-macos-x86_64.zip` |
+| Windows x64 | `xoop-windows-x86_64.exe` |
+| Linux x86-64 | `xoop-linux-x86_64`，使用独立可执行文件 |
+
+「发送反馈」打开 [Xoop 的新建 Issue 页面](https://github.com/alalbb313/Xoop/issues/new)。「关于」和 macOS 菜单栏里的「捐赠」都打开 [Xoop 仓库主页](https://github.com/alalbb313/Xoop)。「致谢」只列出原版 [Loop](https://github.com/mrkai77/Loop)。
+
+### 检查 Fn 是否生效
+
+1. 在「快捷键 → 触发键」点击「更改」，按下并释放 Fn。确认「高级 → 仅在选择方向后显示」已关闭。在普通应用窗口中按住 Fn，确认轮盘出现。继续按左方向键或把鼠标向左移出圆环，松开 Fn 后窗口应移到左半屏。只按下再松开 Fn 且没有选择方向，窗口会保持原位。
+2. 运行 `./dist/Xoop.app/Contents/MacOS/Xoop doctor` 查看常驻进程的辅助功能授权、监听状态、触发次数和前台窗口可用性。次数只对应本次监听，切换到设置预览、重启或修改设置会重建监听。若提示未连接，显示的权限仅适用于命令行进程。
+3. 本地签名的应用重新构建后，macOS 可能要求重新授权。若运行中的 Xoop 报未授权，即使「辅助功能」已显示旧条目，也可从该列表移除移植版的旧条目，再添加项目中的 `dist/Xoop.app`。授权后应用会自动复查并启动监听。如果同时安装了原版，请按路径区分 Xoop 和原版 Loop。测试时只运行一个版本。不要改动其他应用的权限。
+
+## 手势、吸附和排除
+
+| 设置位置 | 用法 |
+| --- | --- |
+| Xoop → 手势 → 触控板手势 | 默认关闭。开启后默认用双指在窗口顶部 50 点内滑动或缩放。滑动改变外圈方向，拉长或收回行程可切换循环步骤，缩放对应中心。可为 2 至 5 指指定单向、捏合、张开等动作。双指限定标题栏，三指以上可选任意位置。相同指数量和类别的重复绑定会冲突。单向绑定可以覆盖同指数量的轮盘方向。 |
+| 行为 → 窗口贴靠 → 开启窗口吸附 | 默认关闭。将窗口拖至左右边缘、顶部、底部或四角，松开鼠标应用布局。默认距离 2 点，顶部另计菜单栏。沿长边拖动可选三分之一和三分之二。支持拖拽时恢复原始大小。 |
+| 排除的应用 → 添加 | macOS 可在系统选择器多选应用，Windows 可浏览应用，其他平台可从列表或标识选择。标识使用 macOS bundle ID、Windows 可执行文件名或 X11 WM_CLASS。排除的目标不参与快捷键、手势和吸附。 |
+| 快捷键 → 触发键 | 左右 Ctrl、Alt、Shift、中键，macOS 另有 Fn 和左右 ⌘，最多可同时录入五个修饰键。录入触发键时按 Delete 清空，按 Esc 取消。可控制左右键区分、双击、延迟、中键附加触发和 Shift 逆向操作。 |
+| 快捷键 → 快捷键 | 点左侧动作名称打开搜索，方向键选择，回车确认。点右侧键帽录入最多六个按键，松开第一个普通键时确认，Esc 取消。若组合已占用，会显示冲突动作并保留原绑定。选中行后可拖拽排序，按 Delete 移除选中的行。 |
+| 快捷键 → 快捷键 → 右键菜单 | 右键点组合键，选 Unlink Trigger Key 可将当前组合独立保存，今后不跟随触发键变化。独立录入至少需要一个修饰键。Link Trigger Key 恢复关联。Clear Keybind 清空按键并恢复关联，保留动作。 |
+| 快捷键 → 快捷键 → 循环 | 点循环图标编辑名称、增删子项或拖动排序。点子项名称可另选动作。自定义布局和收纳可分别设置尺寸、位置和名称。 |
+| 高级 → Allow radial menu customization | 允许 1 至 32 个外圈扇区和 1 个中心。可增删、移动、重新指定动作及编辑循环。关闭自定义会暂时使用默认九个位置。 |
+| 行为 → 边距 | 简单模式统一设置边距。自定义模式可独立调整上、右、下、左、全局菜单栏和窗口间距。 |
+
+macOS 使用活动 Quartz 事件监控，Windows 使用定向低级钩子，X11 使用按键抓取与重放。触发期间命中绑定的按键及相应抬起由 Xoop 处理，普通输入与未绑定的按键继续传给前台应用。未收集文字或保存全局输入记录。系统保留组合、其他快捷键工具、桌面或手势驱动可能优先处理输入。若使用相同绑定，请先退出原版 Loop 或其他 Xoop 副本。
+
+macOS 从 MultitouchSupport 接收触点，不可用时尝试通过 Quartz 获取双指滚动和缩放。Xoop 识别到已绑定的手势后会尝试阻止相应的滚动、缩放、导航和惯性事件继续发送。普通滚轮和未被接管的手势仍会放行。Windows 依赖精密触控板 HID 数据。X11 多指滑动和捏合需要 XI 2.4，双指滑动尝试读取触控板连续滚动轴。设备驱动和系统手势可能限制可用指数量或产生同时响应。
+
+## 布局与存储
+
+- 除固定布局外，支持定向伸缩、移动、等比缩放、填充可用空间、聚焦、最小化其他窗口、跨屏和边缘收纳。关闭预览时可直接调整布局。若目标应用设置了最小尺寸或禁止移动，系统可能限制结果。
+- 边缘收纳默认保留 20 点。移开指针再悬停约 220 毫秒可取回。也可绑定取回快捷键。退出或暂停时会尝试恢复。窗口历史在进程内按窗口保留最近 32 步。
+- 在项目中运行时，配置和快捷键导入导出分别位于 `.loop-data/settings.json` 和 `.loop-data/keybindings.json`。首次保存配置时创建目录，也会保存图标解锁计数。独立分发时位于可执行文件或应用包旁，需要可写目录。旧版设置可读取，保存时迁移。
+
+### 从 Loop 1.4.2 迁移本机偏好
+
+在 macOS 上使用 [导入脚本](scripts/import-loop.py)。它只读取指定的原版 plist，默认列出差异。关闭项目移植版后加 `--apply`，脚本用本项目的应用副本校验设置，并把旧文件备份到 `.local/parity/`。不会修改原版权限、登录项或原版配置。界面亮色时可省略 `--dark`。
+
+```bash
+preferences="$HOME/Library/Preferences/com.MrKai77.Loop.plist"
+source .local-env
+python3 scripts/import-loop.py "$preferences" --dark
+python3 scripts/import-loop.py "$preferences" --dark --apply
+python3 scripts/import-loop.py "$preferences" --dark --check
+```
+
+导入面向 1.4.2 的常用键、循环、自定义颜色、边距和以应用网址保存的排除项。遇到无法识别的动作、键码或应用时会中止导入。手势等移植版独立设置保留原值。个人偏好与本机截图不随发行包分发。
+
+## 命令行
+
+macOS 使用 `./dist/Xoop.app/Contents/MacOS/Xoop`，下述 `xoop` 表示对应系统的可执行文件。
+
+```sh
+xoop --version
+xoop --demo
+xoop --preview
+xoop doctor
+xoop list actions
+xoop list keybinds
+xoop list radial-menu
+xoop list gestures
+xoop list screens
+xoop list windows
+xoop list apps
+xoop list excluded-apps
+xoop run left-half --dry-run
+xoop run undo --window-id 1234
+xoop --standalone list actions
+xoop run keybind:left --window-id 1234 --dry-run
+xoop run right-half --screen-id 2 --dry-run
+xoop run maximize --bundle-id com.apple.Safari --dry-run
+xoop 'xoop://list/gestures'
+```
+
+`--preview` 显示三秒覆盖层。运行 `run` 时可用 `--dry-run` 计算位置，省略后会执行操作。窗口编号与应用标识二选一。目标通常需要有可见窗口。macOS 常驻版执行带有 bundle ID 的命令或 URL 时，若目标应用未运行，会尝试用系统工作区启动已注册的本地应用，并等候窗口出现，最长约 3 秒。已排除应用和 `--dry-run` 不启动目标。跨屏编号从 1 起，按设置中的显示器顺序排列。
+
+应用运行时，同一配置目录的 CLI 和 URL 会把请求交给常驻进程，共用窗口历史和循环进度。macOS 和 Linux 使用配置目录内的 `loop.sock`，Windows 使用按用户、会话和配置目录区分的本机命名管道。未运行常驻版时，CLI 仍可执行单次操作。也可加 `--standalone` 跳过连接。收纳、取回、撤销、恢复初始大小以及 Windows 无边框全屏需要常驻应用。
+
+macOS 包声明了 `xoop://`，并兼容旧的 `loop://`。可用 `xoop://run/right-half`、`xoop://run/left-half?screenID=2` 等形式，也可传入 `windowID` 或 `bundleID`。系统决定使用哪个注册了该协议的应用。本项目没有改动默认协议处理器。直接向可执行文件传入 URL 可绕过协议选择。
+
+## 构建和检查
+
+本地使用 Rust 1.100.1，依赖见 Cargo.lock。源码包解压后需准备 Rust 工具链。`.local-env` 将工具链、依赖和临时文件目录指定在项目内，若使用 rustup，可在载入该文件后执行 `rustup toolchain install 1.100.1 --profile minimal --no-self-update` 并设置 `export RUSTUP_TOOLCHAIN=1.100.1`。macOS 使用 Xcode Command Line Tools 和运行时 Metal 着色器。Windows 原生构建需要带有 `fxc.exe` 的 Windows SDK。Linux 需要 C/C++ 工具、pkg-config、fontconfig、FreeType、xcb、xkbcommon 和 xkbcommon-x11 开发包。
+
+```sh
+source .local-env
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked --release
+```
+
+macOS 运行 `./scripts/package-macos.sh` 生成本机架构的应用与 ZIP 包，使用本地签名，未做 Apple 公证。只需要 ZIP 时可传入 `--archive-only`。安装对应的 Rust 目标后可用 `XOOP_MACOS_ARCH=x86_64` 或 `XOOP_MACOS_ARCH=arm64` 交叉打包。源码包不包含工具链和依赖缓存。参见 [CI](.github/workflows/check.yml)、[验证记录](docs/verification.md)和 [macOS 测试助手](scripts/macos-probe/README.md)。
+
+## 对照范围
+
+[Craft Anything CLI 0.7.0](https://github.com/storytold/craft-anything) 读取 [Loop 5d72ca4](https://github.com/mrkai77/Loop/tree/5d72ca42940dc2a36e1d0af57ac63abe244b1c49) 并生成[参考快照](docs/craft/loop-reference.json)。Rust 测试覆盖原版可选动作 ID、几何、手势步长、默认参数、图标解锁门槛。三栏宽度和导航顺序另由 [1.4.2 快照](docs/craft/loop-1.4.2.json)记录。[取证说明](docs/craft/README.md)记录了复跑方法。
+
+本版尚未达到逐像素和全功能一致。设置使用简体中文，GPUI 重绘控件，部分图标、模糊、动画和主题与 SwiftUI 有差异。macOS 从系统提供的本地墙纸图像取色，无法读取时保留上次有效颜色或使用内置预览图配色。Windows 和 Linux 使用预览图配色。快捷键和循环子项可保存各自的自定义窗口和收纳参数。轮盘引用在导入时解析为静态动作。macOS 上的快捷键动作选择器可越过设置窗口边界，Windows 和 Linux 在主窗口内弹出。macOS 可录入多修饰键触发，其他平台保留单键触发。未提供 iCloud 同步。命令行使用本项目的本地协议和顺序显示器编号，未完全兼容原版的输出格式及历史链接。macOS Spaces 和目标圆角使用可选系统接口，随系统版本变化。Windows 全屏采用可恢复的无边框方式，无法按编号把其他应用移到虚拟桌面。Windows、Linux 未提供登录项和通用触觉反馈。原生 Wayland 暂不支持。
+
+项目按 [GPL-3.0](LICENSE) 分发。[macOS 图标及来源](assets/macos/README.md)对应原版 Loop 1.4.2。macOS 符号通过 AppKit 在运行时绘制。窗口行为及应用图标、菜单栏图标、解锁图标和关于页素材来自 [Kai Azim 与 Loop 贡献者的原始仓库](https://github.com/mrkai77/Loop/tree/5d72ca42940dc2a36e1d0af57ac63abe244b1c49)。[风景图生成脚本](scripts/landscape.mjs)用于重建演示背景。

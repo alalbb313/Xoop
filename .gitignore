@@ -1,0 +1,12 @@
+/.local/
+/target/
+/dist/
+/.loop-data/
+.DS_Store
+__pycache__/
+*.pyc
+# Obsolete personal avatars from the original About page (unused by Xoop).
+/assets/icons/jace.jpg
+/assets/icons/kai.jpg
+/assets/icons/kami.jpg
+/assets/icons/github.png

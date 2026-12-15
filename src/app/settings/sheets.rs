@@ -1,0 +1,1280 @@
+use super::*;
+
+fn default_cycle(i: usize, slot_count: usize) -> Option<&'static [Action]> {
+    let outer = slot_count - 1;
+    let original = CYCLES.len() - 1;
+    // A direction only has a built-in default if it coincides with one of
+    // the original eight compass points. Both menus end with their center.
+    (i <= outer && (i * original).is_multiple_of(outer)).then(|| CYCLES[i * original / outer])
+}
+
+fn padding_mode(c: &mut Config, custom: bool) {
+    if custom {
+        c.outer_padding.get_or_insert([c.gap; 4]);
+    } else if let Some(edges) = c.outer_padding.take()
+        && edges != [c.gap; 4]
+    {
+        // Loop resets mixed values when returning to the simple mode.
+        c.gap = 0;
+    }
+}
+
+fn gesture_category(draft: &mut GestureBinding, category: usize) {
+    use GestureKind::*;
+    let previous = draft.kind;
+    draft.kind = match category {
+        0 => Radial,
+        1 if matches!(previous, Up | Down | Left | Right) => previous,
+        1 => Right,
+        _ if matches!(previous, Pinch | Spread) => previous,
+        _ => Pinch,
+    };
+    if previous == Radial || draft.kind == Radial {
+        draft.action = Action::NoAction;
+    }
+}
+
+pub(super) const PICKER_SIDE: f32 = 300.;
+
+struct ActionHelp(&'static str, bool);
+
+impl Render for ActionHelp {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .bg(rgb(if self.1 { 0x38393d } else { 0xffffff }))
+            .text_color(rgb(if self.1 { 0xe7e7e8 } else { 0x202026 }))
+            .border_1()
+            .border_color(rgba(0xffffff1a))
+            .rounded(px(7.))
+            .text_size(px(12.))
+            .p(px(6.))
+            .shadow_md()
+            .child(self.0)
+    }
+}
+
+pub(super) struct Picker {
+    target: Target,
+    anchor: Option<Point<Pixels>>,
+    pub(super) window_token: Option<std::rc::Rc<()>>,
+    pub(super) cursor: Option<usize>,
+    pub(super) scroll: ScrollHandle,
+}
+
+pub(super) fn panel_origin(anchor: Option<Point<Pixels>>, viewport: Size<Pixels>) -> Point<Pixels> {
+    let side = px(PICKER_SIDE);
+    let extent = point(
+        (viewport.width - side).max(px(0.)),
+        (viewport.height - side).max(px(0.)),
+    );
+    let Some(anchor) = anchor else {
+        return point(extent.x / 2., extent.y / 2.);
+    };
+    // Match the native panel's leadingLastTextBaseline anchor. The first
+    // action glyph has a 16pt inset on the left and above the panel.
+    let below = anchor.y + px(16.);
+    let above = anchor.y - px(16.) - side;
+    let y = if below > extent.y && above >= px(0.) {
+        above
+    } else {
+        below
+    };
+    point(
+        (anchor.x - px(16.)).clamp(px(0.), extent.x),
+        y.clamp(px(0.), extent.y),
+    )
+}
+
+impl Settings {
+    pub(super) fn sheet(&self, sheet: Sheet, cx: &mut Cx) -> Div {
+        let (title, body) = match sheet {
+            Sheet::Trigger => {
+                // Capture modifiers inline in the trigger button. Clicking
+                // elsewhere cancels recording without changing the shortcut.
+                return div().absolute().inset_0().child(
+                    div()
+                        .id("cancel-trigger")
+                        .size_full()
+                        .occlude()
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.close();
+                            cx.notify();
+                        })),
+                );
+            }
+            Sheet::Apps => ("排除的应用", self.app_picker(cx)),
+            Sheet::Action(_) => unreachable!("the action picker has its own anchored panel"),
+            Sheet::Custom => ("", self.custom_editor(cx)),
+            Sheet::Gesture(i) => ("手势", self.gesture_editor(i, cx)),
+            Sheet::Locked(i) => (
+                "图标未解锁",
+                column()
+                    .child(center().text_center().child(theming::LOCKED_MESSAGES[i]))
+                    .child(self.done("好", cx)),
+            ),
+            Sheet::Update => ("软件更新", self.update_sheet(cx)),
+            Sheet::Message(msg) => ("Xoop", column().child(msg).child(self.done("好", cx))),
+            Sheet::Restore(page) => {
+                let title = if page == Keys {
+                    "要重置所有快捷键吗？"
+                } else {
+                    "要重置所有环形菜单操作吗？"
+                };
+                let body = column()
+                    .child(if page == Keys {
+                        "这将重置所有快捷键为默认值。"
+                    } else {
+                        "这将重置所有环形菜单操作为默认配置。"
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .child(self.button("cancel", "取消", cx, |s, _| s.close()))
+                            .child(
+                                self.button("confirm", "重置", cx, move |s, cx| {
+                                    if page == Keys {
+                                        s.ui.key_selection.clear();
+                                        s.cfg.bindings = Config::default().bindings
+                                    } else {
+                                        s.cfg.cycles = Config::default().cycles;
+                                        s.choice = Choice::default();
+                                        s.choice.pointer(Some(0), false, false, &s.cfg);
+                                        s.ui.cycle_step = 0;
+                                    }
+                                    s.ui.selected = None;
+                                    s.close();
+                                    s.save(cx)
+                                })
+                                .text_color(rgb(0xd94a42)),
+                            ),
+                    );
+                (title, body)
+            }
+            Sheet::Padding => ("", self.padding_sheet(cx)),
+            Sheet::Frame => {
+                let r = self.custom_rect(Rect::new(0., 0., 364., 124.));
+                let preview = div()
+                    .relative()
+                    .h(px(124.))
+                    .overflow_hidden()
+                    .bg(self.fill())
+                    .rounded(px(9.))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(r.x))
+                            .top(px(r.y))
+                            .w(px(r.w))
+                            .h(px(r.h))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(self.accent())
+                            .bg(self.accent().alpha(0.18)),
+                    );
+                (
+                    "自定义窗口",
+                    column()
+                        .child(preview)
+                        .child(
+                            self.rows(
+                                [Slider::X, Slider::Y, Slider::Width, Slider::Height]
+                                    .map(|v| self.slider(v, cx)),
+                            ),
+                        )
+                        .child(self.done("完成", cx)),
+                )
+            }
+            Sheet::Cycle => ("循环", self.cycle_editor(cx)),
+        };
+        let header = self
+            .row()
+            .h(px(34.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .when(!self.ui.updater.installing(), |row| {
+                row.child(
+                    self.button("close", "×", cx, |s, _| s.close())
+                        .flex_none()
+                        .size(px(26.))
+                        .rounded_full()
+                        .bg(self.fill())
+                        .text_size(px(18.)),
+                )
+            });
+        let modal = matches!(sheet, Sheet::Cycle | Sheet::Custom);
+        let card = column()
+            .id("sheet-card")
+            .w(px(match sheet {
+                Sheet::Cycle | Sheet::Custom => 432.,
+                Sheet::Padding => 424.,
+                _ => PANE,
+            }))
+            .p(px(if modal { 16. } else { 12. }))
+            .rounded(px(23.))
+            .bg(if modal {
+                self.tone(0xebe9e6, 0x797570)
+            } else {
+                self.tone(0xf6f6f7, 0x353538)
+            })
+            .shadow_xl()
+            .when(!modal && sheet != Sheet::Padding, |card| card.child(header))
+            .child(body)
+            .on_click(|_, _, cx| cx.stop_propagation());
+        div().absolute().inset_0().child(
+            center()
+                .id("backdrop")
+                .size_full()
+                // AppKit rounds the centered cycle sheet's half point down
+                // in bottom-left coordinates, toward the bottom on screen.
+                .when(sheet == Sheet::Cycle, |d| d.pt(px(1.)))
+                .when(!modal, |d| d.bg(rgba(0x00000045)))
+                .occlude()
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if sheet == Sheet::Custom {
+                        s.cancel_custom(cx);
+                    } else {
+                        s.finish_cycle_name(cx);
+                        s.close();
+                    }
+                    cx.notify()
+                }))
+                .child(card),
+        )
+    }
+
+    fn padding_sheet(&self, cx: &mut Cx) -> Div {
+        let c = &self.cfg;
+        let custom = c.outer_padding.is_some();
+        let [top, right, bottom, left] = c.outer_padding.unwrap_or([c.gap; 4]);
+        let top = top + c.external_bar;
+        // The source preview draws the configured insets and gap at half size.
+        // Leave both windows visible even for typed values past the slider.
+        let height = if custom { 210. } else { 250. };
+        let scale = 0.5_f32
+            .min((height - 28.) / (top + bottom + c.gap).max(1) as f32)
+            .min(372. / (left + right + c.gap).max(1) as f32);
+        let gap = px(c.gap as f32 * scale);
+        let pane = || {
+            div()
+                .flex_1()
+                .rounded(px(5.))
+                .bg(self.tone(0xc9c9cc, 0x38383c).alpha(0.82))
+                .border_2()
+                .border_color(white().alpha(0.1))
+        };
+        let screen = div()
+            .h(px(height))
+            .flex_none()
+            .rounded_t(px(12.))
+            .border_1()
+            .border_color(rgb(0x858585))
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .size_full()
+                    .border(px(5.))
+                    .border_color(black())
+                    .rounded_t(px(11.))
+                    .bg(self
+                        .accent()
+                        .alpha(if c.enable_padding { 0.1 } else { 0.05 }))
+                    .pt(px(top as f32 * scale))
+                    .pr(px(right as f32 * scale))
+                    .pb(px(bottom as f32 * scale))
+                    .pl(px(left as f32 * scale))
+                    .gap(gap)
+                    .child(pane())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .gap(gap)
+                            .child(pane())
+                            .child(pane()),
+                    ),
+            );
+        let mut mode = div().flex().gap(px(4.)).p(px(4.));
+        for (i, (name, image, fallback)) in [
+            ("简单", "square", "M4 4H20V20H4Z"),
+            (
+                "自定义",
+                "slider.horizontal.3",
+                "M3 5H21M3 12H21M3 19H21M8 3V7M15 10V14M10 17V21",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = i == usize::from(custom);
+            mode = mode.child(
+                self.button(("padding-mode", i), "", cx, move |s, cx| {
+                    if s.cfg.enable_padding {
+                        s.ui.typing = None;
+                        s.ui.query.clear();
+                        padding_mode(&mut s.cfg, i == 1);
+                        s.save(cx)
+                    }
+                })
+                .h(px(30.))
+                .gap(px(6.))
+                .rounded(px(2.))
+                .when(i == 0, |v| v.rounded_tl(px(8.)))
+                .when(i == 1, |v| v.rounded_tr(px(8.)))
+                .border_1()
+                .border_color(if active { self.accent() } else { self.line() })
+                .bg(if active {
+                    self.accent().alpha(0.16)
+                } else {
+                    self.fill()
+                })
+                .child(symbol(
+                    image,
+                    fallback,
+                    if c.dark { 0xe7e7e8 } else { 0x28282a },
+                    14.,
+                ))
+                .child(name),
+            );
+        }
+        let mut options = vec![mode];
+        if custom {
+            options.extend([0, 2, 1, 3].map(|i| self.slider(Slider::Side(i), cx)));
+        } else {
+            options.push(self.slider(Slider::Gap, cx));
+        }
+        let configuration = stack()
+            .relative()
+            .gap(px(12.))
+            .child(self.rows(options))
+            .when(custom, |view| {
+                view.child(self.rows([
+                    self.slider(Slider::Gap, cx),
+                    self.slider(Slider::ExternalBar, cx),
+                ]))
+            })
+            .when(!c.enable_padding, |view| {
+                view.opacity(0.5)
+                    .child(div().absolute().inset_0().id("padding-disabled").occlude())
+            });
+        column()
+            .gap(px(12.))
+            .child(screen)
+            .child(self.rows([self.toggle(
+                "包含边距",
+                c.enable_padding,
+                |c| c.enable_padding = !c.enable_padding,
+                cx,
+            )]))
+            .child(configuration)
+            .child(
+                div().flex().child(
+                    self.button("done", "关闭", cx, |s, _| s.close())
+                        .border_1()
+                        .border_color(self.line())
+                        .bg(self.fill())
+                        .h(px(33.))
+                        .rounded(px(10.)),
+                ),
+            )
+    }
+
+    fn done(&self, label: &'static str, cx: &mut Cx) -> Div {
+        div().flex().child(
+            self.button("done", label, cx, |s, _| s.close())
+                .bg(self.accent())
+                .text_color(white()),
+        )
+    }
+    fn search(&self, hint: &'static str) -> Div {
+        self.row()
+            .h(px(34.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(self.accent())
+            .child(if self.ui.query.is_empty() {
+                self.caption(hint)
+            } else {
+                div().truncate().child(format!("{}│", self.ui.query))
+            })
+    }
+    fn app_picker(&self, cx: &mut Cx) -> Div {
+        let mut list = div().id("app-list").max_h(px(300.)).overflow_y_scroll();
+        let q = self.ui.query.to_lowercase();
+        let mut count = 0;
+        for (i, id) in self.ui.apps.iter().enumerate() {
+            if self.cfg.excluded(id) || !id.to_lowercase().contains(&q) {
+                continue;
+            }
+            count += 1;
+            let bundle = id.clone();
+            list = list.child(
+                div().flex().child(
+                    self.button(("app", i), id.clone(), cx, move |s, cx| {
+                        s.exclude_app(bundle.clone(), cx)
+                    })
+                    .justify_start()
+                    .pl(px(12.))
+                    .truncate(),
+                ),
+            )
+        }
+        if count == 0 {
+            list = list.child(self.empty("没有匹配的应用", "也可输入应用标识后点按“添加”"))
+        }
+        let mut body = column()
+            .child(self.search("搜索应用或输入应用标识…"))
+            .child(self.group().child(list));
+        let add = !q.trim().is_empty() && !self.cfg.excluded(&q);
+        if add || cfg!(any(target_os = "macos", target_os = "windows")) {
+            let mut buttons = div().flex().gap(px(8.));
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            {
+                buttons =
+                    buttons.child(self.button("browse-apps", "浏览应用…", cx, |s, cx| {
+                        s.pick_apps(cx)
+                    }));
+            }
+            if add {
+                buttons = buttons.child(
+                    self.button("add-identifier", "添加", cx, |s, cx| {
+                        s.exclude_app(s.ui.query.clone(), cx)
+                    })
+                    .bg(self.accent())
+                    .text_color(white()),
+                )
+            }
+            body = body.child(buttons)
+        }
+        body
+    }
+
+    pub(super) fn action_icon(&self, a: Action, guide: bool) -> Div {
+        let line = if guide { rgb(0xffffff) } else { self.muted() };
+        if let Some(r) = a.fraction() {
+            let fill = if guide { line } else { self.accent() };
+            div()
+                .relative()
+                .w(px(23.))
+                .h(px(16.))
+                .rounded(px(3.))
+                .border_1()
+                .border_color(line)
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(21. * r.x))
+                        .top(px(14. * r.y))
+                        .w(px(21. * r.w))
+                        .h(px(14. * r.h))
+                        .bg(fill.alpha(0.65))
+                        .rounded(px(2.)),
+                )
+        } else {
+            use Action::*;
+            let symbol = match a {
+                Cycle => "↻",
+                Center | MacCenter => "◎",
+                Larger | ScaleUp => "＋",
+                Smaller | ScaleDown | Minimize => "−",
+                NoAction => "∅",
+                Custom => "▦",
+                Hide => "◌",
+                Undo | Initial => "↶",
+                Stash => "⇥",
+                Unstash => "⇤",
+                MoveLeft | FocusLeft | LeftScreen | Prev | PreviousSpace => "←",
+                MoveRight | FocusRight | RightScreen | Next | NextSpace => "→",
+                MoveUp | FocusUp | TopScreen => "↑",
+                MoveDown | FocusDown | BottomScreen => "↓",
+                Tall | GrowVertical | ShrinkVertical => "↕",
+                Wide | GrowHorizontal | ShrinkHorizontal => "↔",
+                _ => "▣",
+            };
+            center().w(px(23.)).child(symbol).text_color(line)
+        }
+    }
+
+    pub(super) fn picker_rows(target: Target, query: &str) -> Vec<(&'static str, Action)> {
+        use Action::*;
+        const GROUPS: &[(&str, &[Action])] = &[
+            (
+                "通用",
+                &[
+                    Fullscreen,
+                    Maximize,
+                    Almost,
+                    Tall,
+                    Wide,
+                    FillAvailableSpace,
+                    Center,
+                    MacCenter,
+                    Minimize,
+                    MinimizeOthers,
+                    Hide,
+                ],
+            ),
+            ("二等分", &[Top, MiddleY, Bottom, Left, MiddleX, Right]),
+            ("角落", &[NW, NE, SW, SE]),
+            (
+                "水平三等分",
+                &[RightThird, RightTwo, CenterThirdX, LeftTwo, LeftThird],
+            ),
+            (
+                "垂直三等分",
+                &[TopThird, TopTwo, CenterThirdY, BottomTwo, BottomThird],
+            ),
+            (
+                "水平四等分",
+                &[First, Second, Third, Fourth, LeftThree, RightThree],
+            ),
+            (
+                "屏幕切换",
+                &[Next, Prev, LeftScreen, RightScreen, TopScreen, BottomScreen],
+            ),
+            ("调整大小", &[Larger, Smaller, ScaleUp, ScaleDown]),
+            (
+                "缩小",
+                &[
+                    ShrinkTop,
+                    ShrinkBottom,
+                    ShrinkRight,
+                    ShrinkLeft,
+                    ShrinkHorizontal,
+                    ShrinkVertical,
+                ],
+            ),
+            (
+                "扩大",
+                &[
+                    GrowTop,
+                    GrowBottom,
+                    GrowRight,
+                    GrowLeft,
+                    GrowHorizontal,
+                    GrowVertical,
+                ],
+            ),
+            ("移动", &[MoveUp, MoveDown, MoveRight, MoveLeft]),
+            (
+                "聚焦",
+                &[FocusUp, FocusDown, FocusRight, FocusLeft, FocusNextInStack],
+            ),
+            ("收纳", &[Stash, Unstash]),
+            ("返回", &[Initial, Undo]),
+        ];
+        let query = query.to_lowercase();
+        let mut rows = Vec::new();
+        if query.is_empty() {
+            for &(heading, items) in GROUPS {
+                for (i, &item) in items.iter().enumerate() {
+                    rows.push((if i == 0 { heading } else { "" }, item));
+                }
+            }
+        } else {
+            let mut matches = Vec::new();
+            for action in GROUPS.iter().flat_map(|(_, items)| items.iter().copied()) {
+                let name = Self::key_action_label(action).to_lowercase();
+                let mut letters = name.chars();
+                let rank = if name.starts_with(&query) {
+                    0
+                } else if name.contains(&query) {
+                    1
+                } else if query.chars().all(|c| letters.any(|ch| ch == c)) {
+                    2
+                } else {
+                    continue;
+                };
+                matches.push((rank, action));
+            }
+            matches.sort_by_key(|(rank, _)| *rank);
+            rows.extend(matches.into_iter().map(|(_, action)| ("", action)));
+        }
+        rows.push((if query.is_empty() { "更多" } else { "" }, Custom));
+        if !matches!(target, Target::Cycle(_)) {
+            rows.push(("", Cycle));
+        }
+        rows
+    }
+
+    pub(super) fn action_title(
+        &self,
+        target: Target,
+        action: Action,
+        label: String,
+        cycle: bool,
+        cx: &mut Cx,
+    ) -> Div {
+        use std::{cell::Cell, rc::Rc};
+        let (id, index) = match target {
+            Target::Cycle(i) => ("cycle-action", i),
+            Target::Binding(i) => ("choose-action", i),
+            _ => unreachable!(),
+        };
+        // A tooltip belonging to a covered row must not appear above its sheet.
+        let interactive = self.ui.picker.is_none()
+            && matches!(
+                (target, self.ui.sheet),
+                (Target::Binding(_), None) | (Target::Cycle(_), Some(Sheet::Cycle))
+            );
+        let hover = self.selection();
+        let border = self.line();
+        let help = match action {
+            Action::MacCenter if !cycle => {
+                "macOS屏幕中心将窗口放置在稍高于屏幕中心的位置，使其更加人性化。"
+            }
+            Action::Stash if !cycle => {
+                "A single 收纳 action can only track one window. To stash\nmultiple windows, add additional 收纳 actions."
+            }
+            _ => "自定义此快捷键触发的操作。",
+        };
+        let dark = self.cfg.dark;
+        let origin = Rc::new(Cell::new(None));
+        let capture = origin.clone();
+        let centers = self.ui.key_centers.clone();
+        let scroll = self.ui.key_scroll.clone();
+        let button = center()
+            .on_children_prepainted(move |children, _, _| {
+                capture.set(children.first().map(|b| b.left_center()));
+                if let Target::Binding(i) = target
+                    && let Some(anchor) = capture.get()
+                {
+                    let mut centers = centers.borrow_mut();
+                    if centers.len() <= i {
+                        centers.resize(i + 1, px(0.));
+                    }
+                    centers[i] = anchor.y - scroll.offset().y;
+                }
+            })
+            .id((id, index))
+            .h(px(26.))
+            .gap(px(8.))
+            .px(px(3.))
+            .ml(px(-4.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(transparent_black())
+            .when(interactive, |d| {
+                d.hover(move |d| d.bg(hover).border_color(border))
+                    .tooltip(move |_, cx| cx.new(|_| ActionHelp(help, dark)).into())
+            })
+            .child(self.target_icon(target, action))
+            .child(div().truncate().child(label))
+            .on_click(cx.listener(move |s, _, _window, cx| {
+                cx.stop_propagation();
+                if s.ui.picker.as_ref().is_some_and(|p| p.target == target) {
+                    s.close_picker();
+                    cx.notify();
+                    return;
+                }
+                s.finish_cycle_name(cx);
+                s.open_picker(target, origin.get());
+                #[cfg(target_os = "macos")]
+                if let Some(anchor) = origin.get() {
+                    s.detach_picker(anchor, _window, cx);
+                }
+                cx.notify();
+            }));
+        let mut title = div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(px(2.))
+            .child(button);
+        let editable = matches!(target, Target::Binding(_)) || self.page == Keys;
+        if cycle || (editable && matches!(action, Action::Custom | Action::Stash)) {
+            let ink = if self.cfg.dark { 0xb9babc } else { 0x6e6e72 };
+            let help = if cycle {
+                "Customize what this action cycles through."
+            } else {
+                "Customize this action's custom frame."
+            };
+            let (icon, path) = if cycle {
+                (
+                    "repeat",
+                    "M3 11Q3 6 8 6H19L15 2M19 6L15 10M21 13Q21 18 16 18H5L9 22M5 18L9 14",
+                )
+            } else {
+                (
+                    "slider.horizontal.3",
+                    "M3 5H21M3 12H21M3 19H21M8 3V7M15 10V14M10 17V21",
+                )
+            };
+            title = title.child(
+                center()
+                    .id((
+                        if cycle {
+                            "key-cycle"
+                        } else if matches!(target, Target::Cycle(_)) {
+                            "step-edit"
+                        } else {
+                            "key-edit"
+                        },
+                        index,
+                    ))
+                    .size(px(22.))
+                    .rounded(px(6.))
+                    .when(interactive, |d| {
+                        d.hover(move |d| d.bg(hover))
+                            .tooltip(move |_, cx| cx.new(|_| ActionHelp(help, dark)).into())
+                    })
+                    .child(symbol(icon, path, ink, 17.))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.finish_cycle_name(cx);
+                        if matches!(target, Target::Binding(_)) {
+                            s.ui.selected = Some(index);
+                        }
+                        if cycle {
+                            s.open(Sheet::Cycle);
+                        } else {
+                            s.open_custom(target, action, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+        }
+        title
+    }
+
+    pub(super) fn open_picker(&mut self, target: Target, anchor: Option<Point<Pixels>>) {
+        self.recording = None;
+        self.held.clear();
+        self.ui.typing = None;
+        self.ui.editing_cycle_name = false;
+        self.begin_field(String::new());
+        self.ui.picker = Some(Picker {
+            target,
+            anchor,
+            window_token: None,
+            cursor: None,
+            scroll: ScrollHandle::new(),
+        });
+    }
+
+    pub(super) fn close_picker(&mut self) {
+        self.ui.picker = None;
+        self.begin_field(String::new());
+    }
+
+    pub(super) fn picked_action(&self, target: Target) -> Option<Action> {
+        match target {
+            Target::Binding(i) => self.cfg.bindings.get(i).map(|b| {
+                if b.cycle.is_some() {
+                    Action::Cycle
+                } else {
+                    b.action
+                }
+            }),
+            Target::Cycle(i) => self.editing_cycle().get(i).copied(),
+            Target::Gesture(_) => Some(self.ui.draft.action),
+            Target::Ring(i) => self
+                .cfg
+                .cycles
+                .get(i)
+                .and_then(|actions| actions.first().copied()),
+        }
+    }
+
+    pub(super) fn picker_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Cx) -> bool {
+        if self.ui.picker.is_none() {
+            return false;
+        }
+        if self.field_key(event, w, cx) {
+            return true;
+        }
+        let picker = self.ui.picker.as_mut().unwrap();
+        let target = picker.target;
+        let key = event.keystroke.key.as_str();
+        let rows = Self::picker_rows(target, &self.ui.field.text);
+        match key {
+            "escape" => self.close_picker(),
+            "up" | "down" => {
+                let idx = match (key == "down", picker.cursor) {
+                    (true, Some(i)) => (i + 1).min(rows.len() - 1),
+                    (false, Some(i)) => i.saturating_sub(1),
+                    (true, None) => 0,
+                    (false, None) => rows.len() - 1,
+                };
+                picker.cursor = Some(idx);
+                let offset = usize::from(
+                    matches!(target, Target::Ring(i) if default_cycle(i, self.cfg.slot_count()).is_some())
+                        && self.ui.field.text.is_empty(),
+                );
+                if let Some(bounds) = picker.scroll.bounds_for_item(idx + offset) {
+                    let center = picker.scroll.bounds().center().y;
+                    let delta = center - (bounds.bottom() - px(17.));
+                    let y = delta.clamp(-picker.scroll.max_offset().y, px(0.));
+                    picker.scroll.set_offset(point(px(0.), y));
+                } else {
+                    picker.scroll.scroll_to_item(idx + offset);
+                }
+            }
+            "enter" => {
+                if let Some(i) = picker.cursor
+                    && let Some(&(_, action)) = rows.get(i)
+                {
+                    self.assign(target, action, cx);
+                }
+            }
+            _ => {}
+        }
+        cx.stop_propagation();
+        cx.notify();
+        true
+    }
+
+    pub(super) fn picker_panel(&self, picker: &Picker, viewport: Size<Pixels>, cx: &mut Cx) -> Div {
+        let q = &self.ui.field.text;
+        let target = picker.target;
+        let location = panel_origin(picker.anchor, viewport);
+        let current = self.picked_action(target);
+        let mut list = div()
+            .id("action-list")
+            .h(px(259.))
+            .overflow_y_scroll()
+            .track_scroll(&picker.scroll)
+            .p(px(6.));
+        if let Target::Ring(i) = target
+            && let Some(default) = default_cycle(i, self.cfg.slot_count())
+            && q.is_empty()
+        {
+            list = list.child(
+                div().flex().child(
+                    self.button("default", "恢复默认循环", cx, move |s, cx| {
+                        s.cfg.cycles[i] = default.to_vec();
+                        s.focus_sector(i);
+                        s.close();
+                        s.save(cx)
+                    })
+                    .text_color(self.accent()),
+                ),
+            );
+        }
+        for (i, (heading, action)) in Self::picker_rows(target, q).into_iter().enumerate() {
+            let hover = self.tone(0x111111, 0xffffff).alpha(0.10);
+            let edge = self.line();
+            let title = stack().when(!heading.is_empty(), |d| {
+                d.child(
+                    div()
+                        .pl(px(6.))
+                        .pt(px(6.))
+                        .h(px(26.))
+                        .text_color(self.muted())
+                        .child(heading),
+                )
+            });
+            let row = self
+                .row()
+                .id(("picker-row", i))
+                .cursor_pointer()
+                .h(px(30.))
+                .mb(px(4.))
+                .px(px(5.))
+                .justify_start()
+                .gap(px(8.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(transparent_black())
+                .hover(move |d| d.bg(hover).border_color(edge))
+                .when(picker.cursor == Some(i) || current == Some(action), |d| {
+                    d.bg(hover).border_color(edge)
+                })
+                .child(self.binding_icon(action))
+                .child(Self::key_action_label(action))
+                .on_click(cx.listener(move |s, _, _, cx| s.assign(target, action, cx)));
+            list = list.child(title.child(row));
+        }
+        let panel = stack()
+            .id("action-popover")
+            .absolute()
+            .left(location.x)
+            .top(location.y)
+            .w(px(PICKER_SIDE))
+            .h(px(PICKER_SIDE))
+            .rounded(px(16.))
+            .bg(self.tone(0xece9e4, 0x6d6861))
+            .shadow_lg()
+            .overflow_hidden()
+            .occlude()
+            .child(self.row().h(px(40.)).child(self.field_view("搜索…", cx)))
+            .child(self.separator())
+            .child(list)
+            .on_click(|_, _, cx| cx.stop_propagation());
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .id("close-picker")
+                    .size_full()
+                    .occlude()
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.close_picker();
+                        cx.notify();
+                    })),
+            )
+            .child(panel)
+    }
+
+    fn gesture_editor(&self, index: Option<usize>, cx: &mut Cx) -> Div {
+        use GestureKind::*;
+        let g = self.ui.draft;
+        let picked = self.ui.gesture_picked;
+        let category = match g.kind {
+            _ if !picked => usize::MAX,
+            Radial => 0,
+            Pinch | Spread => 2,
+            _ => 1,
+        };
+        let mut picker = self.group().child(self.segments(
+            "kind",
+            &["滑动或缩放", "滑动", "缩放"],
+            category,
+            cx,
+            |s, i| {
+                s.ui.gesture_picked = true;
+                gesture_category(&mut s.ui.draft, i);
+            },
+        ));
+        if category == 1 {
+            let at = [Up, Down, Left, Right]
+                .iter()
+                .position(|k| *k == g.kind)
+                .unwrap_or(0);
+            picker = picker.child(self.separator()).child(self.segments(
+                "direction",
+                &["↑ 向上", "↓ 向下", "← 向左", "→ 向右"],
+                at,
+                cx,
+                |s, i| s.ui.draft.kind = GestureKind::ALL[i + 1],
+            ));
+        } else if category == 2 {
+            picker = picker.child(self.separator()).child(self.segments(
+                "magnify",
+                &["捏合", "张开"],
+                usize::from(g.kind == Spread),
+                cx,
+                |s, i| s.ui.draft.kind = GestureKind::ALL[i + 5],
+            ));
+        }
+        let mut fingers = self
+            .group()
+            .child(self.segments(
+                "fingers",
+                &["2 指", "3 指", "4 指", "5 指"],
+                (g.fingers - 2) as usize,
+                cx,
+                |s, i| {
+                    s.ui.draft.fingers = i as u8 + 2;
+                    if i == 0 {
+                        s.ui.draft.anywhere = false
+                    }
+                },
+            ))
+            .child(self.separator());
+        fingers = if g.fingers == 2 {
+            fingers.child(self.unavailable("触发区域", "仅标题栏"))
+        } else {
+            fingers.child(self.segments(
+                "zone",
+                &["标题栏", "任意位置"],
+                usize::from(g.anywhere),
+                cx,
+                |s, i| s.ui.draft.anywhere = i == 1,
+            ))
+        };
+        let mut view = column()
+            .child(picker)
+            .child(self.section("手指数", fingers));
+        let conflict = picked && self.cfg.gesture_conflict(index, g);
+        let disabled = !picked || conflict;
+        let choose_action =
+            picked && g.kind != Radial && (index.is_none() || g.action == Action::NoAction);
+        if conflict {
+            view = view.child(
+                self.caption("此手势与其他手势冲突，请更改手指数或方向。")
+                    .text_color(rgb(0xcf4a38)),
+            )
+        }
+        view.child(
+            div().flex().child(
+                self.button(
+                    "commit-gesture",
+                    if choose_action {
+                        "选择操作…"
+                    } else {
+                        "完成"
+                    },
+                    cx,
+                    move |s, cx| {
+                        if !disabled && s.commit_gesture(index, None) {
+                            s.save(cx)
+                        }
+                    },
+                )
+                .bg(self.accent())
+                .text_color(white())
+                .opacity(if disabled { 0.35 } else { 1. }),
+            ),
+        )
+    }
+    pub(super) fn custom_rect(&self, a: Rect) -> Rect {
+        let [x, y, w, h] = self.cfg.custom_frame.map(|n| n as f32 / 100.);
+        Rect::new(a.x + x * a.w, a.y + y * a.h, w * a.w, h * a.h).bounded(a)
+    }
+    fn cycle_editor(&self, cx: &mut Cx) -> Div {
+        let actions = self.editing_cycle();
+        let selected = &self.ui.cycle_selection;
+        let removable =
+            !selected.is_empty() && (self.page == Keys || selected.len() < actions.len());
+        let add = self
+            .button("add-cycle", "添加", cx, |s, cx| {
+                s.finish_cycle_name(cx);
+                s.update_cycle(|rows, settings| {
+                    rows.insert(0, Action::NoAction);
+                    settings.insert(0, None);
+                });
+                s.ui.cycle_selection = s.ui.cycle_selection.iter().map(|i| i + 1).collect();
+                s.ui.cycle_anchor = s.ui.cycle_anchor.map(|i| i + 1);
+                s.ui.cycle_scroll.set_offset(Point::default());
+                s.save(cx)
+            })
+            .rounded(px(2.))
+            .rounded_tl(px(8.))
+            .border_1()
+            .border_color(self.line())
+            .bg(self.fill());
+        let remove = self
+            .button("remove-cycle", "移除", cx, |s, cx| {
+                s.remove_cycle_steps(cx)
+            })
+            .rounded(px(2.))
+            .rounded_tr(px(8.))
+            .border_1()
+            .border_color(self.line())
+            .bg(rgb(0xff453a).alpha(0.16))
+            .opacity(if removable { 1. } else { 0.5 });
+        let mut list = div()
+            .id("custom-cycle")
+            .track_scroll(&self.ui.cycle_scroll)
+            .max_h(px((self.ui.view_height - 190.).max(100.)))
+            .overflow_y_scroll();
+        if actions.is_empty() {
+            list = list.child(self.empty("没有内容可供循环", "点按“添加”以添加循环内容"));
+        }
+        let parent = self
+            .ui
+            .selected
+            .filter(|_| self.page == Keys)
+            .and_then(|i| self.cfg.bindings.get(i));
+        for (i, &action) in actions.iter().enumerate() {
+            let hover = self.selection();
+            let name = parent
+                .and_then(|b| b.settings_at(i))
+                .and_then(|s| s.name.as_deref())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| Self::key_action_label(action));
+            let title = self.action_title(Target::Cycle(i), action, name.to_owned(), false, cx);
+            let row = self
+                .row()
+                .id(("cycle-row", i))
+                .h(px(50.))
+                .border_t_1()
+                .border_color(self.line())
+                .pl(px(10.))
+                .pr(px(11.))
+                .cursor_pointer()
+                .hover(move |d| d.bg(hover))
+                .when(selected.contains(&i), |d| d.bg(self.accent().alpha(0.15)))
+                .child(title)
+                .child(
+                    center()
+                        .size(px(27.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(self.line())
+                        .bg(self.fill())
+                        .child(i.to_string()),
+                )
+                .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+                    s.finish_cycle_name(cx);
+                    s.ui.cycle_anchor = pages::select_rows(
+                        &mut s.ui.cycle_selection,
+                        s.ui.cycle_anchor,
+                        i,
+                        e.modifiers(),
+                    );
+                    cx.notify();
+                }));
+            list = list.child(self.sortable_binding(row, i, true, cx));
+        }
+        let mut body = column().gap(px(12.));
+        if let Some(binding) = parent {
+            let name = if binding.action == Action::Cycle {
+                binding.name.clone().unwrap_or_default()
+            } else {
+                Self::binding_label(binding).to_owned()
+            };
+            let field = self
+                .row()
+                .id("cycle-name")
+                .cursor_text()
+                .when(self.ui.editing_cycle_name, |d| {
+                    d.child(self.field_view("循环快捷键", cx))
+                })
+                .when(!self.ui.editing_cycle_name, |d| {
+                    if name.is_empty() {
+                        d.child(div().text_color(self.muted()).child("循环快捷键"))
+                    } else {
+                        d.child(div().truncate().child(name.clone()))
+                    }
+                })
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if !s.ui.editing_cycle_name {
+                        s.ui.editing_cycle_name = true;
+                        s.begin_field(name.clone());
+                        cx.notify();
+                    }
+                }));
+            body = body.child(self.group().child(field));
+        }
+        body.child(
+            self.group()
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(2.))
+                        .p(px(4.))
+                        .h(px(39.))
+                        .child(add)
+                        .child(remove),
+                )
+                .child(list),
+        )
+        .child(
+            div().flex().child(
+                self.button("done", "关闭", cx, |s, cx| {
+                    s.finish_cycle_name(cx);
+                    s.close();
+                })
+                .border_1()
+                .border_color(self.line())
+                .bg(self.fill())
+                .h(px(30.))
+                .rounded(px(8.)),
+            ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Action, CYCLES, Config, GestureBinding, GestureKind, Slider, default_cycle,
+        gesture_category, padding_mode,
+    };
+
+    #[test]
+    fn picker_tracks_the_row_and_flips_above_the_bottom_edge() {
+        use super::{panel_origin, point, px, size};
+        let viewport = size(px(1152.), px(652.));
+        assert_eq!(
+            panel_origin(Some(point(px(264.), px(164.))), viewport),
+            point(px(248.), px(180.))
+        );
+        assert_eq!(
+            panel_origin(Some(point(px(264.), px(614.))), viewport),
+            point(px(248.), px(298.))
+        );
+        assert_eq!(
+            panel_origin(Some(point(px(1100.), px(290.))), viewport),
+            point(px(852.), px(306.))
+        );
+    }
+
+    #[test]
+    fn native_picker_order_search_and_cycle_choices() {
+        use super::{Settings, Target};
+        let binding = Target::Binding(0);
+        let rows = Settings::picker_rows(binding, "");
+        assert_eq!(rows.first(), Some(&("通用", Action::Fullscreen)));
+        assert_eq!(rows.iter().filter(|(h, _)| !h.is_empty()).count(), 15);
+        assert_eq!(rows.last(), Some(&("", Action::Cycle)));
+        let matched = Settings::picker_rows(binding, "左上");
+        assert_eq!(matched.first(), Some(&("", Action::NW)));
+        let fuzzy = Settings::picker_rows(binding, "顶三二");
+        assert_eq!(fuzzy.first(), Some(&("", Action::TopTwo)));
+        assert!(
+            !Settings::picker_rows(Target::Cycle(0), "")
+                .iter()
+                .any(|(_, a)| *a == Action::Cycle)
+        );
+    }
+
+    #[test]
+    fn gesture_defaults_and_switching_out_of_radial_clear_stale_actions() {
+        let mut draft = GestureBinding {
+            action: Action::Maximize,
+            ..Default::default()
+        };
+        gesture_category(&mut draft, 2);
+        assert_eq!(draft.kind, GestureKind::Pinch);
+        assert_eq!(draft.action, Action::NoAction);
+        draft.action = Action::Smaller;
+        gesture_category(&mut draft, 1);
+        assert_eq!(draft.kind, GestureKind::Right);
+        assert_eq!(draft.action, Action::Smaller);
+        draft.kind = GestureKind::Up;
+        gesture_category(&mut draft, 1);
+        assert_eq!(draft.kind, GestureKind::Up);
+        gesture_category(&mut draft, 0);
+        assert_eq!(draft.kind, GestureKind::Radial);
+        assert_eq!(draft.action, Action::NoAction);
+    }
+
+    #[test]
+    fn restore_only_for_corresponding_default_directions() {
+        for n in 1..=32 {
+            assert_eq!(default_cycle(n, n + 1), Some(CYCLES[8]));
+            for i in 0..n {
+                let expected = (0..8).find(|j| i * 8 == j * n).map(|j| CYCLES[j]);
+                assert_eq!(default_cycle(i, n + 1), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn padding_modes_and_manual_entry_match_the_preview() {
+        let mut cfg = Config {
+            gap: 12,
+            enable_padding: true,
+            ..Config::default()
+        };
+        padding_mode(&mut cfg, true);
+        assert_eq!(cfg.outer_padding, Some([12; 4]));
+        padding_mode(&mut cfg, false);
+        assert_eq!(cfg.gap, 12);
+        assert!(cfg.outer_padding.is_none());
+        padding_mode(&mut cfg, true);
+        for (i, n) in [5, 15, 25, 35].into_iter().enumerate() {
+            Slider::Side(i).set(&mut cfg, n);
+        }
+        Slider::Gap.set(&mut cfg, 50);
+        assert_eq!(cfg.outer_padding, Some([5, 15, 25, 35]));
+        assert_eq!(cfg.gap, 50);
+        Slider::Side(3).set(&mut cfg, 512);
+        Slider::Gap.set(&mut cfg, 150);
+        assert_eq!(cfg.outer_padding, Some([5, 15, 25, 256]));
+        assert_eq!(cfg.gap, 150);
+        cfg.validate().unwrap();
+        padding_mode(&mut cfg, false);
+        assert_eq!(cfg.gap, 0);
+        assert!(cfg.outer_padding.is_none());
+    }
+}

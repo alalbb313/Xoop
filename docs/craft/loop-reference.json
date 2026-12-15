@@ -1,0 +1,440 @@
+{
+  "revision": "5d72ca42940dc2a36e1d0af57ac63abe244b1c49",
+  "craft": "0.7.0",
+  "source_graph_id": "sg_c1ff23689649f5d3f4f235d28d9238754aae879b6e62b8257c41ab7f3120ad6b",
+  "files_examined": 419,
+  "flags": {
+    "enableGestures": false,
+    "windowSnapping": false,
+    "restoreWindowFrameOnDrag": false,
+    "ignoreFullscreen": false,
+    "focusWindowOnResize": true,
+    "doubleClickToTrigger": false,
+    "middleClickTriggersLoop": false,
+    "sideDependentTriggerKey": true,
+    "hapticFeedback": true,
+    "enableRadialMenuCustomization": false,
+    "showSettingsInspector": true
+  },
+  "directions": [
+    "no-action",
+    "no-selection",
+    "maximize",
+    "almost-maximize",
+    "fullscreen",
+    "maximize-height",
+    "maximize-width",
+    "fill-available-space",
+    "undo",
+    "initial-frame",
+    "hide",
+    "minimize",
+    "minimize-others",
+    "macos-center",
+    "center",
+    "top-half",
+    "right-half",
+    "bottom-half",
+    "left-half",
+    "horizontal-center-half",
+    "vertical-center-half",
+    "top-left-quarter",
+    "top-right-quarter",
+    "bottom-right-quarter",
+    "bottom-left-quarter",
+    "right-third",
+    "right-two-thirds",
+    "horizontal-center-third",
+    "left-third",
+    "left-two-thirds",
+    "first-fourth",
+    "second-fourth",
+    "third-fourth",
+    "fourth-fourth",
+    "left-three-fourths",
+    "right-three-fourths",
+    "top-third",
+    "top-two-thirds",
+    "vertical-center-third",
+    "bottom-third",
+    "bottom-two-thirds",
+    "next-screen",
+    "previous-screen",
+    "left-screen",
+    "right-screen",
+    "top-screen",
+    "bottom-screen",
+    "next-space",
+    "previous-space",
+    "move-to-space1",
+    "move-to-space2",
+    "move-to-space3",
+    "move-to-space4",
+    "move-to-space5",
+    "move-to-space6",
+    "move-to-space7",
+    "move-to-space8",
+    "move-to-space9",
+    "move-to-space10",
+    "move-to-space11",
+    "move-to-space12",
+    "move-to-space13",
+    "move-to-space14",
+    "move-to-space15",
+    "move-to-space16",
+    "larger",
+    "smaller",
+    "scale-up",
+    "scale-down",
+    "shrink-top",
+    "shrink-bottom",
+    "shrink-right",
+    "shrink-left",
+    "shrink-horizontal",
+    "shrink-vertical",
+    "grow-top",
+    "grow-bottom",
+    "grow-right",
+    "grow-left",
+    "grow-horizontal",
+    "grow-vertical",
+    "move-up",
+    "move-down",
+    "move-right",
+    "move-left",
+    "focus-up",
+    "focus-down",
+    "focus-right",
+    "focus-left",
+    "focus-next-in-stack",
+    "stash",
+    "unstash",
+    "custom",
+    "cycle"
+  ],
+  "defaults": {
+    "radialMenuThickness": 22,
+    "radialMenuCornerRadius": 50,
+    "previewPadding": 10,
+    "previewCornerRadius": 10,
+    "previewBorderThickness": 4,
+    "previewBackgroundAccentOpacity": 0.1,
+    "sizeIncrement": 20,
+    "stashedWindowVisiblePadding": 20,
+    "directionalActionDistance": 50,
+    "noActionDistance": 10,
+    "radialMenuSize": 100,
+    "snapThreshold": 2,
+    "gestureTitlebarHeight": 50,
+    "stageStripSize": 150,
+    "triggerKeyTimeout": 0,
+    "swipeStepSize": 0.15,
+    "magnifyStepSize": 0.2
+  },
+  "radial": [
+    [
+      "top-half",
+      "top-third",
+      "top-two-thirds"
+    ],
+    [
+      "top-right-quarter"
+    ],
+    [
+      "right-half",
+      "right-third",
+      "right-two-thirds"
+    ],
+    [
+      "bottom-right-quarter"
+    ],
+    [
+      "bottom-half",
+      "bottom-third",
+      "bottom-two-thirds"
+    ],
+    [
+      "bottom-left-quarter"
+    ],
+    [
+      "left-half",
+      "left-third",
+      "left-two-thirds"
+    ],
+    [
+      "top-left-quarter"
+    ],
+    [
+      "maximize",
+      "macos-center"
+    ]
+  ],
+  "keybinds": {
+    "Space": [
+      "maximize"
+    ],
+    "Return": [
+      "center"
+    ],
+    "UpArrow": [
+      "top-half",
+      "top-third",
+      "top-two-thirds"
+    ],
+    "DownArrow": [
+      "bottom-half",
+      "bottom-third",
+      "bottom-two-thirds"
+    ],
+    "RightArrow": [
+      "right-half",
+      "right-third",
+      "right-two-thirds"
+    ],
+    "LeftArrow": [
+      "left-half",
+      "left-third",
+      "left-two-thirds"
+    ],
+    "UpArrow+LeftArrow": [
+      "top-left-quarter"
+    ],
+    "UpArrow+RightArrow": [
+      "top-right-quarter"
+    ],
+    "DownArrow+RightArrow": [
+      "bottom-right-quarter"
+    ],
+    "DownArrow+LeftArrow": [
+      "bottom-left-quarter"
+    ]
+  },
+  "frames": {
+    "maximize": [
+      0.0,
+      0.0,
+      1.0,
+      1.0
+    ],
+    "almost-maximize": [
+      0.05,
+      0.05,
+      0.9,
+      0.9
+    ],
+    "fullscreen": [
+      0.0,
+      0.0,
+      1.0,
+      1.0
+    ],
+    "top-half": [
+      0.0,
+      0.0,
+      1.0,
+      0.5
+    ],
+    "right-half": [
+      0.5,
+      0.0,
+      0.5,
+      1.0
+    ],
+    "bottom-half": [
+      0.0,
+      0.5,
+      1.0,
+      0.5
+    ],
+    "left-half": [
+      0.0,
+      0.0,
+      0.5,
+      1.0
+    ],
+    "horizontal-center-half": [
+      0.25,
+      0.0,
+      0.5,
+      1.0
+    ],
+    "vertical-center-half": [
+      0.0,
+      0.25,
+      1.0,
+      0.5
+    ],
+    "top-left-quarter": [
+      0.0,
+      0.0,
+      0.5,
+      0.5
+    ],
+    "top-right-quarter": [
+      0.5,
+      0.0,
+      0.5,
+      0.5
+    ],
+    "bottom-right-quarter": [
+      0.5,
+      0.5,
+      0.5,
+      0.5
+    ],
+    "bottom-left-quarter": [
+      0.0,
+      0.5,
+      0.5,
+      0.5
+    ],
+    "right-third": [
+      0.6666666666666666,
+      0.0,
+      0.3333333333333333,
+      1.0
+    ],
+    "right-two-thirds": [
+      0.3333333333333333,
+      0.0,
+      0.6666666666666666,
+      1.0
+    ],
+    "horizontal-center-third": [
+      0.3333333333333333,
+      0.0,
+      0.3333333333333333,
+      1.0
+    ],
+    "left-third": [
+      0.0,
+      0.0,
+      0.3333333333333333,
+      1.0
+    ],
+    "left-two-thirds": [
+      0.0,
+      0.0,
+      0.6666666666666666,
+      1.0
+    ],
+    "top-third": [
+      0.0,
+      0.0,
+      1.0,
+      0.3333333333333333
+    ],
+    "top-two-thirds": [
+      0.0,
+      0.0,
+      1.0,
+      0.6666666666666666
+    ],
+    "vertical-center-third": [
+      0.0,
+      0.3333333333333333,
+      1.0,
+      0.3333333333333333
+    ],
+    "bottom-third": [
+      0.0,
+      0.6666666666666666,
+      1.0,
+      0.3333333333333333
+    ],
+    "bottom-two-thirds": [
+      0.0,
+      0.3333333333333333,
+      1.0,
+      0.6666666666666666
+    ],
+    "first-fourth": [
+      0.0,
+      0.0,
+      0.25,
+      1.0
+    ],
+    "second-fourth": [
+      0.25,
+      0.0,
+      0.25,
+      1.0
+    ],
+    "third-fourth": [
+      0.5,
+      0.0,
+      0.25,
+      1.0
+    ],
+    "fourth-fourth": [
+      0.75,
+      0.0,
+      0.25,
+      1.0
+    ],
+    "left-three-fourths": [
+      0.0,
+      0.0,
+      0.75,
+      1.0
+    ],
+    "right-three-fourths": [
+      0.25,
+      0.0,
+      0.75,
+      1.0
+    ]
+  },
+  "settings_widths": [
+    230,
+    390,
+    520
+  ],
+  "icon_thresholds": [
+    0,
+    25,
+    50,
+    100,
+    200,
+    400,
+    500,
+    1000,
+    1500,
+    2000,
+    2500,
+    3000,
+    5000
+  ],
+  "source_sha256": {
+    "Loop/Window Management/Window Action/WindowDirection.swift": "4de29af56e52a8ba624da60ec7ffba5d53f7aa91307247c7ccbbcf02d101ff23",
+    "Loop/Window Management/Window Action/RadialMenuAction.swift": "a4da21e406e9b9464a86a4d4d64c8f06f1b243a97cd3b8bd6c145f6f598dc99e",
+    "Loop/Window Management/Window Action/WindowAction+Defaults.swift": "77ebd0a948b995f8b08ac260e7a31b28313c1d284f65b91bce059421c100259e",
+    "Loop/Extensions/Defaults+Extensions.swift": "c4c38f642cb1dc68e624282479f72a84c488ec1f4e4d0736ad6ad55528b9793e",
+    "Loop/Core/Observers/MouseInteractionObserver.swift": "ac68db0f6b4e6d97d94761301fcd0039530ed5cc96cb868756fa97975898f882",
+    "Loop/Window Action Indicators/Radial Menu/RadialMenuView.swift": "b21a24e96087bac10bf3f93ac40cffd2c13d3d91512981ffcb1da87448636072",
+    "Loop/Core/Multitouch/MultitouchTrigger.swift": "ecd27aad15c07beae5d2b11fc131e1dc5a9ec2430a151dbe5266a86ca4a5f297",
+    "Loop/Settings Window/SettingsContentView.swift": "1237fe1d976739294c4186d8abf782233476e6345a48d43e5cf6af08ca5277ee",
+    "Loop/Icon/Icon.swift": "0a942dc2bcdee9349a3cf1bee46dc1be610fd23922bda7e9e23fa7d808bef025",
+    "Loop/Core/Multitouch/RadialGestureGeometry.swift": "c56759bdcd2fdf92a93c2c463272facf01f224bb73e678ada6152c359a672f23",
+    "Loop/Utilities/AnimationConfiguration.swift": "4d54cc9f3810fb770230c8849d3274e21b33495d781d22ef3ea1b0a579fb8303",
+    "Loop/Settings Window/Settings/Behavior/Padding Configuration/PaddingConfigurationView.swift": "a8aa2db5bf055ed82baf8bf2fbabc41d116203069ca103bcb1c291cced1a9932",
+    "Loop/Core/Observers/Helpers/KeybindResolver.swift": "a32b9cd6bdfcf82b93472aede2b1873ca9945a5c6c2ca81d0e731c95e13c86a7",
+    "Loop/Automation/AutomationRequest.swift": "461c35d32dab2c0ebbb20a812150bb1dd31bdc92b657a9f0949dc569080bb490",
+    "Loop/Private APIs/SkyLightBridgedSPI.swift": "a78ff0291a1cf282081f31a48ba7144429ca90e7dbfda3d4aa42282278769fcd",
+    "Loop/Window Management/Window Action/GestureBinding.swift": "bbe016e35b848ac587510770d8aadedacf1b8e223feeac6c3e94c989472f53ab",
+    "Loop/Window Management/Window Action/WindowDirection+Snapping.swift": "1d44b4a546b7cf898ce0e8808d4000817460c196fcc7915c20847aa9e509f45e",
+    "Loop/Core/WindowDragManager.swift": "4392158b88ae81de473c60bae560105a30857568bf0b3e91535a6d3efee9aa89",
+    "Loop/Core/Multitouch/MultitouchGestureSession.swift": "1557160d9db853b033193b6c702bbe2ce1a815b26516e7291632abce9c82e57e",
+    "Loop/Core/Multitouch/MultitouchTrigger+Swipe.swift": "9eb677dbb423a245a12a407823db08a7ec28e8d177dd0542f858c8891a4b703f",
+    "Loop/Core/Multitouch/MultitouchTrigger+Magnify.swift": "f8227648ad748c1e1da1ecf503d8b346912454b44df465a8ff3dbd070ede467d",
+    "Loop/Core/Multitouch/MultitouchTargetResolver.swift": "610878050c751f2ad2ec2d92837b10b49edd4aecb81b0a69f90c954397fb0f79",
+    "Loop/Settings Window/SettingsTab.swift": "00b344438f3f262607003f82b45cf224b7840a544d48928464baa62c942c58e2",
+    "Loop/Core/Observers/KeybindTrigger.swift": "e1f99bd3f538784bc30e8057323e15c322687a659599b7b8f682139c1ba6eec3",
+    "Loop/Utilities/ScreenOrder.swift": "79b750bdf33e0dd27a43b394e8cb3c716e0455846f44e57648d7df1bc735c3a5",
+    "Loop/Settings Window/Loop/ExcludedAppsConfiguration.swift": "855930de66dd5e12665f915dfefb16a07a4efde6aa85c88fc5841aac455fde6b",
+    "Loop/Core/LoopManager.swift": "f795d1023998451872b8d2d4b0a87f7a261dfc7f2841136e47100d6153511c25",
+    "Loop/Window Management/Window Action/CycleActionCoordinator.swift": "b3fa7337f228cb4b6cf669a6a15a6aa4cff1807c6331143d3b14b157bb291817",
+    "Loop/Window Action Indicators/Preview Window/PreviewView.swift": "d59770eb7c191e158d240c4356cf8144c078dbde8cb813337576c4e368f1f3a4",
+    "Loop/Window Management/Window Manipulation/WindowFrameResolver.swift": "360b7087d04881a9beefa68a654947584028824f28d26e6fb3a9bb1ae6d9c06f"
+  }
+}

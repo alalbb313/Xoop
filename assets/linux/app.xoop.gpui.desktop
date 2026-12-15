@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Xoop
+Comment=Arrange windows with keyboard shortcuts and gestures
+Comment[zh_CN]=使用快捷键和手势排列窗口
+Exec=xoop
+Icon=app.xoop.gpui
+Terminal=false
+StartupWMClass=app.xoop.gpui
+Categories=Utility;
