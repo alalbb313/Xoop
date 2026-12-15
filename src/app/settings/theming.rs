@@ -10,12 +10,12 @@ macro_rules! icon_set {
     };
 }
 icon_set!(
-    "Classic",
+    "White",
     "Holo",
     "Rose Pine",
     "Meta Loop",
     "Keycap",
-    "White",
+    "Classic",
     "Black",
     "Daylight",
     "Neon",
@@ -265,7 +265,7 @@ impl Settings {
                 };
                 if c.icon_unlocked(i) {
                     cell = cell.child(app_image(i, 66.));
-                    if i == 0 && tahoe() {
+                    if ICONS[i].0 == "AppIcon-Classic" && tahoe() {
                         cell = cell.child(
                             self.help_dot("支持macOS Tahoe液态玻璃效果")
                                 .right(px(1.))
@@ -993,7 +993,19 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{ColorEdit, LOCKED_MESSAGES, locked_message};
+    use super::{ColorEdit, ICONS, LOCKED_MESSAGES, UNLOCKS, icon_bytes, locked_message};
+
+    #[test]
+    fn white_is_the_default_and_classic_unlocks_at_400() {
+        let config = crate::config::Config::default();
+        assert_eq!(ICONS[config.icon].0, "AppIcon-White");
+        assert_eq!(
+            icon_bytes(config.icon),
+            include_bytes!("../../../assets/icons/White.png")
+        );
+        assert_eq!(ICONS[5].0, "AppIcon-Classic");
+        assert_eq!(UNLOCKS[5], 400);
+    }
 
     #[test]
     fn locked_messages_do_not_repeat_before_the_deck_is_empty() {

@@ -157,7 +157,7 @@ impl Gesture {
         let reverse = cfg.reverse && input.shift;
         let click = input.left && !self.previous.left;
         let moved = (input.x, input.y) != (self.previous.x, self.previous.y);
-        if cfg.pointer_control && (moved || click) {
+        if cfg.pointer_control && !input.detached && (moved || click) {
             let slot = cfg.hit(input.x - self.anchor.0, input.y - self.anchor.1);
             self.choice.pointer(slot, click, reverse, cfg);
             action_event = click;
@@ -253,7 +253,10 @@ mod tests {
     }
     #[test]
     fn keyboard_cycles_can_be_edited_independently_of_the_radial_menu() {
-        let mut cfg = Config::default();
+        let mut cfg = Config {
+            trigger: "right-control".into(),
+            ..Default::default()
+        };
         let top = cfg.bindings.iter_mut().find(|b| b.key == "up").unwrap();
         top.cycle = Some(vec![Center, Left, SE]);
         let mut gesture = Gesture::new(&input(&[]));
@@ -273,7 +276,10 @@ mod tests {
     }
     #[test]
     fn switches_cycles_using_the_current_action_and_respects_explicit_shift() {
-        let mut cfg = Config::default();
+        let mut cfg = Config {
+            trigger: "right-control".into(),
+            ..Default::default()
+        };
         cfg.bindings[2].cycle = Some(vec![Center, Left, SE]);
         cfg.bindings[3].cycle = Some(vec![SE, Center, Right]);
         let mut choice = Choice::default();
@@ -286,6 +292,11 @@ mod tests {
         cfg.bindings[3].key = "shift+down".into();
         choice.binding(&cfg.bindings[3], &cfg, true);
         assert_eq!(choice.action, Some(Right));
+
+        cfg.trigger = "left-shift+left-alt".into();
+        cfg.bindings[3].key = "down".into();
+        choice.binding(&cfg.bindings[3], &cfg, true);
+        assert_eq!(choice.action, Some(SE));
     }
 
     #[test]
@@ -323,6 +334,31 @@ mod tests {
         event.binding_index = None;
         assert!(!g.update(event, &cfg));
         assert!(!g.update(input(&[]), &cfg));
+    }
+
+    #[test]
+    fn pointer_motion_cannot_replace_an_independent_keyboard_action_before_release() {
+        let cfg = Config {
+            bindings: vec![Binding {
+                key: "ctrl+right".into(),
+                action: Next,
+                bypass_trigger_key: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut event = Input {
+            detached: true,
+            trigger: true,
+            binding_index: Some(0),
+            ..Default::default()
+        };
+        let mut gesture = Gesture::new(&event);
+        assert!(gesture.update(event.clone(), &cfg));
+        event.binding_index = None;
+        event.x = -150.;
+        assert!(!gesture.update(event, &cfg));
+        assert_eq!(gesture.choice.action, Some(Next));
     }
 
     #[test]

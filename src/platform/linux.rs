@@ -133,6 +133,10 @@ impl X11 {
 
     fn pointer_target(&self) -> Result<Window> {
         let pointer = self.conn.query_pointer(self.root)?.reply()?;
+        self.window_at(pointer.root_x as f32, pointer.root_y as f32)
+    }
+
+    fn window_at(&self, x: f32, y: f32) -> Result<Window> {
         // The root child may be a window-manager decoration, not a client.
         // Look up visible EWMH clients from top to bottom instead.
         for win in self
@@ -145,11 +149,7 @@ impl X11 {
                 .get_window_attributes(win)?
                 .reply()
                 .is_ok_and(|attrs| attrs.map_state == MapState::VIEWABLE);
-            if visible
-                && self
-                    .frame(win)
-                    .is_ok_and(|frame| frame.contains(pointer.root_x as f32, pointer.root_y as f32))
-            {
+            if visible && self.frame(win).is_ok_and(|frame| frame.contains(x, y)) {
                 return Ok(win);
             }
         }
@@ -239,13 +239,20 @@ pub fn poll(trigger: &str, keys: &[String]) -> Result<Input> {
                 .enumerate()
                 .any(|(code, &sym)| sym == symbol && keyboard[code / 8] & (1 << (code % 8)) != 0)
         };
-        let shift = (trigger != "left-shift" && pressed(0xffe1))
-            || (trigger != "right-shift" && pressed(0xffe2));
+        let shift = (!trigger.split('+').any(|key| key == "left-shift") && pressed(0xffe1))
+            || (!trigger.split('+').any(|key| key == "right-shift") && pressed(0xffe2));
         let trigger = match trigger {
             "middle-mouse" => pointer.mask.contains(KeyButMask::BUTTON2),
-            // Some layouts assign ISO_Level3_Shift to the right Alt key.
-            "right-alt" => pressed(0xffea) || pressed(0xfe03),
-            _ => pressed(keysym(trigger).context("X11 不支持该触发键")?),
+            "" => false,
+            _ => {
+                let mut complete = true;
+                for part in trigger.split('+') {
+                    // Some layouts assign ISO_Level3_Shift to the right Alt key.
+                    complete &= pressed(keysym(part).context("X11 不支持该触发键")?)
+                        || (part == "right-alt" && pressed(0xfe03));
+                }
+                complete
+            }
         };
         let mut input = Input {
             x: pointer.root_x as f32,
@@ -316,6 +323,11 @@ pub struct Target {
     pub frame: Rect,
     pub app: String,
     pid: Option<u32>,
+}
+
+pub fn capture_at(x: f32, y: f32) -> Result<Target> {
+    status()?;
+    display(|d| d.target(d.window_at(x, y)?))
 }
 
 pub fn capture(under_pointer: bool) -> Result<Target> {

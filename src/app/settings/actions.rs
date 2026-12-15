@@ -159,7 +159,6 @@ fn submit_gesture(
     GestureEdit::Saved(index.unwrap_or(0))
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn record_trigger(selection: &mut String, name: &str) -> bool {
     if selection.split('+').any(|key| key == name) {
         return true;
@@ -895,20 +894,10 @@ impl Settings {
         for name in held_triggers(mods, |name| {
             platform::poll(name, &[]).is_ok_and(|state| state.trigger)
         }) {
-            #[cfg(target_os = "macos")]
             if !record_trigger(&mut self.ui.query, name) {
                 self.open(Sheet::Message("触发键最多只能使用 5 个修饰键。"));
                 cx.notify();
                 return;
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                if !self.ui.query.is_empty() && self.ui.query != name {
-                    self.open(Sheet::Message("请按下一个修饰键作为触发键。"));
-                    cx.notify();
-                    return;
-                }
-                self.ui.query = name.to_string();
             }
             cx.notify();
         }

@@ -77,8 +77,7 @@ fn set_attribute(element: &AXUIElement, name: &str, value: &CFType) -> Result<()
     )
 }
 
-fn under_cursor(system: &AXUIElement) -> Result<CFRetained<AXUIElement>> {
-    let cursor = cursor()?;
+fn under_cursor(system: &AXUIElement, cursor: CGPoint) -> Result<CFRetained<AXUIElement>> {
     let mut hit = ptr::null();
     // SAFETY: As above, the Copy operation transfers ownership of its result.
     let hit = unsafe {
@@ -135,12 +134,12 @@ fn focused_window(app: &AXUIElement, timeout: f32) -> Result<CFRetained<AXUIElem
     attribute(app, "AXFocusedWindow").or_else(|_| attribute(app, "AXMainWindow"))
 }
 
-fn selected_window(under_pointer: bool, timeout: f32) -> Result<CFRetained<AXUIElement>> {
+fn selected_window(at: Option<CGPoint>, timeout: f32) -> Result<CFRetained<AXUIElement>> {
     // SAFETY: The system-wide AX object is retained by the binding.
     let system = unsafe { AXUIElement::new_system_wide() };
     unsafe { system.set_messaging_timeout(timeout) };
-    if under_pointer {
-        return under_cursor(&system);
+    if let Some(point) = at {
+        return under_cursor(&system, point).context(NoWindow);
     }
     // AXFocusedApplication can return kAXErrorNoValue (-25212) even when
     // the frontmost process has a perfectly valid AXFocusedWindow. Ask that
@@ -182,7 +181,18 @@ fn window_pid(window: &AXUIElement) -> Result<i32> {
 
 pub fn capture(under_pointer: bool) -> Result<Target> {
     status()?;
-    target_from_window(selected_window(under_pointer, 0.25)?)
+    target_from_window(selected_window(
+        under_pointer.then(cursor).transpose()?,
+        0.25,
+    )?)
+}
+
+pub fn capture_at(x: f32, y: f32) -> Result<Target> {
+    status()?;
+    target_from_window(selected_window(
+        Some(CGPoint::new(x.into(), y.into())),
+        0.25,
+    )?)
 }
 
 fn target_from_window(window: CFRetained<AXUIElement>) -> Result<Target> {
@@ -417,6 +427,7 @@ pub fn poll(trigger: &str, keys: &[String]) -> Result<Input> {
     let cursor = cursor()?;
     let mut input = Input {
         preview_only: false,
+        detached: false,
         binding_index: None,
         x: cursor.x as f32,
         y: cursor.y as f32,

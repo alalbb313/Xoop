@@ -12,6 +12,9 @@ pub struct Screen {
 pub struct Input {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub preview_only: bool,
+    /// A shortcut independent of the radial trigger owns this session,
+    /// including the initial press and samples without a binding edge.
+    pub detached: bool,
     /// Set only on a dispatched shortcut edge (including allowed auto-repeat).
     /// Physical state and key-up samples never select an action.
     pub binding_index: Option<usize>,

@@ -196,8 +196,17 @@ fn nearest(cfg: &Config, t: &Target, a: Action) -> Result<Target> {
     Ok(list.swap_remove(index))
 }
 impl Session {
+    fn pointer_origin(input: &Input, drag: bool, use_pointer: bool) -> Option<(f32, f32)> {
+        (drag || (use_pointer && !input.detached)).then_some((input.x, input.y))
+    }
+
     fn start(cfg: &Config, input: &Input, drag: bool) -> Result<Self> {
-        let target = platform::capture(drag || cfg.under_pointer)?;
+        // The trigger delay and the UI queue can outlast the first pointer
+        // stroke. Hit-test the press location, never the end of the stroke.
+        let target = match Self::pointer_origin(input, drag, cfg.under_pointer) {
+            Some((x, y)) => platform::capture_at(x, y)?,
+            None => platform::capture(false)?,
+        };
         Self::with_target(cfg, input, drag, target)
     }
     fn with_target(cfg: &Config, input: &Input, drag: bool, target: Target) -> Result<Self> {
@@ -208,11 +217,9 @@ impl Session {
         crate::spaces::reserve_stage_strip(cfg, &mut screens);
         workspace::sort_screens(&mut screens, cfg.screen_order == 1);
         let origin_screen = display_at(&screens, target.frame.center()).unwrap_or_default();
-        let screen = if cfg.pointer_screen || drag {
-            display_at(&screens, (input.x, input.y)).unwrap_or(origin_screen)
-        } else {
-            origin_screen
-        };
+        let screen = Self::pointer_origin(input, drag, cfg.pointer_screen)
+            .and_then(|point| display_at(&screens, point))
+            .unwrap_or(origin_screen);
         let corner = cfg.corner as f32;
         #[cfg(target_os = "macos")]
         let corner = if cfg.match_corner && !drag {
@@ -452,6 +459,17 @@ impl Engine {
         }
         self.drag = None;
         self.dragging = false;
+        // A modifier may be both the radial trigger and the first part of a
+        // detached binding. Abandon any preview (including live placement)
+        // before selecting the foreground window for the completed chord.
+        if self
+            .pressed
+            .as_ref()
+            .is_some_and(|(_, start)| start.detached != input.detached)
+        {
+            self.cancel();
+            self.blocked = false;
+        }
         if self.session.is_none() {
             let (time, start) = self
                 .pressed
@@ -939,6 +957,37 @@ impl Drop for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn radial_trigger_uses_press_location_but_detached_keys_use_the_focused_window_and_screen() {
+        let cfg = Config::default();
+        let mut press = Input {
+            x: -124.,
+            y: 210.,
+            trigger: true,
+            ..Default::default()
+        };
+        let origin = Some((press.x, press.y));
+        assert_eq!(
+            Session::pointer_origin(&press, false, cfg.under_pointer),
+            origin
+        );
+        assert_eq!(
+            Session::pointer_origin(&press, false, cfg.pointer_screen),
+            origin
+        );
+        assert_eq!(Session::pointer_origin(&press, false, false), None);
+        assert_eq!(Session::pointer_origin(&press, true, false), origin);
+        press.detached = true;
+        assert_eq!(
+            Session::pointer_origin(&press, false, cfg.under_pointer),
+            None
+        );
+        assert_eq!(
+            Session::pointer_origin(&press, false, cfg.pointer_screen),
+            None
+        );
+    }
+
     #[test]
     fn only_a_completed_interactive_action_earns_icon_progress() {
         for (source, counts) in [

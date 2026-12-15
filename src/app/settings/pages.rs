@@ -1,11 +1,15 @@
 use super::*;
 
-fn windows_modifier_label(name: &str) -> Option<&'static str> {
+fn pc_modifier_label(name: &str) -> Option<&'static str> {
     match crate::config::trigger_modifier(name).unwrap_or(name) {
         "ctrl" => Some("Ctrl"),
         "alt" => Some("Alt"),
         "shift" => Some("Shift"),
-        "cmd" => Some("Win"),
+        "cmd" => Some(if cfg!(target_os = "linux") {
+            "Super"
+        } else {
+            "Win"
+        }),
         _ => None,
     }
 }
@@ -200,8 +204,8 @@ impl Settings {
     }
 
     pub(super) fn trigger_icon(&self, name: &str, size: f32) -> AnyElement {
-        if cfg!(target_os = "windows")
-            && let Some(label) = windows_modifier_label(name)
+        if !cfg!(target_os = "macos")
+            && let Some(label) = pc_modifier_label(name)
         {
             let font_size = if size < 13. { 9.5 } else { size };
             return center()
@@ -451,7 +455,7 @@ impl Settings {
         }
     }
 
-    fn trigger_keys(value: &str, sides: bool) -> Vec<&str> {
+    fn trigger_keys(value: &str) -> Vec<&str> {
         let mut keys: Vec<_> = value.split('+').filter(|key| !key.is_empty()).collect();
         // Native Loop displays modifier glyphs in virtual-key order.
         keys.sort_by_key(|key| match *key {
@@ -466,10 +470,6 @@ impl Settings {
             "fn" => 63,
             _ => 64,
         });
-        if !sides {
-            let mut families = std::collections::HashSet::new();
-            keys.retain(|key| families.insert(key.rsplit('-').next()));
-        }
         keys
     }
 
@@ -477,10 +477,10 @@ impl Settings {
         let c = &self.cfg;
         let editing = self.ui.sheet == Some(Sheet::Trigger);
         let current = if editing { &self.ui.query } else { &c.trigger };
-        let trigger_keys = Self::trigger_keys(current, c.side_dependent);
-        let bound_keys = Self::trigger_keys(&c.trigger, c.side_dependent);
-        // Windows labels are wider than the single modifier glyphs on macOS.
-        let compact = cfg!(target_os = "windows") && trigger_keys.len() >= 3;
+        let trigger_keys = Self::trigger_keys(current);
+        let bound_keys = Self::trigger_keys(&c.trigger);
+        // Text labels are wider than the single modifier glyphs on macOS.
+        let compact = !cfg!(target_os = "macos") && trigger_keys.len() >= 3;
         let capture = |s: &mut Settings, _cx: &mut Cx| {
             #[cfg(target_os = "windows")]
             s.begin_trigger_recording(_cx);
@@ -529,12 +529,17 @@ impl Settings {
                 center()
                     .gap(px(if compact { 2. } else { 4. }))
                     .when(compact, |d| d.text_size(px(12.)))
-                    .when(c.side_dependent && key != "middle-mouse", |d| d.child(side))
-                    .child(self.trigger_icon(key, 13.)),
+                    .when(
+                        !matches!(key, "fn" | "middle-mouse")
+                            && crate::config::trigger_side_matters(current, key, c.side_dependent),
+                        |d| d.child(side),
+                    )
+                    .child(self.trigger_icon(key, 13.))
+                    .when(key == "fn" && trigger_keys.len() == 1, |d| d.child("Fn")),
             );
         }
         let trigger = div().flex().justify_between().child(indicator).when(
-            cfg!(target_os = "windows") || !c.side_dependent || trigger_keys.len() < 5,
+            !cfg!(target_os = "macos") || !c.side_dependent || trigger_keys.len() < 5,
             |d| {
                 d.child(
                     self.button("change-trigger", "更改", cx, capture)
@@ -1246,30 +1251,39 @@ impl Settings {
 
 #[cfg(test)]
 mod exclusion_tests {
-    use super::{Modifiers, Settings, select_rows, windows_modifier_label};
+    use super::{Modifiers, Settings, pc_modifier_label, select_rows};
     use std::collections::BTreeSet;
 
     #[test]
-    fn windows_trigger_labels_match_linked_shortcut_modifiers() {
+    fn pc_trigger_labels_match_linked_shortcut_modifiers() {
         for (physical, linked, label) in [
             ("right-control", "ctrl", "Ctrl"),
             ("left-alt", "alt", "Alt"),
             ("right-shift", "shift", "Shift"),
-            ("left-command", "cmd", "Win"),
+            (
+                "left-command",
+                "cmd",
+                if cfg!(target_os = "linux") {
+                    "Super"
+                } else {
+                    "Win"
+                },
+            ),
         ] {
-            assert_eq!(windows_modifier_label(physical), Some(label));
-            assert_eq!(windows_modifier_label(linked), Some(label));
+            assert_eq!(pc_modifier_label(physical), Some(label));
+            assert_eq!(pc_modifier_label(linked), Some(label));
         }
-        assert_eq!(windows_modifier_label("middle-mouse"), None);
+        assert_eq!(pc_modifier_label("middle-mouse"), None);
+        assert_eq!(Settings::trigger_keys("right-control"), ["right-control"]);
         assert_eq!(
-            Settings::trigger_keys("right-control", true),
-            ["right-control"]
-        );
-        assert_eq!(
-            Settings::trigger_keys("left-alt+left-command+right-control", true),
+            Settings::trigger_keys("left-alt+left-command+right-control"),
             ["left-command", "left-alt", "right-control"]
         );
-        assert!(Settings::trigger_keys("", true).is_empty());
+        assert_eq!(
+            Settings::trigger_keys("right-shift+left-shift"),
+            ["left-shift", "right-shift"]
+        );
+        assert!(Settings::trigger_keys("").is_empty());
     }
 
     #[test]

@@ -4,11 +4,13 @@ pub use icon::set_app_icon;
 mod fullscreen;
 mod monitor;
 mod touchpad;
+mod tray;
 use anyhow::{Context, bail, ensure};
 pub use fullscreen::{fullscreen, is_fullscreen, restore_fullscreen};
 pub use monitor::Monitor;
 use raw_window_handle::RawWindowHandle;
 use std::ptr::{null, null_mut};
+pub use tray::Tray;
 use windows_sys::Win32::{
     Foundation::{GetLastError, HWND, LPARAM, POINT, RECT, SetLastError},
     Graphics::{
@@ -233,7 +235,18 @@ fn frames(hwnd: HWND) -> Result<(Rect, Rect)> {
 }
 
 fn window_at_pointer() -> Result<HWND> {
-    Ok(unsafe { GetAncestor(WindowFromPoint(cursor()?), GA_ROOT) })
+    Ok(window_at(cursor()?))
+}
+
+fn window_at(point: POINT) -> HWND {
+    unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) }
+}
+
+pub fn capture_at(x: f32, y: f32) -> Result<Target> {
+    target(window_at(POINT {
+        x: x as i32,
+        y: y as i32,
+    }))
 }
 
 pub fn capture(under_pointer: bool) -> Result<Target> {

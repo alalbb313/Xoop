@@ -113,20 +113,31 @@ fn shortcuts_match_all_ten_reference_bindings() {
 }
 
 #[test]
-fn reference_defaults_match_saved_settings() {
+fn xoop_appearance_preset_keeps_loop_geometry_and_supports_the_legacy_style() {
     let c = crate::config::Config::default();
     let d = reference().defaults;
     for (name, value) in [
-        ("radialMenuThickness", c.thickness),
         ("radialMenuCornerRadius", c.radius),
         ("previewPadding", c.inset),
-        ("previewCornerRadius", c.corner as u32),
-        ("previewBorderThickness", c.border),
         ("sizeIncrement", c.step as u32),
     ] {
         assert_eq!(d[name], value as f32, "{name}");
     }
-    assert_eq!(d["previewBackgroundAccentOpacity"], c.opacity as f32 / 100.);
+    assert_eq!(
+        (c.thickness, c.corner, c.border, c.opacity),
+        (10, 10.42413330078125, 0, 0)
+    );
+    // The pinned Loop preset is still valid when upgrading a saved profile.
+    let legacy: crate::config::Config =
+        serde_json::from_str(r#"{"thickness":22,"corner":10,"border":4,"opacity":10}"#).unwrap();
+    legacy.validate().unwrap();
+    assert_eq!(d["radialMenuThickness"], legacy.thickness as f32);
+    assert_eq!(d["previewCornerRadius"], legacy.corner as f32);
+    assert_eq!(d["previewBorderThickness"], legacy.border as f32);
+    assert_eq!(
+        d["previewBackgroundAccentOpacity"],
+        legacy.opacity as f32 / 100.
+    );
 }
 
 #[test]
@@ -153,7 +164,6 @@ fn every_user_action_and_input_default_is_represented() {
         ("enableGestures", c.enable_gestures),
         ("doubleClickToTrigger", c.double_click),
         ("middleClickTriggersLoop", c.middle_click),
-        ("sideDependentTriggerKey", c.side_dependent),
         ("hapticFeedback", c.haptic_feedback),
         ("focusWindowOnResize", c.focus_on_resize),
         ("enableRadialMenuCustomization", c.custom_radial),
@@ -161,6 +171,11 @@ fn every_user_action_and_input_default_is_represented() {
     ] {
         assert_eq!(source["flags"][name], actual, "{name}");
     }
+    // The non-Mac default accepts Shift + Alt on either side.
+    assert_eq!(
+        c.side_dependent,
+        cfg!(target_os = "macos") && source["flags"]["sideDependentTriggerKey"] == true
+    );
     let d = reference().defaults;
     for (key, value) in [
         ("gestureTitlebarHeight", c.titlebar_height),

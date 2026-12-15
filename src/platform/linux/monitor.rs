@@ -3,7 +3,7 @@
 //! application before accepting. A separate connection immediately replays
 //! unrelated combinations, independent of GPUI's rendering thread.
 use super::*;
-use crate::config::{Config, MODIFIERS};
+use crate::config::{Config, MODIFIERS, trigger_side_matters};
 use crate::platform::shortcuts::{self, Taps};
 use std::{
     collections::HashMap,
@@ -103,8 +103,9 @@ impl Monitor {
         input.keys.clone_from(&feed.latest.keys);
         input.middle = feed.latest.middle;
         input.trigger = feed.latest.trigger;
+        input.detached = feed.latest.detached;
         if input.trigger
-            && matches!(cfg.trigger.as_str(), "left-shift" | "right-shift")
+            && cfg.trigger.split('+').any(|k| k.ends_with("-shift"))
             && (input.middle || !cfg.side_dependent)
         {
             input.shift = feed.latest.shift;
@@ -125,13 +126,12 @@ struct Router<'a> {
     cfg: &'a Config,
     feed: Arc<Mutex<Feed>>,
     commands: HashMap<u8, String>,
-    triggers: Vec<u8>,
+    trigger: Trigger,
     held: Vec<u8>,
     chord: shortcuts::Chord,
     flags: [u8; 8],
     trigger_mask: u16,
     active: Option<Window>,
-    down: Option<u8>,
     clicks: [Taps; 2],
     input: Input,
     scale: f32,
@@ -153,6 +153,85 @@ fn trigger_symbol(name: &str, side: bool, symbol: u32) -> bool {
                     | ("left-alt", 0xffea | 0xfe03)
                     | ("left-shift", 0xffe2)
             ))
+}
+
+// One set of possible physical keycodes per configured modifier. For example
+// left or right Shift can satisfy one part, but never both Shift and Alt.
+#[derive(Default)]
+struct Trigger {
+    parts: Vec<Vec<u8>>,
+    held: Vec<u8>,
+}
+
+impl Trigger {
+    fn new(cfg: &Config, symbols: &[u32; 256]) -> Self {
+        let parts = cfg
+            .trigger
+            .split('+')
+            .filter(|k| !k.is_empty() && *k != "middle-mouse")
+            .map(|name| {
+                let strict = trigger_side_matters(&cfg.trigger, name, cfg.side_dependent);
+                symbols
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &sym)| trigger_symbol(name, strict, sym))
+                    .map(|(i, _)| i as u8)
+                    .collect()
+            })
+            .collect();
+        Self {
+            parts,
+            held: Vec::new(),
+        }
+    }
+
+    fn includes(&self, code: u8) -> bool {
+        self.parts.iter().any(|p| p.contains(&code))
+    }
+
+    fn complete(&self) -> bool {
+        !self.parts.is_empty()
+            && self
+                .parts
+                .iter()
+                .all(|p| p.iter().any(|code| self.held.contains(code)))
+    }
+
+    fn transition(&mut self, code: u8, down: bool) -> Option<bool> {
+        if !self.includes(code) || self.held.contains(&code) == down {
+            return None;
+        }
+        let before = self.complete();
+        if down {
+            self.held.push(code);
+        } else {
+            self.held.retain(|c| *c != code);
+        }
+        let after = self.complete();
+        (before != after).then_some(after)
+    }
+
+    // Grabbing each part individually would also capture unrelated Shift
+    // or Alt shortcuts. Build only combinations satisfying every part, even
+    // when the keyboard maps Alt and AltGr to different modifier slots.
+    fn bases(&self, mapping: &[u8], width: usize) -> Vec<u16> {
+        if self.parts.is_empty() {
+            return vec![];
+        }
+        let mut bases = vec![0u16];
+        for part in &self.parts {
+            let mut next = Vec::new();
+            for (slot, codes) in mapping.chunks(width).enumerate() {
+                if codes.iter().any(|code| part.contains(code)) {
+                    next.extend(bases.iter().map(|base| base | (1 << slot)));
+                }
+            }
+            next.sort_unstable();
+            next.dedup();
+            bases = next;
+        }
+        bases
+    }
 }
 
 fn modifier_symbol(symbol: u32) -> u8 {
@@ -212,13 +291,12 @@ impl<'a> Router<'a> {
             cfg,
             feed,
             commands: HashMap::new(),
-            triggers: vec![],
+            trigger: Trigger::default(),
             held: vec![],
             chord: Default::default(),
             flags: [0; 8],
             trigger_mask: 0,
             active: None,
-            down: None,
             clicks: Default::default(),
             input: Input::default(),
             scale: 1.,
@@ -278,13 +356,10 @@ impl<'a> Router<'a> {
         // Only this connection's passive grabs are removed.
         conn.ungrab_key(0u8, x.root, ModMask::ANY)?;
         conn.ungrab_button(ButtonIndex::ANY, x.root, ModMask::ANY)?;
-        self.triggers.clear();
+        self.trigger = Trigger::new(self.cfg, &x.keysyms);
         self.commands.clear();
         let keys = self.cfg.keys();
         for (code, &symbol) in x.keysyms.iter().enumerate() {
-            if trigger_symbol(&self.cfg.trigger, self.cfg.side_dependent, symbol) {
-                self.triggers.push(code as u8);
-            }
             if let Some(name) = keys.iter().find(|k| {
                 !MODIFIERS.contains(&k.as_str()) && keysym(k) == Some(normalized_symbol(symbol))
             }) {
@@ -293,8 +368,8 @@ impl<'a> Router<'a> {
         }
         let mapping = conn.get_modifier_mapping()?.reply()?.keycodes;
         let width = (mapping.len() / 8).max(1);
-        let mut bases = vec![];
-        self.trigger_mask = 0;
+        let bases = self.trigger.bases(&mapping, width);
+        self.trigger_mask = bases.iter().fold(0, |mask, base| mask | base);
         self.flags = [128; 8];
         for (i, codes) in mapping.chunks(width).enumerate() {
             let mut family = 0;
@@ -310,10 +385,6 @@ impl<'a> Router<'a> {
             }
             if family != 0 || lock {
                 self.flags[i] = family;
-            }
-            if codes.iter().any(|c| self.triggers.contains(c)) {
-                bases.push(1 << i);
-                self.trigger_mask |= 1 << i;
             }
         }
         for base in bases {
@@ -499,21 +570,26 @@ impl<'a> Router<'a> {
         let Some(win) = self.foreground() else {
             return Ok(false);
         };
+        let p = self.x.conn.query_pointer(self.x.root)?.reply()?;
+        let (x, y) = (p.root_x as f32, p.root_y as f32);
+        let detached = self.chord.independent != 0;
         if !self.allowed(win)
-            || (self.cfg.under_pointer && !self.x.pointer_target().is_ok_and(|id| self.allowed(id)))
+            || (self.cfg.under_pointer
+                && !detached
+                && !self.x.window_at(x, y).is_ok_and(|id| self.allowed(id)))
         {
             return Ok(false);
         }
-        let p = self.x.conn.query_pointer(self.x.root)?.reply()?;
         self.end_scroll(Phase::Cancel);
         self.input = Input {
-            x: p.root_x as f32,
-            y: p.root_y as f32,
+            x,
+            y,
+            detached,
             trigger: true,
             middle,
             left: p.mask.contains(KeyButMask::BUTTON1),
             shift: p.mask.contains(KeyButMask::SHIFT)
-                && (middle || !matches!(self.cfg.trigger.as_str(), "left-shift" | "right-shift")),
+                && (middle || !self.cfg.trigger.split('+').any(|k| k.ends_with("-shift"))),
             ..Default::default()
         };
         if middle {
@@ -542,6 +618,7 @@ impl<'a> Router<'a> {
             self.bind()?;
         }
         self.input.trigger = false;
+        self.input.detached = false;
         self.chord.reset();
         self.input.middle = false;
         self.input.keys.clear();
@@ -572,23 +649,23 @@ impl<'a> Router<'a> {
             self.released = Some((code, time));
             self.release(code);
         }
-        if self.triggers.contains(&code) {
-            if down && self.down.is_none() && self.active.is_none() {
-                self.down = Some(code);
+        if let Some(complete) = self.trigger.transition(code, down) {
+            if complete && self.active.is_none() {
                 self.began = time;
                 let double = self.clicks[0].press(time, 400);
                 if !self.cfg.double_click || double {
                     self.begin(false)?;
                 }
-            } else if !down && self.down == Some(code) {
-                self.down = None;
+            } else if !complete {
                 self.clicks[0].release(time, 400);
                 if !self.input.middle && self.chord.independent == 0 {
                     self.finish()?;
                 }
             }
         }
-        if self.down != Some(code) && matches!(self.x.keysyms[code as usize], 0xffe1 | 0xffe2) {
+        if (self.input.middle || !self.trigger.includes(code))
+            && matches!(self.x.keysyms[code as usize], 0xffe1 | 0xffe2)
+        {
             self.input.shift = down;
         }
         Ok(())
@@ -655,10 +732,14 @@ impl<'a> Router<'a> {
                 self.chord.reset();
                 return Ok(false);
             }
+        } else if self.cfg.bindings[hit.index].bypass_trigger_key {
+            self.chord.independent = all;
+            self.input.detached = true;
         }
         let wait = shortcuts::wait(self.cfg, self.input.middle, self.began, time);
         if let Ok(mut feed) = self.feed.lock() {
             self.chord.dispatched(self.cfg, hit);
+            feed.latest.detached = self.input.detached;
             feed.events
                 .dispatch(self.input.clone(), self.cfg, hit, wait);
         }
@@ -728,6 +809,7 @@ impl<'a> Router<'a> {
                         && self.begin(true)?
                 } else if e.detail == 1
                     && self.ready(e.time)
+                    && !self.input.detached
                     && self.active.is_some()
                     && self.active == self.foreground()
                 {
@@ -838,6 +920,45 @@ fn fixed(v: xi::Fp1616) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn default_chord_opens_and_closes_once_in_either_order() {
+        let mut symbols = [0; 256];
+        symbols[50] = 0xffe1;
+        symbols[62] = 0xffe2;
+        symbols[64] = 0xffe9;
+        symbols[108] = 0xfe03;
+        let mut trigger = Trigger::new(&Config::default(), &symbols);
+        for (first, second) in [(50, 64), (64, 62), (108, 50), (62, 108)] {
+            assert_eq!(trigger.transition(first, true), None);
+            assert_eq!(trigger.transition(second, true), Some(true));
+            assert_eq!(trigger.transition(second, true), None);
+            assert_eq!(trigger.transition(first, false), Some(false));
+            assert_eq!(trigger.transition(second, false), None);
+        }
+        let mapping = [50, 62, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 108, 0];
+        assert_eq!(trigger.bases(&mapping, 2), [1 | 8, 1 | 128]);
+        let strict = Trigger::new(
+            &Config {
+                side_dependent: true,
+                ..Default::default()
+            },
+            &symbols,
+        );
+        assert_eq!(strict.bases(&mapping, 2), [1 | 8]);
+        assert!(!strict.includes(62));
+        let mut both = Trigger::new(
+            &Config {
+                trigger: "left-shift+right-shift".into(),
+                ..Default::default()
+            },
+            &symbols,
+        );
+        assert_eq!(both.bases(&mapping, 2), [1]);
+        assert_eq!(both.transition(62, true), None);
+        assert_eq!(both.transition(50, true), Some(true));
+        assert_eq!(both.transition(50, false), Some(false));
+    }
+
     #[test]
     fn detached_modifier_masks_do_not_grab_unrelated_chords() {
         let mapping = [

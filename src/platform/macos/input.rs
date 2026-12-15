@@ -125,7 +125,7 @@ impl Monitor {
             state.reset();
             state.queue.clear();
         }
-        if state.active && !state.authorize() {
+        if state.active && !state.authorize(point) {
             state.abort(point);
         }
         let now = Instant::now();
@@ -304,8 +304,10 @@ unsafe extern "C-unwind" fn handle_event(
         Event::LeftMouseDown | Event::LeftMouseUp => {
             state.left = kind == Event::LeftMouseDown;
             if state.left {
-                state.captured_left =
-                    state.cfg.pointer_control && state.ready(now) && state.authorize();
+                state.captured_left = state.cfg.pointer_control
+                    && state.independent.is_none()
+                    && state.ready(now)
+                    && state.authorize(point);
             }
             state.open_if_due(now);
             if state.open() {
@@ -329,7 +331,7 @@ unsafe extern "C-unwind" fn handle_event(
                 },
                 point,
                 now,
-                State::authorize,
+                |s, detached| s.authorize_for(point, detached),
             )
         }
         _ => false,
@@ -426,17 +428,6 @@ fn only_left_command(raw: Flags, down: impl Fn(u16) -> bool) -> bool {
     raw.contains(mask) && down(left) && !down(right)
 }
 
-// Requesting both physical sides explicitly should still require two keys
-// when matching an ordinary left or right trigger is side-independent.
-fn exact_side(cfg: &Config, key: &str) -> bool {
-    cfg.side_dependent
-        || key.split_once('-').is_some_and(|(_, family)| {
-            cfg.trigger
-                .split('+')
-                .any(|other| other != key && other.ends_with(family))
-        })
-}
-
 fn changed_side(key: &str, sided: bool, code: u16, flags: Flags) -> Option<bool> {
     let (other, selected, mask, side) = modifier_codes(key)?;
     if sided {
@@ -492,7 +483,7 @@ impl Chord {
         let mut complete = true;
         for (i, key) in cfg.trigger.split('+').enumerate() {
             let part = self.parts.get_mut(i)?;
-            let sided = exact_side(cfg, key);
+            let sided = crate::config::trigger_side_matters(&cfg.trigger, key, cfg.side_dependent);
             let changed = event.and_then(|(kind, code, flags)| {
                 if key == "fn" && code == FN_CODE {
                     Some(match kind {
@@ -612,7 +603,7 @@ fn extra_modifiers(cfg: &Config, raw: Flags, all: Flags) -> Option<Flags> {
             return None;
         }
         if let Some((_, _, _, selected)) = modifier_codes(trigger)
-            && exact_side(cfg, trigger)
+            && crate::config::trigger_side_matters(&cfg.trigger, trigger, cfg.side_dependent)
             && raw.0 & pair_bits(mask) != 0
         {
             if raw.0 & selected == 0 {
@@ -817,6 +808,7 @@ struct State {
     function: ModifierState,
     chord: Chord,
     preview: bool,
+    pointer_preview: bool,
     trigger_count: u64,
     filter: touch::Filter,
     cfg: Config,
@@ -852,6 +844,7 @@ impl State {
             function: ModifierState::default(),
             chord: Chord::default(),
             preview: false,
+            pointer_preview: false,
             trigger_count: 0,
             filter: touch::Filter::default(),
             cfg: cfg.clone(),
@@ -887,7 +880,8 @@ impl State {
 
     fn snapshot(&self, p: CGPoint) -> Input {
         Input {
-            preview_only: self.preview,
+            preview_only: self.preview || self.pointer_preview,
+            detached: self.independent.is_some(),
             binding_index: None,
             x: p.x as f32,
             y: p.y as f32,
@@ -956,6 +950,7 @@ impl State {
         self.pending = None;
         self.repeat = None;
         self.independent = None;
+        self.pointer_preview = false;
         self.owner = 0;
         self.follow_focus = None;
         self.armed = false;
@@ -1010,7 +1005,7 @@ impl State {
             // Ctrl, then the trigger, should not open the ring unless the
             // remaining chord matches or Ctrl is released first.
             self.armed = true;
-        } else if self.authorize() {
+        } else if self.authorize(p) {
             self.start(middle, p, now);
         }
     }
@@ -1024,7 +1019,7 @@ impl State {
     fn complete_armed(&mut self, flags: Flags, p: CGPoint, now: Instant) {
         if self.armed && !self.has_extras(flags) {
             self.armed = false;
-            if self.authorize() {
+            if self.authorize(p) {
                 self.start(false, p, now);
             }
         }
@@ -1045,7 +1040,7 @@ impl State {
     }
 
     fn finish(&mut self, p: CGPoint, now: Instant) {
-        if !self.authorize() {
+        if !self.authorize(p) {
             self.abort(p);
             return;
         }
@@ -1068,7 +1063,11 @@ impl State {
         }
     }
 
-    fn authorize(&mut self) -> bool {
+    fn authorize(&mut self, p: CGPoint) -> bool {
+        self.authorize_for(p, self.independent.is_some())
+    }
+
+    fn authorize_for(&mut self, p: CGPoint, detached: bool) -> bool {
         let cfg = &self.cfg;
         let Some((pid, app)) = self.foreground() else {
             return false;
@@ -1076,23 +1075,33 @@ impl State {
         if !cfg.enabled || cfg.excluded(&app) || status().is_err() {
             return false;
         }
-        if self.active {
-            if pid == self.owner {
-                return true;
-            }
-            if self
+        if self.active && pid == self.owner && detached == self.independent.is_some() {
+            return true;
+        }
+        if self.active
+            && pid != self.owner
+            && self
                 .follow_focus
                 .take()
                 .is_none_or(|until| Instant::now() > until)
-            {
-                return false;
-            }
+        {
+            return false;
         }
         // Only consult the AX server when exclusions depend on a window
         // other than the foreground application, or native fullscreen.
-        if !self.preview && (cfg.ignore_fullscreen || cfg.under_pointer) {
-            let Ok(window) = selected_window(cfg.under_pointer, 0.035) else {
-                return false;
+        let at = (cfg.under_pointer && !detached).then_some(p);
+        self.pointer_preview = false;
+        if !self.preview && (cfg.ignore_fullscreen || at.is_some()) {
+            let window = match selected_window(at, 0.035) {
+                Ok(window) => window,
+                Err(e) if at.is_some() && e.is::<NoWindow>() && cfg.radial => {
+                    // A desktop press stays a preview even if a window moves
+                    // under that point while the trigger delay elapses.
+                    self.pointer_preview = true;
+                    self.owner = pid;
+                    return true;
+                }
+                Err(_) => return false,
             };
             let Ok(pid) = window_pid(&window) else {
                 return false;
@@ -1183,7 +1192,7 @@ impl State {
         event: Key,
         p: CGPoint,
         now: Instant,
-        allowed: impl FnOnce(&mut Self) -> bool,
+        allowed: impl FnOnce(&mut Self, bool) -> bool,
     ) -> bool {
         let Key {
             code,
@@ -1242,7 +1251,7 @@ impl State {
                     .map(|k| k.name)
                     .collect::<Vec<_>>();
                 if self.shortcut(&names, flags, all, &mut false) == Some(shortcut) {
-                    if allowed(self) {
+                    if allowed(self, self.independent.is_some()) {
                         self.dispatch(p, shortcut);
                     } else {
                         self.abort(p);
@@ -1259,7 +1268,7 @@ impl State {
             return false;
         }
         if code == GLOBE_EMOJI {
-            if self.open() && self.pointer_moved && allowed(self) {
+            if self.open() && self.pointer_moved && allowed(self, self.independent.is_some()) {
                 self.held.push(HeldKey {
                     code,
                     name: "",
@@ -1280,7 +1289,7 @@ impl State {
             current: true,
         };
         if name == "escape" && self.active {
-            let capture = self.ready(now) && allowed(self);
+            let capture = self.ready(now) && allowed(self, self.independent.is_some());
             key.captured = capture;
             self.held.push(key);
             self.abort(p);
@@ -1302,16 +1311,17 @@ impl State {
             }
             return false;
         };
-        if !allowed(self) {
+        let detached = self.independent.is_some()
+            || self.cfg.bindings[shortcut.index].bypass_trigger_key
+            || (!self.active && !self.armed);
+        if !allowed(self, detached) {
             if self.active {
                 self.abort(p);
             }
             return false;
         }
-        if self.armed {
-            self.start(false, p, now);
-        } else if !self.active {
-            if self.cfg.double_click {
+        if detached && self.independent.is_none() {
+            if !self.active && !self.armed && self.cfg.double_click {
                 let click = (code, shortcut.index);
                 if self.independent_click.replace(click) != Some(click) {
                     self.clicks[2] = Clicks::default();
@@ -1324,6 +1334,8 @@ impl State {
                 &self.cfg.bindings[shortcut.index],
                 all,
             ));
+        }
+        if !self.active {
             self.start(false, p, now);
         }
         // While opening, keep the most recent action without restarting the
@@ -1362,7 +1374,7 @@ mod tests {
             },
             CGPoint::default(),
             Instant::now(),
-            |_| true,
+            |_, _| true,
         )
     }
 
@@ -1385,7 +1397,7 @@ mod tests {
     }
 
     fn route(s: &mut State, event: Key) -> bool {
-        s.key(event, CGPoint::default(), Instant::now(), |_| true)
+        s.key(event, CGPoint::default(), Instant::now(), |_, _| true)
     }
 
     fn actions(s: &State) -> Vec<usize> {
@@ -1436,7 +1448,7 @@ mod tests {
         let mut s = State::new(&cfg, Duration::from_millis(300));
         let event = down(0, Flags::MaskCommand);
         assert!(!route(&mut s, down(0, Flags::empty())));
-        assert!(!s.key(event, CGPoint::default(), Instant::now(), |_| false));
+        assert!(!s.key(event, CGPoint::default(), Instant::now(), |_, _| false));
         assert!(s.queue.is_empty());
         assert!(route(&mut s, event));
         assert_eq!(s.independent.unwrap().required, Flags::MaskCommand);
@@ -1481,6 +1493,7 @@ mod tests {
                 }
                 assert!(route(&mut s, down(code, modifiers | Flags(0x08 | ctrl))));
                 assert!(send(&mut s, code, false));
+                assert!(s.queue.iter().all(|sample| sample.detached));
                 let capture = s.independent.unwrap();
                 assert!(!capture.held(modifiers | Flags(0x10 | ctrl), capture.required));
                 assert_eq!(selected(&s), [screen]);
@@ -1491,8 +1504,30 @@ mod tests {
             assert!(route(&mut s, down(code, trigger)));
             assert!(send(&mut s, code, false));
             assert!(s.independent.is_none());
+            assert!(s.queue.iter().all(|sample| !sample.detached));
             assert_eq!(selected(&s), [half]);
         }
+    }
+
+    #[test]
+    fn detached_shortcut_can_complete_after_the_trigger_has_opened_the_ring() {
+        let mut s = active();
+        s.cfg.trigger = "left-command".into();
+        s.emit(CGPoint::new(-200., 100.));
+        let flags = Flags::MaskCommand | Flags::MaskControl | Flags(9);
+        assert!(s.key(
+            down(124, flags),
+            CGPoint::default(),
+            Instant::now(),
+            |_, detached| detached
+        ));
+        assert!(!s.queue[0].detached);
+        assert!(s.queue[1].detached);
+        assert!(s.snapshot(CGPoint::default()).detached);
+        let index = s.queue[1].binding_index.unwrap();
+        assert_eq!(s.cfg.bindings[index].action, Action::Next);
+        s.reset();
+        assert!(!s.snapshot(CGPoint::default()).detached);
     }
 
     #[test]
@@ -1575,9 +1610,9 @@ mod tests {
         s.start(false, p, now);
         assert!(!s.open());
         let press = |code| down(code, Flags::MaskSecondaryFn);
-        assert!(!s.key(press(123), p, now, |_| true));
+        assert!(!s.key(press(123), p, now, |_, _| true));
         assert!(!send(&mut s, 123, false));
-        assert!(!s.key(press(49), p, now + Duration::from_millis(150), |_| true));
+        assert!(!s.key(press(49), p, now + Duration::from_millis(150), |_, _| true));
         assert!(!send(&mut s, 49, false));
         s.open_if_due(now + Duration::from_millis(199));
         assert!(s.queue.is_empty());
@@ -1591,7 +1626,7 @@ mod tests {
         s.reset();
         s.queue.clear();
         s.start(false, p, now);
-        assert!(!s.key(press(49), p, now, |_| true));
+        assert!(!s.key(press(49), p, now, |_, _| true));
         s.reset();
         s.open_if_due(now + Duration::from_millis(300));
         assert!(s.queue.is_empty());
@@ -1786,7 +1821,7 @@ mod tests {
             flags,
             repeat: false,
         };
-        assert!(s.key(press, CGPoint::default(), Instant::now(), |_| true));
+        assert!(s.key(press, CGPoint::default(), Instant::now(), |_, _| true));
         assert_eq!(s.queue.last().unwrap().keys, ["left"]);
         assert_eq!(
             s.chord.update(
@@ -1821,16 +1856,16 @@ mod tests {
                 Key { flags, ..key },
                 CGPoint::default(),
                 Instant::now(),
-                |_| true
+                |_, _| true
             ));
         }
         assert!(!s.key(
             Key { code: 48, ..key },
             CGPoint::default(),
             Instant::now(),
-            |_| true
+            |_, _| true
         ));
-        assert!(s.key(key, CGPoint::default(), Instant::now(), |_| true));
+        assert!(s.key(key, CGPoint::default(), Instant::now(), |_, _| true));
         assert!(s.key(
             Key {
                 repeat: true,
@@ -1838,7 +1873,7 @@ mod tests {
             },
             CGPoint::default(),
             Instant::now(),
-            |_| true
+            |_, _| true
         ));
         assert!(send(&mut s, 123, false));
         s.cfg.trigger = "left-shift+left-command".into();
@@ -1893,7 +1928,7 @@ mod tests {
             flags: Flags::MaskCommand,
             repeat: false,
         };
-        assert!(!s.key(key, CGPoint::default(), Instant::now(), |_| true));
+        assert!(!s.key(key, CGPoint::default(), Instant::now(), |_, _| true));
         assert!(s.queue.is_empty());
         assert!(!s.key(
             Key {
@@ -1902,7 +1937,7 @@ mod tests {
             },
             CGPoint::default(),
             Instant::now(),
-            |_| false
+            |_, _| false
         ));
         assert!(!s.active);
         assert_eq!(s.queue[0].keys, ["escape"]);
@@ -1920,7 +1955,7 @@ mod tests {
             repeat: true,
             flags: Flags::MaskSecondaryFn,
         };
-        assert!(!s.key(key, CGPoint::default(), after, |_| true));
+        assert!(!s.key(key, CGPoint::default(), after, |_, _| true));
         assert!(!send(&mut s, 123, false));
         assert!(s.key(
             Key {
@@ -1929,7 +1964,7 @@ mod tests {
             },
             CGPoint::default(),
             after,
-            |_| true
+            |_, _| true
         ));
     }
 

@@ -29,14 +29,29 @@ const REPOSITORY_URL: &str = "https://github.com/alalbb313/Xoop";
 const FEEDBACK_URL: &str = "https://github.com/alalbb313/Xoop/issues/new";
 
 const CHECK_FOR_UPDATES: &str = "检查更新…";
+#[cfg(target_os = "windows")]
+const SHOW_SETTINGS: &str = "show-settings";
 
 pub fn launch(cfg: Config, demo: bool) {
-    let app = gpui_platform::application();
     let (tx, jobs) = std::sync::mpsc::channel();
-    if !demo {
-        if let Err(e) = crate::ipc::listen(tx.clone()) {
-            eprintln!("常驻命令接口启动失败 • {e:#}");
+    if !demo && let Err(e) = crate::ipc::listen(tx.clone()) {
+        // The first instance owns the profile's named pipe, even in the tray.
+        #[cfg(target_os = "windows")]
+        match crate::ipc::request(&[SHOW_SETTINGS]) {
+            Ok(Some(_)) => return,
+            // No pipe exists. Leave the app usable without the IPC service.
+            Ok(None) => {}
+            Err(error) => {
+                // A slow resident must not leave two active input monitors.
+                eprintln!("已有的 Xoop 未能打开设置 • {error:#}");
+                platform::Tray::report_reopen_failure();
+                return;
+            }
         }
+        eprintln!("常驻命令接口启动失败 • {e:#}");
+    }
+    let app = gpui_platform::application();
+    if !demo {
         #[cfg(target_os = "macos")]
         app.on_reopen(|_| status::show_settings());
         app.on_open_urls(move |urls| {
@@ -135,6 +150,8 @@ struct Settings {
     demo: bool,
     engine: Engine,
     monitor: Option<platform::Monitor>,
+    #[cfg(target_os = "windows")]
+    tray: Option<platform::Tray>,
     #[cfg(target_os = "macos")]
     login_enabled: bool,
     #[cfg(target_os = "macos")]
@@ -195,7 +212,10 @@ impl Settings {
             s.monitor = None;
             s.engine.restore_all();
             #[cfg(target_os = "windows")]
-            platform::restore_fullscreen();
+            {
+                s.tray = None;
+                platform::restore_fullscreen();
+            }
             async {}
         })
         .detach();
@@ -217,6 +237,14 @@ impl Settings {
             active: w.is_window_active(),
             engine: Engine::default(),
             monitor: None,
+            #[cfg(target_os = "windows")]
+            tray: if demo {
+                None
+            } else {
+                platform::Tray::install(w)
+                    .inspect_err(|e| eprintln!("系统托盘不可用 • {e:#}"))
+                    .ok()
+            },
             #[cfg(target_os = "macos")]
             login_enabled: cfg.launch_at_login,
             #[cfg(target_os = "macos")]
@@ -348,6 +376,13 @@ impl Settings {
                         let result = match args.as_slice() {
                             #[cfg(target_os = "macos")]
                             ["doctor"] => s.diagnostics(),
+                            #[cfg(target_os = "windows")]
+                            [SHOW_SETTINGS] => s
+                                .tray
+                                .as_ref()
+                                .ok_or_else(|| anyhow::anyhow!("系统托盘不可用"))
+                                .and_then(|tray| tray.show())
+                                .map(|()| String::new()),
                             _ => crate::automation::execute(&s.cfg, Some(&mut s.engine), &args),
                         };
                         if let Err(e) = s.save_completions(cx) {

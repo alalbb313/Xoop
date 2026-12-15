@@ -30,6 +30,7 @@ enum Mode {
 #[derive(Clone, Copy)]
 struct Session {
     owner: HWND,
+    origin: POINT,
     mode: Mode,
 }
 
@@ -215,12 +216,20 @@ impl Router {
         )
     }
 
-    fn destination(&self, owner: HWND) -> Option<Session> {
+    fn destination(&self, owner: HWND, detached: bool) -> Option<Session> {
+        let origin = cursor().ok()?;
         let mut mode = window_mode(&self.cfg, owner)?;
-        if mode == Mode::Control && self.cfg.under_pointer {
-            mode = window_mode(&self.cfg, window_at_pointer().ok()?)?;
+        if self.cfg.under_pointer
+            && !detached
+            && (mode == Mode::Control || window_pid(owner) != std::process::id())
+        {
+            mode = window_mode(&self.cfg, window_at(origin))?;
         }
-        Some(Session { owner, mode })
+        Some(Session {
+            owner,
+            origin,
+            mode,
+        })
     }
 
     fn begin(&mut self, session: Session, middle: bool, time: u32) {
@@ -231,6 +240,9 @@ impl Router {
             self.swallowed.push(VK_MBUTTON);
         }
         self.emit(None, |v| {
+            v.x = session.origin.x as f32;
+            v.y = session.origin.y as f32;
+            v.detached = self.chord.independent != 0;
             v.preview_only = session.mode == Mode::Preview;
             v.trigger = true;
             v.middle = middle;
@@ -286,7 +298,7 @@ impl Router {
                 && self.session.is_none()
                 && !self.trigger_down
                 && (self.clicks[1].press(time, interval) || !self.cfg.double_click)
-                && let Some(session) = self.destination(unsafe { GetForegroundWindow() })
+                && let Some(session) = self.destination(unsafe { GetForegroundWindow() }, false)
             {
                 self.begin(session, true, time);
                 return true;
@@ -317,7 +329,8 @@ impl Router {
                 }
                 if self.trigger.armed && extras == 0 {
                     self.trigger.armed = false;
-                    if let Some(session) = self.destination(unsafe { GetForegroundWindow() }) {
+                    if let Some(session) = self.destination(unsafe { GetForegroundWindow() }, false)
+                    {
                         self.begin(session, false, time);
                     }
                 }
@@ -330,6 +343,7 @@ impl Router {
         }
         if key == VK_LBUTTON {
             if !self.cfg.pointer_control
+                || self.chord.independent != 0
                 || !self.ready(time)
                 || self
                     .session
@@ -365,7 +379,7 @@ impl Router {
             if session.mode != Mode::Control
                 || !self.chord.follow_focus
                 || self
-                    .destination(owner)
+                    .destination(owner, true)
                     .is_none_or(|s| s.mode != Mode::Control)
             {
                 return false;
@@ -399,14 +413,12 @@ impl Router {
         let binding = &self.cfg.bindings[hit.index];
         let independent = binding.bypass_trigger_key;
         let screen_shortcut = independent && binding.action.changes_screen();
-        if !command_side_matches(binding.left_command, pressed)
-            || (independent && self.session.is_some_and(|s| s.mode == Mode::Preview))
-        {
+        if !command_side_matches(binding.left_command, pressed) {
             self.chord.release(key, time, interval);
             return false;
         }
         if !active {
-            let Some(session) = self.destination(owner) else {
+            let Some(session) = self.destination(owner, independent || !self.trigger.armed) else {
                 self.chord.reset();
                 return false;
             };
@@ -420,6 +432,18 @@ impl Router {
                 return false;
             }
             self.begin(session, false, time);
+        } else if independent && self.chord.independent == 0 {
+            // The trigger may be the first modifier of a detached chord.
+            // Recheck the foreground even if the pointer was on the desktop.
+            let Some(session) = self
+                .destination(owner, true)
+                .filter(|s| s.mode == Mode::Control)
+            else {
+                self.chord.release(key, time, interval);
+                return false;
+            };
+            self.session = Some(session);
+            self.chord.independent = all;
         }
         // A matched Win+Ctrl+arrow must be claimed on the first key-down or
         // Windows can switch desktops while we wait for the radial menu.
@@ -434,6 +458,10 @@ impl Router {
             )
         };
         if let Ok(mut feed) = self.feed.lock() {
+            if self.chord.independent != 0 {
+                feed.current.detached = true;
+                feed.current.preview_only = false;
+            }
             let mut input = feed.current.clone();
             if let Ok(point) = cursor() {
                 input.x = point.x as f32;
@@ -456,7 +484,7 @@ impl Router {
             && !(session.mode == Mode::Control
                 && self.chord.follow_focus
                 && self
-                    .destination(owner)
+                    .destination(owner, true)
                     .is_some_and(|s| s.mode == Mode::Control));
         self.emit(None, |v| {
             if cancelled {
@@ -466,6 +494,7 @@ impl Router {
         self.chord.reset();
         self.emit(None, |v| {
             v.trigger = false;
+            v.detached = false;
             v.middle = false;
             v.preview_only = false;
             v.keys.clear();
@@ -670,6 +699,7 @@ impl Monitor {
             .map_err(|_| anyhow::anyhow!("快捷键监听异常"))?;
         let mut samples = feed.edges.take();
         latest.trigger = feed.current.trigger;
+        latest.detached = feed.current.detached;
         latest.preview_only = latest.trigger && feed.current.preview_only;
         latest.middle = feed.current.middle;
         latest.keys.clone_from(&feed.current.keys);
@@ -733,7 +763,7 @@ mod tests {
             (VK_RIGHT, "right", Action::Next, Action::Right),
         ] {
             let all = shortcuts::CTRL | shortcuts::CMD;
-            // Either Ctrl works, including right Ctrl, the default trigger.
+            // Either Ctrl works, including legacy right Ctrl triggers.
             for extra in [None, Some(shortcuts::CMD)] {
                 let hit = shortcuts::Chord::default()
                     .press(&cfg, vk, arrow, all, extra, false)
@@ -753,6 +783,22 @@ mod tests {
     }
 
     #[test]
+    fn default_shift_alt_needs_both_families_on_either_side() {
+        let trigger = Trigger::new(&Config::default()).unwrap();
+        for shift in [VK_LSHIFT, VK_RSHIFT] {
+            for alt in [VK_LMENU, VK_RMENU] {
+                assert!(!trigger.complete(|k| k == shift));
+                assert!(!trigger.complete(|k| k == alt));
+                assert!(trigger.complete(|k| k == shift || k == alt));
+                assert_eq!(
+                    modifiers(|k| !trigger.includes(k) && (k == shift || k == alt)),
+                    0
+                );
+            }
+        }
+    }
+
+    #[test]
     fn side_selection_ignores_unrelated_modifiers() {
         for (name, left, right) in [
             ("left-alt", VK_LMENU, VK_RMENU),
@@ -763,6 +809,7 @@ mod tests {
             assert_eq!(key_code(name), Some(left));
             let mut cfg = Config {
                 trigger: name.into(),
+                side_dependent: true,
                 ..Default::default()
             };
             let strict = Trigger::new(&cfg).unwrap();
@@ -779,6 +826,7 @@ mod tests {
     fn win_alt_requires_both_modifiers_and_removes_only_the_trigger_keys() {
         let cfg = Config {
             trigger: "left-command+left-alt".into(),
+            side_dependent: true,
             ..Default::default()
         };
         let trigger = Trigger::new(&cfg).unwrap();

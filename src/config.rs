@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-// Release icon order and unlock counts from Loop 1.4.2, Icon/Icon.swift.
+// Loop 1.4.2 unlock counts. Xoop places White first and Classic in the 400 slot.
 pub const ICON_UNLOCKS: [u32; 13] = [
     0, 25, 50, 100, 200, 400, 500, 1000, 1500, 2000, 2500, 3000, 5000,
 ];
@@ -31,22 +31,19 @@ pub const TRIGGERS: &[(&str, &str)] = &[
     ("middle-mouse", "鼠标中键"),
 ];
 pub fn valid_trigger(trigger: &str) -> bool {
-    let single = TRIGGERS.iter().any(|t| t.0 == trigger);
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        if single || trigger.is_empty() {
-            return true;
-        }
-        let mut keys = std::collections::HashSet::new();
-        trigger.split('+').all(|key| {
-            key != "middle-mouse"
-                && TRIGGERS.iter().any(|t| t.0 == key)
-                && keys.insert(key)
-                && keys.len() <= 5
-        })
+    if trigger.is_empty() {
+        return cfg!(any(target_os = "macos", target_os = "windows"));
     }
-    #[cfg(target_os = "linux")]
-    single
+    if trigger == "middle-mouse" {
+        return true;
+    }
+    let mut keys = std::collections::HashSet::new();
+    trigger.split('+').all(|key| {
+        key != "middle-mouse"
+            && TRIGGERS.iter().any(|t| t.0 == key)
+            && keys.insert(key)
+            && keys.len() <= 5
+    })
 }
 
 pub fn key_label(key: &str) -> String {
@@ -125,6 +122,15 @@ pub fn trigger_modifier(key: &str) -> Option<&'static str> {
         "fn" => Some("fn"),
         _ => None,
     }
+}
+
+// Left + right of the same modifier always means two physical keys, even
+// when a single Shift or Alt may be pressed on either side.
+pub fn trigger_side_matters(trigger: &str, key: &str, sides: bool) -> bool {
+    sides
+        || trigger
+            .split('+')
+            .any(|other| other != key && trigger_modifier(other) == trigger_modifier(key))
 }
 
 pub fn valid_key(key: &str) -> bool {
@@ -337,6 +343,7 @@ impl Default for GestureBinding {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    pub profile_version: u32,
     pub double_click: bool,
     pub middle_click: bool,
     pub middle_delay: bool,
@@ -419,6 +426,7 @@ impl Default for Config {
     fn default() -> Self {
         use Action::*;
         Self {
+            profile_version: 1,
             double_click: false,
             middle_click: false,
             middle_delay: false,
@@ -436,18 +444,18 @@ impl Default for Config {
             include_development_versions: false,
             automatically_update: false,
             external_bar: 0,
-            custom_colors: [None; 2],
+            custom_colors: [Some(0xffffff), Some(0)],
             show_dock: false,
             custom_radial: false,
             enable_padding: false,
             blur: true,
             wallpaper_accent: false,
             launch_at_login: false,
-            side_dependent: true,
+            side_dependent: cfg!(target_os = "macos"),
             focus_on_resize: true,
             haptic_feedback: true,
             inspector: true,
-            notify_unlock: true,
+            notify_unlock: false,
             match_corner: true,
             system_accent: true,
             respect_stage_manager: true,
@@ -462,17 +470,22 @@ impl Default for Config {
             stage_strip: 150,
             icon: 0,
             gradient_color: 1,
-            animation: 2,
-            background_style: 0,
+            animation: 1,
+            background_style: 1,
             screen_order: 0,
             excluded_apps: vec![],
             gestures: vec![GestureBinding::default()],
             custom_frame: [10, 10, 80, 80],
             custom_cycle: vec![Left, Right, Maximize],
             enabled: true,
-            trigger: TRIGGERS[0].0.into(),
+            trigger: if cfg!(target_os = "macos") {
+                "fn"
+            } else {
+                "left-shift+left-alt"
+            }
+            .into(),
             delay: 0,
-            under_pointer: false,
+            under_pointer: true,
             pointer_screen: true,
             pointer_control: true,
             reverse: true,
@@ -480,15 +493,15 @@ impl Default for Config {
             step: 20.,
             radial: true,
             radius: 50,
-            thickness: 22,
+            thickness: 10,
             preview: true,
             inset: 10,
-            corner: 10.,
-            border: 4,
-            opacity: 10,
+            corner: 10.42413330078125,
+            border: 0,
+            opacity: 0,
             accent: 0,
-            gradient: false,
-            dark: false,
+            gradient: true,
+            dark: true,
             cycles: CYCLES.map(|a| a.to_vec()).to_vec(),
             outer_padding: None,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -565,6 +578,11 @@ impl Config {
                 }
             }
         }
+        // Old profiles used slot 5 for White. Keep that selection and all
+        // earned progress while slot 0 follows the new default icon.
+        if raw.get("profile_version").is_none() && cfg.icon == 5 {
+            cfg.icon = 0;
+        }
         if !cfg.icon_unlocked(cfg.icon) {
             cfg.icon = 0;
         }
@@ -584,7 +602,7 @@ impl Config {
         if raw.get("background_style").is_none() {
             cfg.background_style = usize::from(cfg.opacity != 10 || cfg.blur);
         }
-        if raw.get("match_corner").is_none() {
+        if raw.get("match_corner").is_none() && raw.get("corner").is_some() {
             cfg.match_corner = cfg.corner == 10.;
         }
         cfg.validate()?;
@@ -701,7 +719,17 @@ impl Config {
         }
         self.trigger
             .split('+')
-            .filter_map(|name| TRIGGERS.iter().find(|t| t.0 == name).map(|t| t.1))
+            .filter_map(|name| TRIGGERS.iter().find(|t| t.0 == name))
+            .map(|&(key, label)| {
+                if trigger_side_matters(&self.trigger, key, self.side_dependent) {
+                    label
+                } else {
+                    label
+                        .strip_prefix("左 ")
+                        .or_else(|| label.strip_prefix("右 "))
+                        .unwrap_or(label)
+                }
+            })
             .collect::<Vec<_>>()
             .join(" + ")
     }
@@ -943,10 +971,10 @@ mod tests {
     }
 
     #[test]
-    fn classic_is_the_only_initial_icon_and_unlocks_require_completed_loops() {
+    fn white_is_the_only_initial_icon_and_unlocks_require_completed_loops() {
         let mut cfg = Config::default();
         assert_eq!((cfg.icon, cfg.times_looped), (0, 0));
-        assert!(cfg.notify_unlock);
+        assert!(!cfg.notify_unlock);
         assert!(cfg.icon_unlocked(0));
         for (index, &threshold) in ICON_UNLOCKS.iter().enumerate().skip(1) {
             assert!(!cfg.icon_unlocked(index));
@@ -977,7 +1005,12 @@ mod tests {
             assert!(cfg.show_dock);
         }
         let mut cfg = Config::from_profile(r#"{"icon":5,"times_looped":400}"#).unwrap();
-        assert_eq!((cfg.icon, cfg.times_looped), (5, 400));
+        assert_eq!((cfg.icon, cfg.times_looped), (0, 400));
+        assert!(cfg.select_icon(5));
+        assert_eq!(
+            Config::from_profile(&serde_json::to_string(&cfg).unwrap()).unwrap(),
+            cfg
+        );
         cfg.times_looped = 399;
         assert!(cfg.validate().is_err());
     }
@@ -1180,8 +1213,66 @@ mod tests {
     }
 
     #[test]
+    fn default_profile_and_saved_preferences_are_distinct() {
+        let c = Config::default();
+        c.validate().unwrap();
+        assert!(c.under_pointer && c.gradient && c.blur);
+        assert_eq!(
+            (
+                c.thickness,
+                c.border,
+                c.opacity,
+                c.animation,
+                c.background_style
+            ),
+            (10, 0, 0, 1, 1)
+        );
+        assert_eq!(
+            c.trigger,
+            if cfg!(target_os = "macos") {
+                "fn"
+            } else {
+                "left-shift+left-alt"
+            }
+        );
+        assert_eq!(c.side_dependent, cfg!(target_os = "macos"));
+        assert_eq!(
+            c.trigger_name(),
+            if cfg!(target_os = "macos") {
+                "Fn"
+            } else {
+                "Shift + Alt"
+            }
+        );
+        assert_eq!(
+            Config::from_profile(&serde_json::to_string(&c).unwrap()).unwrap(),
+            c
+        );
+        let old=Config::from_profile(r#"{"trigger":"right-control","under_pointer":false,"thickness":22,"notify_unlock":true,"icon":3,"times_looped":133}"#).unwrap();
+        assert_eq!(old.trigger, "right-control");
+        assert!(!old.under_pointer && old.notify_unlock);
+        assert_eq!((old.thickness, old.icon, old.times_looped), (22, 3, 133));
+    }
+
+    #[test]
+    fn explicit_both_sides_are_not_displayed_as_one_modifier() {
+        let c = Config {
+            trigger: "left-control+right-control+left-alt".into(),
+            side_dependent: false,
+            ..Default::default()
+        };
+        assert_eq!(c.trigger_name(), "左 Ctrl + 右 Ctrl + Alt");
+    }
+
+    #[test]
     fn supported_trigger_combinations_are_platform_specific() {
-        for trigger in ["left-control", "right-alt", "middle-mouse"] {
+        for trigger in [
+            "left-control",
+            "right-alt",
+            "middle-mouse",
+            "left-alt+left-shift",
+            "right-control+left-shift+left-alt",
+        ] {
             assert!(valid_trigger(trigger));
         }
         for trigger in [
@@ -1213,6 +1304,7 @@ mod tests {
         {
             let c = Config {
                 trigger: "left-command+left-alt".into(),
+                side_dependent: true,
                 ..Config::default()
             };
             assert_eq!(c.trigger_name(), "左 Win + 左 Alt");
