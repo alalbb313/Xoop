@@ -1,4 +1,4 @@
-# Xoop 0.0.1 · Rust + GPUI
+# Xoop 0.0.2 · Rust + GPUI
 
 Xoop 是 [Loop](https://github.com/mrkai77/Loop) 的非官方跨平台移植版。按住触发键、移动光标或按方向键，松开时应用窗口布局。桌面界面和覆盖层使用 GPUI 0.3.0。窗口管理可离线使用。
 
@@ -46,7 +46,7 @@ macOS 发行包初始图标为 Classic。启动或切换图标时，Xoop 同步�
 
 推送到 `main`、创建拉取请求或手动运行 [GitHub Actions](.github/workflows/check.yml) 时，会构建四个平台的测试包。可在对应任务的 Artifacts 区域下载。这些构建不会创建正式发布版。
 
-由于 GitHub 的 Apple Silicon 机器供应有限，推送到 `main` 时，Intel Mac 交叉编译 ARM64 应用和测试程序，校验应用签名、架构和版本。手动运行、拉取请求和正式发布仍在 Apple Silicon 上运行 ARM64 测试。其余三个平台均在各自的原生环境运行测试。
+由于 GitHub 的 Apple Silicon 机器供应有限，推送到 `main` 和发布正式版时，Intel Mac 交叉编译 ARM64 应用和测试程序，校验应用签名、架构和版本。手动运行和拉取请求会在 Apple Silicon 上运行 ARM64 测试。其余三个平台均在各自的原生环境运行测试。
 
 正式发布时，将 Cargo.toml 与 Cargo.lock 的包版本同步到待发布版本，提交后推送同名的 `v主版本.次版本.修订号` 标签。全部构建成功后生成 SHA256SUMS，并自动创建[正式发布版](https://github.com/alalbb313/Xoop/releases)。
 

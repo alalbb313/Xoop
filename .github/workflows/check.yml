@@ -17,10 +17,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Use Intel capacity for main when hosted ARM jobs are unavailable.
-          # Release tags and manual builds still run the ARM suite natively.
+          # Use Intel capacity for pushes, including release tags.
+          # Pull requests and manual builds run the ARM suite natively.
           - platform: macos-arm64
-            os: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'macos-26-intel' || 'macos-15' }}
+            os: ${{ github.event_name == 'push' && 'macos-26-intel' || 'macos-15' }}
             arch: ARM64
           - { platform: macos-x86_64,  os: macos-26-intel, arch: X64 }
           - { platform: windows-x64,   os: windows-2025,   arch: X64 }
@@ -178,9 +178,22 @@ jobs:
           for asset in "${assets[@]}"; do test -s "$asset"; done
           sha256sum "${assets[@]}" > SHA256SUMS
           sha256sum --check SHA256SUMS
+          tag="${GITHUB_REF_NAME#release/}"
           cat > notes.md <<'NOTES'
           Xoop 是使用 Rust 和 GPUI 构建的跨平台窗口管理工具，移植自 [Loop](https://github.com/mrkai77/Loop)。
 
+          NOTES
+          if [[ "$tag" == v0.0.2 ]]; then
+            cat >> notes.md <<'NOTES'
+          ### 本次更新
+
+          - Windows 支持录制多个修饰键作为触发键，可区分左右键。在桌面和设置窗口按住触发键即可预览轮盘。
+          - Windows 单文件 EXE 启动时不再弹出控制台，并缩小了设置菜单顶部的留白。
+          - macOS 和 Windows 新增跨屏快捷键。按住左 ⌘ + Control 或左 Win + Ctrl，再按 ← 或 →，可将窗口移至上一个或下一个屏幕。已有的同组合绑定会保留。
+
+          NOTES
+          fi
+          cat >> notes.md <<'NOTES'
           | 系统 | 下载文件 |
           | --- | --- |
           | macOS 13+ · Apple Silicon | `Xoop-macos-arm64.zip` |
@@ -190,7 +203,6 @@ jobs:
 
           macOS 包采用临时签名，未公证。请在系统设置中为 Xoop 授予辅助功能权限。Linux 单文件下载后需添加执行权限。可使用 SHA256SUMS 核对各安装包。后续正式版可在应用内检查和安装。
           NOTES
-          tag="${GITHUB_REF_NAME#release/}"
           gh release create "$tag" "${assets[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
             --title "Xoop ${tag#v}" --notes-file notes.md
