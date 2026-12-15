@@ -45,7 +45,11 @@ impl Tap {
 }
 
 impl Monitor {
-    pub fn new(cfg: &Config, preview: bool, wake: async_channel::Sender<()>) -> Result<Self> {
+    pub fn new(
+        cfg: &Config,
+        settings_active: bool,
+        wake: async_channel::Sender<()>,
+    ) -> Result<Self> {
         status()?;
         MainThreadMarker::new().context("全局快捷键需要主线程")?;
         let interval = Duration::from_secs_f64(NSEvent::doubleClickInterval().clamp(0.01, 0.4));
@@ -53,7 +57,7 @@ impl Monitor {
             state: RefCell::new(State::new(cfg, interval)),
             wake,
         });
-        tap.state.borrow_mut().preview = preview;
+        tap.state.borrow_mut().settings_active = settings_active;
         let events = [
             Event::KeyDown,
             Event::KeyUp,
@@ -85,7 +89,7 @@ impl Monitor {
         let event_loop = CFRunLoop::main().context("无法获取主事件循环")?;
         event_loop.add_source(Some(&source), unsafe { kCFRunLoopCommonModes });
         CGEvent::tap_enable(&port, true);
-        let gestures = (cfg.enable_gestures && !preview).then(touch::Trackpad::new);
+        let gestures = (cfg.enable_gestures && !settings_active).then(touch::Trackpad::new);
         tap.state.borrow_mut().filter.fallback =
             gestures.as_ref().is_some_and(touch::Trackpad::fallback);
         Ok(Self {
@@ -100,8 +104,8 @@ impl Monitor {
         self.port.is_valid() && CGEvent::tap_is_enabled(&self.port)
     }
 
-    pub fn preview_only(&self) -> bool {
-        self.tap.state.borrow().preview
+    pub fn settings_active(&self) -> bool {
+        self.tap.state.borrow().settings_active
     }
 
     pub fn trigger_count(&self) -> u64 {
@@ -179,11 +183,13 @@ impl Monitor {
                 state.pointer_moved = true;
             }
         }
-        let preview = state.preview;
-        let latest = state.snapshot(point);
+        let settings_active = state.settings_active;
+        let mut latest = state.snapshot(point);
+        // Settings clicks must not start a global drag between trigger sessions.
+        latest.preview_only |= settings_active && !state.open();
         let mut batch = std::mem::take(&mut state.queue);
         drop(state);
-        if !preview && cfg.enable_gestures && cfg.enabled {
+        if !settings_active && cfg.enable_gestures && cfg.enabled {
             let device = self.gestures.get_or_insert_with(touch::Trackpad::new);
             let titlebar = device.append(cfg, &latest, &mut batch);
             let mut state = self.tap.state.borrow_mut();
@@ -241,7 +247,7 @@ fn handle_input(
 ) -> bool {
     if matches!(kind, Event::ScrollWheel | touch::GESTURE | touch::DOCK) {
         return state.cfg.enabled
-            && !state.preview
+            && !state.settings_active
             && state.cfg.enable_gestures
             && !state.active
             && !state.left
@@ -826,12 +832,46 @@ impl HeldKey {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Destination {
+    Preview,
+    Control(Option<u64>),
+}
+
+fn destination(
+    cfg: &Config,
+    settings_active: bool,
+    detached: bool,
+    hit_test: impl FnOnce(bool) -> Result<u64>,
+) -> Option<Destination> {
+    let pointer = cfg.under_pointer && !detached;
+    if !pointer {
+        if settings_active {
+            return (!detached && cfg.radial).then_some(Destination::Preview);
+        }
+        if !cfg.ignore_fullscreen {
+            return Some(Destination::Control(None));
+        }
+    }
+    match hit_test(pointer) {
+        Ok(id) => Some(Destination::Control(Some(id))),
+        // A busy AX client can miss the tap's short deadline. Let the engine
+        // retry at the original point outside the tap, never at the foreground.
+        Err(e) if pointer && e.is::<AxUnresponsive>() => (cfg.excluded_apps.is_empty()
+            && !cfg.ignore_fullscreen)
+            .then_some(Destination::Control(None)),
+        // The desktop and Xoop itself stay previews for the whole press.
+        Err(e) if pointer && e.is::<NoWindow>() && cfg.radial => Some(Destination::Preview),
+        Err(_) => None,
+    }
+}
+
 struct State {
     modifier: ModifierState,
     function: ModifierState,
     chord: Chord,
-    preview: bool,
-    pointer_preview: bool,
+    settings_active: bool,
+    destination: Destination,
     trigger_count: u64,
     filter: touch::Filter,
     cfg: Config,
@@ -866,8 +906,8 @@ impl State {
             modifier: ModifierState::default(),
             function: ModifierState::default(),
             chord: Chord::default(),
-            preview: false,
-            pointer_preview: false,
+            settings_active: false,
+            destination: Destination::Control(None),
             trigger_count: 0,
             filter: touch::Filter::default(),
             cfg: cfg.clone(),
@@ -902,8 +942,13 @@ impl State {
     }
 
     fn snapshot(&self, p: CGPoint) -> Input {
+        let (preview_only, target_id) = match self.destination {
+            Destination::Control(id) => (false, id),
+            Destination::Preview => (true, None),
+        };
         Input {
-            preview_only: self.preview || self.pointer_preview,
+            preview_only,
+            target_id,
             detached: self.independent.is_some(),
             binding_index: None,
             x: p.x as f32,
@@ -973,7 +1018,7 @@ impl State {
         self.pending = None;
         self.repeat = None;
         self.independent = None;
-        self.pointer_preview = false;
+        self.destination = Destination::Control(None);
         self.owner = 0;
         self.follow_focus = None;
         self.armed = false;
@@ -994,7 +1039,7 @@ impl State {
     }
 
     fn foreground(&self) -> Option<(i32, String)> {
-        if self.preview {
+        if self.settings_active {
             let mtm = MainThreadMarker::new()?;
             return objc2_app_kit::NSApplication::sharedApplication(mtm)
                 .isActive()
@@ -1067,15 +1112,19 @@ impl State {
             self.abort(p);
             return;
         }
+        self.release(p, now);
+    }
+
+    fn release(&mut self, p: CGPoint, now: Instant) {
         self.open_if_due(now);
         if self.open() {
             // Retain a fast pointer stroke between two GPUI timer ticks.
             self.emit(p);
-            self.reset();
+            // The release belongs to the same target, even with settings active.
+            self.active = false;
             self.emit(p);
-        } else {
-            self.reset();
         }
+        self.reset();
     }
 
     fn check_independent(&mut self, flags: Flags, p: CGPoint, now: Instant) {
@@ -1110,35 +1159,28 @@ impl State {
         {
             return false;
         }
-        // Only consult the AX server when exclusions depend on a window
-        // other than the foreground application, or native fullscreen.
-        let at = (cfg.under_pointer && !detached).then_some(p);
-        self.pointer_preview = false;
-        if !self.preview && (cfg.ignore_fullscreen || at.is_some()) {
-            let window = match selected_window(at, 0.035) {
-                Ok(window) => window,
-                Err(e) if at.is_some() && e.is::<NoWindow>() && cfg.radial => {
-                    // A desktop press stays a preview even if a window moves
-                    // under that point while the trigger delay elapses.
-                    self.pointer_preview = true;
-                    self.owner = pid;
-                    return true;
-                }
-                Err(_) => return false,
-            };
-            let Ok(pid) = window_pid(&window) else {
-                return false;
-            };
-            if !windows::application_id(pid).is_ok_and(|app| !cfg.excluded(&app)) {
-                return false;
+        let target = destination(cfg, self.settings_active, detached, |pointer| {
+            let window = selected_window(pointer.then_some(p), 0.035)?;
+            let owner = window_owner(&window)?;
+            if owner as u32 == std::process::id() {
+                return Err(NoWindow.into());
             }
+            ensure!(
+                !cfg.excluded(&windows::application_id(owner)?),
+                "此窗口已排除"
+            );
             if cfg.ignore_fullscreen
                 && attribute::<CFBoolean>(&window, "AXFullScreen")
                     .is_ok_and(|value| value.as_bool())
             {
-                return false;
+                bail!("已忽略全屏窗口");
             }
-        }
+            Ok(target_id(owner, &window))
+        });
+        let Some(target) = target else {
+            return false;
+        };
+        self.destination = target;
         self.owner = pid;
         true
     }
@@ -1432,6 +1474,82 @@ mod tests {
             .iter()
             .filter_map(|input| input.binding_index)
             .collect()
+    }
+
+    #[test]
+    fn settings_focus_keeps_the_external_window_at_the_press_through_release() {
+        let cfg = Config {
+            delay: 200,
+            ..Config::default()
+        };
+        let mut s = State::new(&cfg, Duration::from_millis(300));
+        s.settings_active = true;
+        s.destination = destination(&cfg, s.settings_active, false, |pointer| {
+            assert!(pointer);
+            Ok(1234)
+        })
+        .unwrap();
+        let now = Instant::now();
+        s.start(false, CGPoint::new(-200., 100.), now);
+        assert!(s.queue.is_empty());
+        s.release(CGPoint::new(700., 300.), now + Duration::from_millis(250));
+        assert_eq!(s.queue.len(), 3);
+        assert_eq!((s.queue[0].x, s.queue[0].y), (-200., 100.));
+        assert!(s.queue[0].trigger && s.queue[1].trigger && !s.queue[2].trigger);
+        assert!(
+            s.queue
+                .iter()
+                .all(|i| !i.preview_only && i.target_id == Some(1234))
+        );
+        assert_eq!(s.snapshot(CGPoint::default()).target_id, None);
+    }
+
+    #[test]
+    fn settings_and_desktop_preview_but_detached_keys_require_an_external_foreground() {
+        let mut cfg = Config::default();
+        let no_probe = |_| -> Result<u64> { panic!("unexpected AX lookup") };
+        for settings in [false, true] {
+            assert_eq!(
+                destination(&cfg, settings, false, |_| Err(NoWindow.into())),
+                Some(Destination::Preview)
+            );
+            assert_eq!(
+                destination(&cfg, settings, false, |_| bail!("excluded")),
+                None
+            );
+        }
+        assert_eq!(destination(&cfg, true, true, no_probe), None);
+        assert_eq!(
+            destination(&cfg, false, true, no_probe),
+            Some(Destination::Control(None))
+        );
+        cfg.under_pointer = false;
+        assert_eq!(
+            destination(&cfg, true, false, no_probe),
+            Some(Destination::Preview)
+        );
+        assert_eq!(
+            destination(&cfg, false, false, no_probe),
+            Some(Destination::Control(None))
+        );
+    }
+
+    #[test]
+    fn a_tap_timeout_can_retry_outside_the_tap_without_bypassing_exclusions() {
+        let mut cfg = Config::default();
+        let timeout = |_| {
+            ax_check(AXError::CannotComplete, "hit test").context(NoWindow)?;
+            Ok(1)
+        };
+        assert_eq!(
+            destination(&cfg, true, false, timeout),
+            Some(Destination::Control(None))
+        );
+        cfg.excluded_apps.push("example".into());
+        assert_eq!(destination(&cfg, false, false, timeout), None);
+        cfg.excluded_apps.clear();
+        cfg.ignore_fullscreen = true;
+        assert_eq!(destination(&cfg, true, false, timeout), None);
     }
 
     #[test]

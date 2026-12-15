@@ -39,7 +39,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     #[cfg(windows)]
-    if !matches!(args.as_slice(), [] | ["--demo" | "--preview"]) {
+    if !matches!(args.as_slice(), [] | ["--demo" | "--preview" | "--login"]) {
         use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
         // CLI only. AttachConsole never creates a console and keeps redirected
@@ -75,8 +75,10 @@ fn main() -> Result<()> {
             #[cfg(not(target_os = "macos"))]
             println!("窗口接口可用");
         }
-        [] => app::launch(Config::load()?, false),
-        ["--demo"] => app::launch(Config::load()?, true),
+        [] => app::launch(Config::load()?, app::Launch::Normal),
+        ["--demo"] => app::launch(Config::load()?, app::Launch::Demo),
+        #[cfg(not(target_os = "macos"))]
+        ["--login"] => app::launch(Config::load()?, app::Launch::Login),
         ["--preview"] => app::preview_only(Config::load()?)?,
         _ => bail!("未知命令，可执行 xoop help"),
     }

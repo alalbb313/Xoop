@@ -53,6 +53,10 @@ impl Tray {
         checked(unsafe { PostMessageW(self.hwnd, REOPEN, 0, 0) })
     }
 
+    pub fn is_available(&self) -> bool {
+        ensure_icon(self.hwnd)
+    }
+
     pub fn report_reopen_failure() {
         unsafe {
             MessageBoxW(

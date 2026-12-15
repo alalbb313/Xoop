@@ -201,12 +201,21 @@ impl Session {
     }
 
     fn start(cfg: &Config, input: &Input, drag: bool) -> Result<Self> {
-        // The trigger delay and the UI queue can outlast the first pointer
-        // stroke. Hit-test the press location, never the end of the stroke.
-        let target = match Self::pointer_origin(input, drag, cfg.under_pointer) {
-            Some((x, y)) => platform::capture_at(x, y)?,
-            None => platform::capture(false)?,
+        // A pending animation can move a different window over the same
+        // pixel before this sample arrives. Resolve the original window only.
+        let target = match input.target_id.filter(|_| !drag) {
+            #[cfg(not(target_os = "macos"))]
+            Some(id) => platform::capture_id(id)?,
+            _ => match Self::pointer_origin(input, drag, cfg.under_pointer) {
+                Some((x, y)) => platform::capture_at(x, y)?,
+                None => platform::capture(false)?,
+            },
         };
+        #[cfg(target_os = "macos")]
+        ensure!(
+            drag || input.target_id.is_none_or(|id| id == target.id),
+            "目标窗口已更换或关闭"
+        );
         Self::with_target(cfg, input, drag, target)
     }
     fn with_target(cfg: &Config, input: &Input, drag: bool, target: Target) -> Result<Self> {
@@ -431,7 +440,13 @@ impl Engine {
             return Ok(None);
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        if !input.trigger && (self.ring_only.take().is_some() || input.preview_only) {
+        if !input.trigger && self.ring_only.take().is_some() {
+            self.pressed = None;
+            return Ok(None);
+        }
+        // Settings suppresses idle drags and touches, never the release of
+        // a real gesture that began over another app.
+        if !input.trigger && input.preview_only && self.session.is_none() {
             self.pressed = None;
             return Ok(None);
         }

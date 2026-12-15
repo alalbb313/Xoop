@@ -43,10 +43,19 @@ pub fn status() -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug)]
+struct AxUnresponsive(String);
+impl std::fmt::Display for AxUnresponsive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "目标应用未响应（{}）", self.0)
+    }
+}
+impl std::error::Error for AxUnresponsive {}
+
 fn ax_check(error: AXError, action: &str) -> Result<()> {
     match error {
         AXError::Success => Ok(()),
-        AXError::CannotComplete => bail!("目标应用未响应（{action}）"),
+        AXError::CannotComplete => Err(AxUnresponsive(action.to_owned()).into()),
         AXError::InvalidUIElement => bail!("目标窗口已失效"),
         _ => bail!("无法访问窗口属性 {action}（AX {}）", error.0),
     }
@@ -168,15 +177,23 @@ fn selected_window(at: Option<CGPoint>, timeout: f32) -> Result<CFRetained<AXUIE
     Ok(window)
 }
 
-fn window_pid(window: &AXUIElement) -> Result<i32> {
+fn window_owner(window: &AXUIElement) -> Result<i32> {
     let mut pid = 0;
     // SAFETY: The destination is local writable pid_t storage.
     ax_check(unsafe { window.pid(NonNull::from(&mut pid)) }, "应用进程")?;
-    ensure!(
-        pid > 0 && pid as u32 != std::process::id(),
-        "请先选中其他应用的窗口"
-    );
+    ensure!(pid > 0, "无法识别窗口进程");
     Ok(pid)
+}
+
+fn window_pid(window: &AXUIElement) -> Result<i32> {
+    let pid = window_owner(window)?;
+    ensure!(pid as u32 != std::process::id(), "请先选中其他应用的窗口");
+    Ok(pid)
+}
+
+fn target_id(pid: i32, window: &AXUIElement) -> u64 {
+    // CFHash is stable across equal AX proxies, unlike their pointer addresses.
+    (pid as u64) << 32 ^ CFHash(Some(window)) as u64
 }
 
 pub fn capture(under_pointer: bool) -> Result<Target> {
@@ -202,8 +219,7 @@ fn target_from_window(window: CFRetained<AXUIElement>) -> Result<Target> {
         "目标不是普通窗口"
     );
     let frame = read_frame(&window)?;
-    // CFHash is stable across equal AX proxies, unlike their pointer addresses.
-    let id = (pid as u64) << 32 ^ CFHash(Some(&window)) as u64;
+    let id = target_id(pid, &window);
     let app = windows::application_id(pid)?;
     Ok(Target {
         id,
@@ -445,6 +461,7 @@ pub fn poll(trigger: &str, keys: &[String]) -> Result<Input> {
     let cursor = cursor()?;
     let mut input = Input {
         preview_only: false,
+        target_id: None,
         detached: false,
         binding_index: None,
         x: cursor.x as f32,

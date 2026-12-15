@@ -250,6 +250,14 @@ pub fn capture_at(x: f32, y: f32) -> Result<Target> {
     }))
 }
 
+pub fn capture_id(id: u64) -> Result<Target> {
+    // USER handles use the low 32 bits. Check the owning PID as well so
+    // a recycled handle cannot redirect the gesture to another process.
+    let window = target(id as u32 as usize as HWND)?;
+    ensure!(window.id == id, "目标窗口已更换或关闭");
+    Ok(window)
+}
+
 pub fn capture(under_pointer: bool) -> Result<Target> {
     let hwnd = if under_pointer {
         window_at_pointer()?
@@ -302,7 +310,7 @@ fn target(hwnd: HWND) -> Result<Target> {
     let (_, frame) = frames(hwnd)?;
     ensure!(frame.w > 0. && frame.h > 0., "窗口大小无效");
     Ok(Target {
-        id: (u64::from(pid) << 32) ^ (hwnd as u64),
+        id: (u64::from(pid) << 32) | u64::from(hwnd as u32),
         frame,
         app: process_name(pid).unwrap_or(class),
         hwnd,

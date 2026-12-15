@@ -12,7 +12,8 @@ pub struct Screen {
 
 #[derive(Clone, Debug, Default)]
 pub struct Input {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    /// Window identity captured before the first pointer motion or trigger delay.
+    pub target_id: Option<u64>,
     pub preview_only: bool,
     /// A shortcut independent of the radial trigger owns this session,
     /// including the initial press and samples without a binding edge.

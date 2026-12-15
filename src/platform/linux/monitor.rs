@@ -109,6 +109,7 @@ impl Monitor {
         input.middle = feed.latest.middle;
         input.trigger = feed.latest.trigger;
         input.detached = feed.latest.detached;
+        input.target_id = feed.latest.target_id;
         if input.trigger
             && cfg.trigger.split('+').any(|k| k.ends_with("-shift"))
             && (input.middle || !cfg.side_dependent)
@@ -545,14 +546,22 @@ impl<'a> Router<'a> {
     }
 
     fn allowed(&self, win: Window) -> bool {
-        self.x.target(win).is_ok_and(|target| {
-            !self.cfg.excluded(&target.app)
-                && (!self.cfg.ignore_fullscreen
-                    || self
-                        .x
-                        .prop(win, self.x.atoms._NET_WM_STATE)
-                        .is_ok_and(|state| !state.contains(&self.x.atoms._NET_WM_STATE_FULLSCREEN)))
-        })
+        self.allowed_id(win).is_some()
+    }
+
+    fn allowed_id(&self, win: Window) -> Option<u64> {
+        let target = self.x.target(win).ok()?;
+        if self.cfg.excluded(&target.app)
+            || (self.cfg.ignore_fullscreen
+                && self
+                    .x
+                    .prop(win, self.x.atoms._NET_WM_STATE)
+                    .ok()?
+                    .contains(&self.x.atoms._NET_WM_STATE_FULLSCREEN))
+        {
+            return None;
+        }
+        Some(target.id)
     }
 
     fn foreground(&self) -> Option<Window> {
@@ -578,18 +587,27 @@ impl<'a> Router<'a> {
         let p = self.x.conn.query_pointer(self.x.root)?.reply()?;
         let (x, y) = (p.root_x as f32, p.root_y as f32);
         let detached = self.chord.independent != 0;
-        if !self.allowed(win)
-            || (self.cfg.under_pointer
-                && !detached
-                && !self.x.window_at(x, y).is_ok_and(|id| self.allowed(id)))
-        {
+        let target = if self.cfg.under_pointer && !detached {
+            // Settings can have keyboard focus while the pointer is over a
+            // different app. Continue to honor exclusions on other owners.
+            if self.x.first(win, self.x.atoms._NET_WM_PID)? != Some(std::process::id())
+                && !self.allowed(win)
+            {
+                return Ok(false);
+            }
+            self.x.window_at(x, y).ok()
+        } else {
+            Some(win)
+        };
+        let Some(id) = target.and_then(|id| self.allowed_id(id)) else {
             return Ok(false);
-        }
+        };
         self.end_scroll(Phase::Cancel);
         self.input = Input {
             x,
             y,
             detached,
+            target_id: Some(id),
             trigger: true,
             middle,
             left: p.mask.contains(KeyButMask::BUTTON1),
@@ -623,6 +641,7 @@ impl<'a> Router<'a> {
             self.bind()?;
         }
         self.input.trigger = false;
+        self.input.target_id = None;
         self.input.detached = false;
         self.chord.reset();
         self.input.middle = false;
@@ -737,14 +756,20 @@ impl<'a> Router<'a> {
                 self.chord.reset();
                 return Ok(false);
             }
-        } else if self.cfg.bindings[hit.index].bypass_trigger_key {
+        } else if self.cfg.bindings[hit.index].bypass_trigger_key && !self.input.detached {
+            let Some(id) = self.active.and_then(|win| self.allowed_id(win)) else {
+                self.chord.release(code.into(), time, 400);
+                return Ok(repeat);
+            };
             self.chord.independent = all;
             self.input.detached = true;
+            self.input.target_id = Some(id);
         }
         let wait = shortcuts::wait(self.cfg, self.input.middle, self.began, time);
         if let Ok(mut feed) = self.feed.lock() {
             self.chord.dispatched(self.cfg, hit);
             feed.latest.detached = self.input.detached;
+            feed.latest.target_id = self.input.target_id;
             feed.events
                 .dispatch(self.input.clone(), self.cfg, hit, wait);
         }

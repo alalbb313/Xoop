@@ -9,10 +9,16 @@ use crate::{
 use gpui::{prelude::*, *};
 use std::{sync::Arc, time::Duration};
 
+#[cfg(not(target_os = "macos"))]
+mod login;
 pub(crate) mod settings;
+#[cfg(not(target_os = "macos"))]
+use login::login_item;
 #[cfg(target_os = "macos")]
 mod status;
 use settings::{Page, Slider};
+#[cfg(target_os = "macos")]
+use status::login_item;
 
 actions!(xoop_app, [Quit, Minimize, CheckForUpdates]);
 #[cfg(target_os = "macos")]
@@ -32,9 +38,23 @@ const CHECK_FOR_UPDATES: &str = "检查更新…";
 #[cfg(target_os = "windows")]
 const SHOW_SETTINGS: &str = "show-settings";
 
-pub fn launch(cfg: Config, demo: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Launch {
+    Normal,
+    Demo,
+    Login,
+}
+
+pub fn launch(cfg: Config, launch: Launch) {
+    let demo = launch == Launch::Demo;
+    let login = launch == Launch::Login;
     let (tx, jobs) = std::sync::mpsc::channel();
     if !demo && let Err(e) = crate::ipc::listen(tx.clone()) {
+        // A second login request must leave an existing session alone.
+        if login {
+            eprintln!("登录启动未能取得常驻命令接口 • {e:#}");
+            return;
+        }
         // The first instance owns the profile's named pipe, even in the tray.
         #[cfg(target_os = "windows")]
         match crate::ipc::request(&[SHOW_SETTINGS]) {
@@ -109,6 +129,8 @@ pub fn launch(cfg: Config, demo: bool) {
                 cx,
             );
             let options = WindowOptions {
+                focus: !login,
+                show: !(login && cfg!(target_os = "windows")),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Xoop".into()),
                     appears_transparent: cfg!(target_os = "macos"),
@@ -126,8 +148,25 @@ pub fn launch(cfg: Config, demo: bool) {
                 ..Default::default()
             };
             let open = cx.open_window(options, move |w, cx| {
-                cx.activate(true);
+                if !login {
+                    cx.activate(true);
+                }
                 let settings = cx.new(|cx| Settings::new(cfg, demo, jobs, w, cx));
+                #[cfg(target_os = "windows")]
+                if login
+                    && settings
+                        .read(cx)
+                        .tray
+                        .as_ref()
+                        .is_none_or(|t| !t.is_available())
+                {
+                    // Keep the settings window accessible when Explorer isn't ready.
+                    w.activate_window();
+                }
+                #[cfg(target_os = "linux")]
+                if login {
+                    w.minimize_window();
+                }
                 let view = settings.downgrade();
                 cx.on_action(move |_: &CheckForUpdates, cx| {
                     let _ = view.update(cx, |s, cx| s.check_updates(cx));
@@ -153,7 +192,6 @@ struct Settings {
     monitor: Option<platform::Monitor>,
     #[cfg(target_os = "windows")]
     tray: Option<platform::Tray>,
-    #[cfg(target_os = "macos")]
     login_enabled: bool,
     #[cfg(target_os = "macos")]
     appearance: (bool, usize, bool),
@@ -175,11 +213,10 @@ impl Settings {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        #[cfg(target_os = "macos")]
         let cfg = {
             let mut cfg = cfg;
             if !demo {
-                cfg.launch_at_login = status::login_item(None).unwrap_or(false);
+                cfg.launch_at_login = login_item(None).unwrap_or(false);
             }
             cfg
         };
@@ -251,7 +288,6 @@ impl Settings {
                     .inspect_err(|e| eprintln!("系统托盘不可用 • {e:#}"))
                     .ok()
             },
-            #[cfg(target_os = "macos")]
             login_enabled: cfg.launch_at_login,
             #[cfg(target_os = "macos")]
             appearance: (cfg.show_dock, cfg.icon, cfg.hide_menu_bar_icon),
@@ -331,12 +367,12 @@ impl Settings {
         let listener = match monitor {
             _ if !self.cfg.enabled => "已停用",
             Some(m) if !m.is_listening() => "连接失效，正在重连",
-            Some(m) if m.preview_only() => "设置窗口内，仅预览",
+            Some(m) if m.settings_active() && !self.cfg.under_pointer => "设置窗口内，仅预览",
             Some(_) => "运行中",
             None if self.active => "设置窗口内，暂停监听",
             None => "尚未建立",
         };
-        let window = if self.active {
+        let window = if self.active && !self.cfg.under_pointer {
             "请切换到目标窗口".into()
         } else {
             match platform::capture(self.cfg.under_pointer) {
@@ -349,10 +385,15 @@ impl Settings {
             }
         };
         Ok(format!(
-            "常驻 Xoop • 辅助功能已授权 • {}\n触发键 {} • 本次监听已触发 {} 次\n前台窗口 • {}\n",
+            "常驻 Xoop • 辅助功能已授权 • {}\n触发键 {} • 本次监听已触发 {} 次\n{} • {}\n",
             listener,
             self.cfg.trigger_name(),
             monitor.map_or(0, platform::Monitor::trigger_count),
+            if self.cfg.under_pointer {
+                "光标下的窗口"
+            } else {
+                "前台窗口"
+            },
             window
         ))
     }
@@ -485,14 +526,11 @@ impl Settings {
                         }
                         cx.notify();
                     }
-                    #[cfg(any(target_os = "macos", target_os = "windows"))]
                     let paused = s.active
-                        && (!s.cfg.radial
+                        && ((!s.cfg.radial && !s.cfg.under_pointer)
                             || s.recording.is_some()
                             || s.ui.editing()
                             || s.drag.is_some());
-                    #[cfg(target_os = "linux")]
-                    let paused = s.active;
                     if !s.cfg.enabled || paused || !s.ready {
                         if s.monitor.take().is_some() {
                             s.engine.suspend();
@@ -508,7 +546,7 @@ impl Settings {
                         #[cfg(target_os = "macos")]
                         if s.monitor
                             .as_ref()
-                            .is_some_and(|m| !m.is_listening() || m.preview_only() != s.active)
+                            .is_some_and(|m| !m.is_listening() || m.settings_active() != s.active)
                         {
                             s.monitor = None;
                         }
@@ -526,18 +564,12 @@ impl Settings {
                         }
                         let monitor = s.monitor.as_mut().unwrap();
                         let mut visual = None;
-                        for input in monitor.samples(&s.cfg)? {
+                        for mut input in monitor.samples(&s.cfg)? {
                             // Keep idle mouse and touch samples in settings
                             // out of the global drag and gesture handlers.
-                            #[cfg(target_os = "windows")]
-                            let input = if s.active {
-                                platform::Input {
-                                    preview_only: true,
-                                    ..input
-                                }
-                            } else {
-                                input
-                            };
+                            if s.active && !input.trigger {
+                                input.preview_only = true;
+                            }
                             visual = s.engine.tick(&s.cfg, input)?;
                             if s.engine.blocked() {
                                 monitor.cancel();
@@ -684,20 +716,18 @@ impl Settings {
         }
         if !self.demo {
             #[cfg(target_os = "macos")]
-            {
-                self.sync_appearance(cx);
-                if self.login_enabled != self.cfg.launch_at_login {
-                    match status::login_item(Some(self.cfg.launch_at_login)) {
-                        Ok(value) => {
-                            self.login_enabled = value;
-                            self.cfg.launch_at_login = value;
-                        }
-                        Err(error) => {
-                            self.cfg.launch_at_login = self.login_enabled;
-                            self.error = Some(error.to_string());
-                            cx.notify();
-                            return;
-                        }
+            self.sync_appearance(cx);
+            if self.login_enabled != self.cfg.launch_at_login {
+                match login_item(Some(self.cfg.launch_at_login)) {
+                    Ok(value) => {
+                        self.login_enabled = value;
+                        self.cfg.launch_at_login = value;
+                    }
+                    Err(error) => {
+                        self.cfg.launch_at_login = self.login_enabled;
+                        self.error = Some(error.to_string());
+                        cx.notify();
+                        return;
                     }
                 }
             }

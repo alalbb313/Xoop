@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-const PROFILE_VERSION: u32 = 2;
+const PROFILE_VERSION: u32 = 3;
 
 // Loop 1.4.2 release order, from Classic to Loop Master.
 pub const ICON_UNLOCKS: [u32; 13] = [
@@ -599,8 +599,15 @@ impl Config {
                 Some(5) => 0,
                 _ => cfg.icon,
             };
-            cfg.profile_version = PROFILE_VERSION;
         }
+        // Windows releases before 0.0.3 saved the old off-by-default value.
+        // Apply the new default once, even if an intermediate upgrade copied
+        // that preference. A later explicit opt-out must survive every load.
+        #[cfg(target_os = "windows")]
+        if cfg.profile_version < 3 || raw.get("profile_version").is_none() {
+            cfg.under_pointer = true;
+        }
+        cfg.profile_version = cfg.profile_version.max(PROFILE_VERSION);
         if !cfg.icon_unlocked(cfg.icon) {
             cfg.icon = 0;
         }
@@ -1324,8 +1331,34 @@ mod tests {
         );
         let old=Config::from_profile(r#"{"trigger":"right-control","under_pointer":false,"thickness":22,"notify_unlock":true,"icon":3,"times_looped":133}"#).unwrap();
         assert_eq!(old.trigger, "right-control");
-        assert!(!old.under_pointer && old.notify_unlock);
+        assert_eq!(old.under_pointer, cfg!(target_os = "windows"));
+        assert!(old.notify_unlock);
         assert_eq!((old.thickness, old.icon, old.times_looped), (22, 3, 133));
+    }
+
+    #[test]
+    fn cursor_default_migrates_once_on_windows_and_respects_later_opt_out() {
+        for version in [1, 2] {
+            let old = Config {
+                profile_version: version,
+                under_pointer: false,
+                pointer_screen: false,
+                trigger: "right-control".into(),
+                times_looped: 88,
+                ..Config::default()
+            };
+            let mut cfg = Config::from_profile(&serde_json::to_string(&old).unwrap()).unwrap();
+            assert_eq!(cfg.under_pointer, cfg!(target_os = "windows"));
+            assert_eq!(cfg.profile_version, PROFILE_VERSION);
+            assert!(!cfg.pointer_screen);
+            assert_eq!(cfg.trigger, "right-control");
+            assert_eq!(cfg.times_looped, 88);
+            cfg.under_pointer = false;
+            assert_eq!(
+                Config::from_profile(&serde_json::to_string(&cfg).unwrap()).unwrap(),
+                cfg
+            );
+        }
     }
 
     #[test]

@@ -93,15 +93,15 @@ impl Settings {
     pub(super) fn behavior_page(&self, cx: &mut Cx) -> Div {
         let c = &self.cfg;
         let general = self.rows([
-            #[cfg(target_os = "macos")]
             self.toggle(
+                #[cfg(target_os = "macos")]
                 "随\u{2009}macOS\u{2009}启动",
+                #[cfg(not(target_os = "macos"))]
+                "随系统启动",
                 c.launch_at_login,
                 |c| c.launch_at_login = !c.launch_at_login,
                 cx,
             ),
-            #[cfg(not(target_os = "macos"))]
-            self.unavailable("随系统启动", "便携版不可用"),
             #[cfg(target_os = "macos")]
             self.toggle(
                 "隐藏菜单栏图标",

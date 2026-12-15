@@ -124,7 +124,6 @@ pub(super) struct Ui {
     expanded: bool,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Ui {
     pub(super) fn editing(&self) -> bool {
         self.typing.is_some()

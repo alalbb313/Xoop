@@ -20,8 +20,17 @@ struct Feed {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
-    Control,
+    Control(u64),
     Preview,
+}
+
+impl Mode {
+    fn target_id(self) -> Option<u64> {
+        match self {
+            Self::Control(id) => Some(id),
+            Self::Preview => None,
+        }
+    }
 }
 
 // GetForegroundWindow may be NULL while the shell is changing focus. Keep
@@ -31,6 +40,30 @@ struct Session {
     owner: HWND,
     origin: POINT,
     mode: Mode,
+}
+
+impl Session {
+    fn at_press(
+        owner: HWND,
+        origin: POINT,
+        under_pointer: bool,
+        detached: bool,
+        hit: impl FnOnce(POINT) -> HWND,
+        classify: impl FnOnce(HWND) -> Option<Mode>,
+    ) -> Option<Self> {
+        // The foreground HWND guards focus changes. It need not be the
+        // window under the pointer (in particular, settings can be active).
+        let hwnd = if under_pointer && !detached {
+            hit(origin)
+        } else {
+            owner
+        };
+        Some(Self {
+            owner,
+            origin,
+            mode: classify(hwnd)?,
+        })
+    }
 }
 
 struct Router {
@@ -164,7 +197,7 @@ fn command_side_matches(left_only: bool, down: impl Fn(VIRTUAL_KEY) -> bool) -> 
 fn window_mode(cfg: &Config, hwnd: HWND) -> Option<Mode> {
     match target(hwnd) {
         Ok(t) if !cfg.excluded(&t.app) && !(cfg.ignore_fullscreen && is_fullscreen(&t)) => {
-            Some(Mode::Control)
+            Some(Mode::Control(t.id))
         }
         Err(_) if cfg.radial => {
             let pid = window_pid(hwnd);
@@ -216,19 +249,22 @@ impl Router {
     }
 
     fn destination(&self, owner: HWND, detached: bool) -> Option<Session> {
-        let origin = cursor().ok()?;
-        let mut mode = window_mode(&self.cfg, owner)?;
-        if self.cfg.under_pointer
-            && !detached
-            && (mode == Mode::Control || window_pid(owner) != std::process::id())
-        {
-            mode = window_mode(&self.cfg, window_at(origin))?;
-        }
-        Some(Session {
+        Session::at_press(
             owner,
-            origin,
-            mode,
-        })
+            cursor().ok()?,
+            self.cfg.under_pointer,
+            detached,
+            window_at,
+            |hwnd| {
+                if hwnd != owner
+                    && !self.cfg.excluded_apps.is_empty()
+                    && process_name(window_pid(owner)).is_some_and(|app| self.cfg.excluded(&app))
+                {
+                    return None;
+                }
+                window_mode(&self.cfg, hwnd)
+            },
+        )
     }
 
     fn begin(&mut self, session: Session, middle: bool, time: u32) {
@@ -242,6 +278,7 @@ impl Router {
             v.x = session.origin.x as f32;
             v.y = session.origin.y as f32;
             v.detached = self.chord.independent != 0;
+            v.target_id = session.mode.target_id();
             v.preview_only = session.mode == Mode::Preview;
             v.trigger = true;
             v.middle = middle;
@@ -375,11 +412,11 @@ impl Router {
         if let Some(session) = self.session
             && owner != session.owner
         {
-            if session.mode != Mode::Control
+            if session.mode == Mode::Preview
                 || !self.chord.follow_focus
                 || self
                     .destination(owner, true)
-                    .is_none_or(|s| s.mode != Mode::Control)
+                    .is_none_or(|s| s.mode == Mode::Preview)
             {
                 return false;
             }
@@ -422,7 +459,7 @@ impl Router {
                 return false;
             };
             if (!self.trigger.armed || independent)
-                && (session.mode != Mode::Control
+                && (session.mode == Mode::Preview
                     || !self
                         .chord
                         .activate(key, hit, all, time, interval, self.cfg.double_click))
@@ -436,7 +473,7 @@ impl Router {
             // Recheck the foreground even if the pointer was on the desktop.
             let Some(session) = self
                 .destination(owner, true)
-                .filter(|s| s.mode == Mode::Control)
+                .filter(|s| s.mode != Mode::Preview)
             else {
                 self.chord.release(key, time, interval);
                 return false;
@@ -460,6 +497,7 @@ impl Router {
             if self.chord.independent != 0 {
                 feed.current.detached = true;
                 feed.current.preview_only = false;
+                feed.current.target_id = self.session.and_then(|s| s.mode.target_id());
             }
             let mut input = feed.current.clone();
             if let Ok(point) = cursor() {
@@ -480,11 +518,11 @@ impl Router {
         // Include motion that both began and ended between UI samples.
         let owner = unsafe { GetForegroundWindow() };
         let cancelled = owner != session.owner
-            && !(session.mode == Mode::Control
+            && !(session.mode != Mode::Preview
                 && self.chord.follow_focus
                 && self
                     .destination(owner, true)
-                    .is_some_and(|s| s.mode == Mode::Control));
+                    .is_some_and(|s| s.mode != Mode::Preview));
         self.emit(None, |v| {
             if cancelled {
                 v.keys = vec!["escape".into()]
@@ -493,6 +531,7 @@ impl Router {
         self.chord.reset();
         self.emit(None, |v| {
             v.trigger = false;
+            v.target_id = None;
             v.detached = false;
             v.middle = false;
             v.preview_only = false;
@@ -703,6 +742,7 @@ impl Monitor {
             .map_err(|_| anyhow::anyhow!("快捷键监听异常"))?;
         let mut samples = feed.edges.take();
         latest.trigger = feed.current.trigger;
+        latest.target_id = feed.current.target_id;
         latest.detached = feed.current.detached;
         latest.preview_only = latest.trigger && feed.current.preview_only;
         latest.middle = feed.current.middle;
@@ -729,6 +769,38 @@ impl Drop for Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pointer_target_is_pinned_before_delay_and_independent_keys_use_the_owner() {
+        let owner = 99usize as HWND;
+        let origin = POINT { x: -250, y: 120 };
+        let hit = std::cell::Cell::new(4usize as HWND);
+        let press = |enabled, detached| {
+            Session::at_press(
+                owner,
+                origin,
+                enabled,
+                detached,
+                |_| hit.get(),
+                |hwnd| {
+                    if hwnd.is_null() {
+                        Some(Mode::Preview)
+                    } else {
+                        Some(Mode::Control(hwnd as u64))
+                    }
+                },
+            )
+            .unwrap()
+        };
+        let ring = press(true, false);
+        assert_eq!(press(true, true).mode.target_id(), Some(99));
+        assert_eq!(press(false, false).mode.target_id(), Some(99));
+        hit.set(null_mut());
+        assert_eq!(press(true, false).mode, Mode::Preview);
+        hit.set(owner);
+        assert_eq!(ring.mode.target_id(), Some(4));
+        assert_eq!(ring.owner, owner);
+    }
+
     #[test]
     fn only_settings_and_shell_surfaces_fall_back_to_preview() {
         assert!(preview_surface(true, false, "GPUI"));

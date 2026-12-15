@@ -333,6 +333,13 @@ pub fn capture_at(x: f32, y: f32) -> Result<Target> {
     display(|d| d.target(d.window_at(x, y)?))
 }
 
+pub fn capture_id(id: u64) -> Result<Target> {
+    status()?;
+    let target = display(|d| d.target(id as Window))?;
+    ensure!(target.id == id, "目标窗口已更换或关闭");
+    Ok(target)
+}
+
 pub fn capture(under_pointer: bool) -> Result<Target> {
     status()?;
     display(|x| {
