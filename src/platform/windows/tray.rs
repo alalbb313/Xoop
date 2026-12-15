@@ -270,10 +270,26 @@ mod tests {
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, icon as LPARAM);
             let tray = Tray::attach(hwnd).unwrap();
             assert_eq!(EXPLORER.get(), Some(true));
+            // WM_QUIT may be synthesized only after previously posted messages
+            // have drained. Dispatch them as the application's event loop does.
             let dispatch = |id| {
-                let mut message = MSG::default();
-                assert_ne!(PeekMessageW(&mut message, hwnd, id, id, PM_REMOVE), 0);
-                DispatchMessageW(&message);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                loop {
+                    assert!(std::time::Instant::now() < deadline, "Missing message {id}");
+                    let mut msg = MSG::default();
+                    if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        continue;
+                    }
+                    if msg.message == WM_QUIT {
+                        assert_eq!(id, WM_QUIT);
+                        break;
+                    }
+                    DispatchMessageW(&msg);
+                    if msg.message == id && msg.hwnd == hwnd {
+                        break;
+                    }
+                }
             };
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             for (msg, w) in [(WM_CLOSE, 0), (WM_SYSCOMMAND, SC_MINIMIZE)] {
@@ -302,12 +318,7 @@ mod tests {
             assert_ne!(IsWindowVisible(hwnd), 0);
             EXPLORER.set(Some(true));
             menu_command(hwnd, 2);
-            let mut quit = MSG::default();
-            assert_ne!(
-                PeekMessageW(&mut quit, null_mut(), WM_QUIT, WM_QUIT, PM_REMOVE),
-                0
-            );
-            assert_eq!(quit.message, WM_QUIT);
+            dispatch(WM_QUIT);
             drop(tray);
             assert_eq!(EXPLORER.get(), Some(false));
             DestroyWindow(hwnd);

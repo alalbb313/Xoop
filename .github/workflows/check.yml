@@ -118,7 +118,15 @@ jobs:
             test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$XOOP_VERSION"
             exit 0
           fi
-          cargo test --locked --release
+          # Keep the failing test name and source location visible in the
+          # check summary even when the runner log requires authentication.
+          set -o pipefail
+          if ! cargo test --locked --release 2>&1 | tee .local/tests.log; then
+            while IFS= read -r line; do
+              echo "::error title=Failed test::$line"
+            done < <(grep -E '^test .* FAILED$|panicked at (src|tests)[/\\]' .local/tests.log | head -10)
+            exit 1
+          fi
           cargo build --locked --release --bin xoop
           case "$RUNNER_OS" in
             Windows)
