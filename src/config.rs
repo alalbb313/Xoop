@@ -1216,7 +1216,20 @@ mod tests {
     fn default_profile_and_saved_preferences_are_distinct() {
         let c = Config::default();
         c.validate().unwrap();
-        assert!(c.under_pointer && c.gradient && c.blur);
+        assert!(c.enabled && c.under_pointer && c.pointer_screen && c.pointer_control);
+        assert!(c.focus_on_resize && c.haptic_feedback && c.reverse);
+        assert!(!c.double_click && !c.middle_click && !c.enable_gestures);
+        assert!(!c.window_snapping && !c.restore_on_drag && !c.enable_padding);
+        assert!(!c.show_dock && !c.hide_menu_bar_icon && !c.launch_at_login);
+        assert_eq!((c.delay, c.trigger_timeout, c.gap, c.step), (0, 0, 0, 20.));
+        assert_eq!((c.icon, c.times_looped, c.notify_unlock), (0, 0, false));
+        assert!(c.excluded_apps.is_empty());
+        assert!(c.radial && !c.custom_radial && c.preview && c.inspector);
+        assert_eq!(c.cycles, CYCLES);
+        assert_eq!((c.radius, c.inset, c.corner), (50, 10, 10.42413330078125));
+        assert!(c.match_corner && c.gradient && c.blur);
+        assert!(c.system_accent && !c.wallpaper_accent);
+        assert_eq!(c.custom_colors, [Some(0xffffff), Some(0)]);
         assert_eq!(
             (
                 c.thickness,
@@ -1252,6 +1265,23 @@ mod tests {
         assert_eq!(old.trigger, "right-control");
         assert!(!old.under_pointer && old.notify_unlock);
         assert_eq!((old.thickness, old.icon, old.times_looped), (22, 3, 133));
+    }
+
+    #[test]
+    fn default_screen_shortcuts_are_independent_on_mac_and_windows() {
+        let c = Config::default();
+        let expected: &[(&str, Action)] = if cfg!(any(target_os = "macos", target_os = "windows")) {
+            &[("right", Action::Next), ("left", Action::Prev)]
+        } else {
+            &[]
+        };
+        assert_eq!(c.bindings.len(), 10 + expected.len());
+        assert!(c.bindings[..10].iter().all(|b| !b.bypass_trigger_key));
+        for (binding, &(arrow, action)) in c.bindings[10..].iter().zip(expected) {
+            assert!(binding.bypass_trigger_key && binding.left_command);
+            assert_eq!(binding.action, action);
+            assert_eq!(binding.effective_keys(&c.trigger), ["cmd", "ctrl", arrow]);
+        }
     }
 
     #[test]

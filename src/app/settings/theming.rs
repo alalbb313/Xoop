@@ -312,6 +312,7 @@ impl Settings {
             grid = grid.child(line);
         }
         let options = self.rows([
+            #[cfg(target_os = "macos")]
             self.toggle(
                 "在程序坞中显示",
                 c.show_dock,

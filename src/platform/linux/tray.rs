@@ -1,0 +1,132 @@
+//! StatusNotifierItem is separate from the taskbar's _NET_WM_ICON.
+use crate::platform::status::status_image;
+use anyhow::Result;
+use async_channel::Sender;
+use ksni::{Icon, MenuItem, TrayMethods, menu::StandardItem};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayEvent {
+    Show,
+    CheckUpdates,
+    Quit,
+    Appearance(bool),
+}
+
+struct TrayItem {
+    events: Sender<TrayEvent>,
+    icons: Vec<Icon>,
+}
+
+impl TrayItem {
+    fn new(events: Sender<TrayEvent>, dark: bool) -> Result<Self> {
+        Ok(Self {
+            events,
+            icons: Self::icons(dark)?,
+        })
+    }
+
+    fn icons(dark: bool) -> Result<Vec<Icon>> {
+        [16, 22, 24, 32, 48, 64]
+            .into_iter()
+            .map(|size| {
+                let mut data = status_image(size, if dark { 255 } else { 0 })?.into_raw();
+                // The notifier protocol uses ARGB bytes in network order.
+                for rgba in data.as_chunks_mut::<4>().0 {
+                    rgba.rotate_right(1);
+                }
+                Ok(Icon {
+                    width: size as i32,
+                    height: size as i32,
+                    data,
+                })
+            })
+            .collect()
+    }
+
+    fn send(&self, event: TrayEvent) {
+        let _ = self.events.try_send(event);
+    }
+}
+
+impl ksni::Tray for TrayItem {
+    fn id(&self) -> String {
+        "app.xoop.gpui".into()
+    }
+
+    fn title(&self) -> String {
+        "Xoop".into()
+    }
+
+    fn icon_pixmap(&self) -> Vec<Icon> {
+        self.icons.clone()
+    }
+
+    fn activate(&mut self, _: i32, _: i32) {
+        self.send(TrayEvent::Show);
+    }
+
+    fn menu(&self) -> Vec<MenuItem<Self>> {
+        let action = |label: &str, event| {
+            StandardItem {
+                label: label.into(),
+                activate: Box::new(move |item: &mut Self| item.send(event)),
+                ..Default::default()
+            }
+            .into()
+        };
+        vec![
+            action("设置…", TrayEvent::Show),
+            action("检查更新…", TrayEvent::CheckUpdates),
+            MenuItem::Separator,
+            action("退出 Xoop", TrayEvent::Quit),
+        ]
+    }
+}
+
+pub struct Tray(ksni::Handle<TrayItem>);
+
+impl Tray {
+    pub async fn install(events: Sender<TrayEvent>, dark: bool) -> Result<Self> {
+        // The panel may appear after Xoop starts, or restart during a session.
+        let item = TrayItem::new(events, dark)?;
+        Ok(Self(item.assume_sni_available(true).spawn().await?))
+    }
+
+    pub async fn set_dark(&self, dark: bool) -> Result<()> {
+        let icons = TrayItem::icons(dark)?;
+        self.0.update(|item| item.icons = icons).await;
+        Ok(())
+    }
+}
+
+impl Drop for Tray {
+    fn drop(&mut self) {
+        drop(self.0.shutdown());
+    }
+}
+
+#[cfg(test)]
+mod dbus_test;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ksni::Tray as _;
+
+    #[test]
+    fn status_menu_and_click_dispatch_to_the_settings_window() {
+        let (tx, rx) = async_channel::unbounded();
+        let mut item = TrayItem::new(tx, false).unwrap();
+        item.activate(0, 0);
+        assert_eq!(rx.try_recv(), Ok(TrayEvent::Show));
+        for entry in item.menu() {
+            if let MenuItem::Standard(entry) = entry {
+                (entry.activate)(&mut item);
+            }
+        }
+        assert_eq!(rx.try_recv(), Ok(TrayEvent::Show));
+        assert_eq!(rx.try_recv(), Ok(TrayEvent::CheckUpdates));
+        assert_eq!(rx.try_recv(), Ok(TrayEvent::Quit));
+        assert!(rx.is_empty());
+    }
+}

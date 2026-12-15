@@ -116,10 +116,11 @@ pub fn launch(cfg: Config, demo: bool) {
                 }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(settings::RAIL), px(546.))),
-                window_background: if cfg!(target_os = "macos") && !demo {
-                    WindowBackgroundAppearance::Blurred
-                } else {
+                // X11 supports transparency but GPUI cannot request a compositor blur there.
+                window_background: if cfg!(target_os = "linux") {
                     WindowBackgroundAppearance::Opaque
+                } else {
+                    WindowBackgroundAppearance::Blurred
                 },
                 app_id: Some(APP_ID.into()),
                 ..Default::default()
@@ -164,7 +165,6 @@ struct Settings {
     recording: Option<usize>,
     held: Vec<String>,
     drag: Option<Slider>,
-    wallpaper: Arc<Image>,
 }
 
 impl Settings {
@@ -226,12 +226,18 @@ impl Settings {
             }
             #[cfg(target_os = "macos")]
             status::appearance(&cfg, cx);
+            #[cfg(target_os = "linux")]
+            Self::install_tray(w, cx);
             Self::listen(jobs, cx);
         }
         let mut choice = Choice::default();
         Self::preview_clock(cx);
         choice.pointer(Some(0), false, false, &cfg);
         let ready = demo || platform::status().is_ok();
+        #[cfg(target_os = "windows")]
+        if let Err(e) = platform::set_app_icon(w, settings::icon_bytes(cfg.icon)) {
+            eprintln!("无法设置窗口图标 • {e:#}");
+        }
         Self {
             focus,
             active: w.is_window_active(),
@@ -259,11 +265,63 @@ impl Settings {
             recording: None,
             held: vec![],
             drag: None,
-            wallpaper: Arc::new(Image::from_bytes(
-                ImageFormat::Jpeg,
-                include_bytes!("../assets/landscape.jpg").to_vec(),
-            )),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn install_tray(w: &mut Window, cx: &mut Context<Self>) {
+        use platform::TrayEvent;
+        let dark = |w: &Window| {
+            matches!(
+                w.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            )
+        };
+        let initial = dark(w);
+        let (events, rx) = async_channel::unbounded();
+        let theme = events.clone();
+        cx.observe_window_appearance(w, move |_, w, _| {
+            let _ = theme.try_send(TrayEvent::Appearance(dark(w)));
+        })
+        .detach();
+        let app_events = events.clone();
+        cx.on_release(move |_, _| {
+            app_events.close();
+        })
+        .detach();
+        cx.spawn_in(w, async move |this, cx| {
+            let tray = match platform::Tray::install(events, initial).await {
+                Ok(tray) => tray,
+                Err(e) => {
+                    eprintln!("系统托盘不可用 • {e:#}");
+                    return;
+                }
+            };
+            while let Ok(event) = rx.recv().await {
+                if let TrayEvent::Appearance(dark) = event {
+                    if let Err(e) = tray.set_dark(dark).await {
+                        eprintln!("无法更新托盘图标 • {e:#}");
+                    }
+                    continue;
+                }
+                if this
+                    .update_in(cx, |s, w, cx| {
+                        if event == TrayEvent::Quit {
+                            cx.quit();
+                        } else {
+                            w.activate_window();
+                            if event == TrayEvent::CheckUpdates {
+                                s.check_updates(cx);
+                            }
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     #[cfg(target_os = "macos")]

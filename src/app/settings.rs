@@ -484,24 +484,17 @@ impl Settings {
         if choice.action == Some(Action::Cycle) {
             choice.action = Some(c.custom_cycle[self.ui.cycle_step % c.custom_cycle.len()]);
         }
-        let mut stage = div().relative().flex_1().h_full().overflow_hidden();
-        if self.demo || !cfg!(target_os = "macos") {
-            stage = stage
-                .bg(rgb(0x314569))
-                .child(
-                    img(self.wallpaper.clone())
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .bg(self.tone(0xf3f5ff, 0x151930).alpha(0.14)),
-                );
-        }
+        let mut stage = div()
+            .relative()
+            .flex_1()
+            .h_full()
+            .overflow_hidden()
+            // Acrylic can be disabled by Windows. Keep the preview legible
+            // even if the compositor supplies a completely clear surface.
+            .when(cfg!(target_os = "windows"), |stage| {
+                stage.bg(self.material().alpha(0.7))
+            })
+            .when(cfg!(target_os = "linux"), |stage| stage.bg(self.material()));
         if ((self.page != Radial && (c.preview || c.window_snapping)) || guide)
             && let Some(a) = choice.action
             && a.space().is_none()
@@ -670,9 +663,9 @@ impl Render for Settings {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         if self.ui.window_icon != Some(self.cfg.icon) {
-            self.ui.window_icon = Some(self.cfg.icon);
-            if let Err(e) = platform::set_app_icon(w, icon_bytes(self.cfg.icon)) {
-                eprintln!("无法设置窗口图标 • {e:#}");
+            match platform::set_app_icon(w, icon_bytes(self.cfg.icon)) {
+                Ok(()) => self.ui.window_icon = Some(self.cfg.icon),
+                Err(e) => eprintln!("无法设置窗口图标 • {e:#}"),
             }
         }
         if self.page == Keys

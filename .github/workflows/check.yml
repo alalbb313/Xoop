@@ -127,6 +127,10 @@ jobs:
             done < <(grep -E '^test .* FAILED$|panicked at (src|tests)[/\\]' .local/tests.log | head -10)
             exit 1
           fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # Run the notifier test on its own bus, independent of any desktop panel.
+            timeout 90s dbus-run-session -- cargo test --locked --release --bin xoop linux_tray_dbus -- --ignored --test-threads=1
+          fi
           cargo build --locked --release --bin xoop
           case "$RUNNER_OS" in
             Windows)

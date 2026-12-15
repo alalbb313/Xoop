@@ -8,7 +8,6 @@ use windows_sys::Win32::UI::Shell::Shell_NotifyIconW as notify;
 use windows_sys::{
     Win32::{
         Foundation::{LRESULT, WPARAM},
-        System::LibraryLoader::GetModuleHandleW,
         UI::Shell::{
             DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
             NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass,
@@ -44,8 +43,7 @@ impl Tray {
         ensure!(created != 0, "无法注册任务栏重建通知");
         checked(unsafe { SetWindowSubclass(hwnd, Some(subclass), ID as usize, created as usize) })
             .context("SetWindowSubclass")?;
-        // If Explorer is still starting, retry when setting the window icon,
-        // receiving TaskbarCreated or handling an attempt to hide the window.
+        // If Explorer is still starting, retry on TaskbarCreated or before hiding.
         ensure_icon(hwnd);
         Ok(Self { hwnd })
     }
@@ -91,22 +89,23 @@ fn remove(hwnd: HWND) {
 }
 
 fn ensure_icon(hwnd: HWND) -> bool {
-    unsafe {
-        // Borrow the currently selected settings icon, or the EXE resource
-        // before the first render. The shell copies it synchronously.
-        let mut icon = SendMessageW(hwnd, WM_GETICON, ICON_SMALL as usize, 0) as HICON;
-        if icon.is_null() {
-            // MAKEINTRESOURCEW(1) selects the icon group embedded by build.rs.
-            icon = LoadIconW(GetModuleHandleW(null()), std::ptr::without_provenance(1));
+    let icon = match icon::tray_icon(hwnd) {
+        Ok(icon) => icon,
+        Err(e) => {
+            eprintln!("无法设置托盘图标 • {e:#}");
+            return false;
         }
+    };
+    unsafe {
         let mut item = data(hwnd);
         item.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         item.uCallbackMessage = TRAY_EVENT;
-        item.hIcon = icon;
+        // Shell_NotifyIconW copies the icon synchronously.
+        item.hIcon = icon.0;
         for (dst, src) in item.szTip.iter_mut().zip("Xoop".encode_utf16()) {
             *dst = src;
         }
-        !icon.is_null() && (notify(NIM_MODIFY, &item) != 0 || notify(NIM_ADD, &item) != 0)
+        notify(NIM_MODIFY, &item) != 0 || notify(NIM_ADD, &item) != 0
     }
 }
 
@@ -204,10 +203,16 @@ unsafe extern "system" fn subclass(
                 }
                 return 0;
             }
-            WM_SETICON if w == ICON_SMALL as usize => {
-                let previous = DefSubclassProc(hwnd, msg, w, l);
+            WM_DPICHANGED | WM_DISPLAYCHANGE | WM_THEMECHANGED | WM_SETTINGCHANGE => {
+                // Let GPUI handle the suggested window bounds before reading its DPI.
+                let result = DefSubclassProc(hwnd, msg, w, l);
+                if msg == WM_DPICHANGED
+                    && let Err(e) = icon::rescale(hwnd)
+                {
+                    eprintln!("无法更新窗口图标尺寸 • {e:#}");
+                }
                 ensure_icon(hwnd);
-                return previous;
+                return result;
             }
             _ if msg as usize == taskbar_created => {
                 if !ensure_icon(hwnd) && IsWindowVisible(hwnd) == 0 {
@@ -231,17 +236,24 @@ mod tests {
     // only the shell IPC. Exercise a real HWND, subclass and message queue.
     thread_local! {
         static EXPLORER: Cell<Option<bool>> = const { Cell::new(Some(false)) };
+        static UPDATES: Cell<usize> = const { Cell::new(0) };
     }
 
-    pub(super) fn notify(action: u32, data: &NOTIFYICONDATAW) -> i32 {
+    pub(super) unsafe fn notify(action: u32, data: &NOTIFYICONDATAW) -> i32 {
         match (action, EXPLORER.get()) {
             (NIM_DELETE, Some(_)) => EXPLORER.set(Some(false)),
             (NIM_MODIFY, Some(true)) | (NIM_ADD, Some(false))
                 if data.uCallbackMessage == TRAY_EVENT
                     && data.uID == ID
-                    && !data.hIcon.is_null() =>
+                    && !data.hIcon.is_null()
+                    && [ICON_BIG, ICON_SMALL].iter().all(|slot| {
+                        let window_icon =
+                            unsafe { SendMessageW(data.hWnd, WM_GETICON, *slot as usize, 0) };
+                        data.hIcon != window_icon as HICON
+                    }) =>
             {
                 EXPLORER.set(Some(true));
+                UPDATES.set(UPDATES.get() + 1);
             }
             _ => return 0,
         }
@@ -266,10 +278,39 @@ mod tests {
                 null(),
             );
             assert!(!hwnd.is_null());
-            let icon = LoadIconW(null_mut(), IDI_APPLICATION);
-            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, icon as LPARAM);
+            let current_icons = || {
+                let large = SendMessageW(hwnd, WM_GETICON, ICON_BIG as usize, 0) as HICON;
+                let small = SendMessageW(hwnd, WM_GETICON, ICON_SMALL as usize, 0) as HICON;
+                assert!(!large.is_null() && !small.is_null());
+                (large, small)
+            };
+            let white = include_bytes!("../../../assets/icons/White.png");
+            let classic = include_bytes!("../../../assets/icons/Classic.png");
+            let dpi = GetDpiForWindow(hwnd);
+            icon::apply(hwnd, white, dpi).unwrap();
             let tray = Tray::attach(hwnd).unwrap();
             assert_eq!(EXPLORER.get(), Some(true));
+            let updates = UPDATES.get();
+            let initial = current_icons();
+            icon::apply(hwnd, white, dpi).unwrap();
+            assert_eq!(current_icons(), initial);
+            icon::apply(hwnd, classic, dpi).unwrap();
+            let selected = current_icons();
+            assert_ne!(selected.0, initial.0);
+            assert_ne!(selected.1, initial.1);
+            icon::apply(hwnd, classic, dpi + 48).unwrap();
+            let scaled = current_icons();
+            assert_ne!(scaled.0, selected.0);
+            assert_ne!(scaled.1, selected.1);
+            icon::rescale(hwnd).unwrap();
+            assert_eq!(UPDATES.get(), updates);
+            let original = current_icons();
+            for message in [WM_THEMECHANGED, WM_SETTINGCHANGE, WM_DISPLAYCHANGE] {
+                let before = UPDATES.get();
+                SendMessageW(hwnd, message, 0, 0);
+                assert!(UPDATES.get() > before);
+                assert_eq!(current_icons(), original);
+            }
             // WM_QUIT may be synthesized only after previously posted messages
             // have drained. Dispatch them as the application's event loop does.
             let dispatch = |id| {
@@ -298,6 +339,7 @@ mod tests {
                 assert_eq!(IsWindowVisible(hwnd), 0);
                 SendMessageW(hwnd, TRAY_EVENT, ID as usize, WM_LBUTTONUP as LPARAM);
                 assert_ne!(IsWindowVisible(hwnd), 0);
+                assert_eq!(current_icons(), original);
             }
             ShowWindow(hwnd, SW_MINIMIZE);
             dispatch(HIDE_MINIMIZED);
@@ -306,12 +348,14 @@ mod tests {
             dispatch(REOPEN);
             assert_ne!(IsWindowVisible(hwnd), 0);
             assert_eq!(IsIconic(hwnd), 0);
+            assert_eq!(current_icons(), original);
 
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
             let created = RegisterWindowMessageW(w!("TaskbarCreated"));
             EXPLORER.set(Some(false));
             SendMessageW(hwnd, created, 0, 0);
             assert_eq!(EXPLORER.get(), Some(true));
+            assert_eq!(current_icons(), original);
             assert_eq!(IsWindowVisible(hwnd), 0);
             EXPLORER.set(None);
             SendMessageW(hwnd, created, 0, 0);

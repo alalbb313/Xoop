@@ -3,10 +3,12 @@ mod icon;
 pub use icon::set_app_icon;
 mod monitor;
 mod scroll;
+mod tray;
 use anyhow::{Context, bail, ensure};
 pub use monitor::Monitor;
 use raw_window_handle::RawWindowHandle;
 use std::cell::RefCell;
+pub use tray::{Tray, TrayEvent};
 use x11rb::{
     connection::Connection,
     protocol::{

@@ -2,6 +2,9 @@
 use crate::layout::Rect;
 use anyhow::Result;
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod status;
+
 #[derive(Clone, Debug)]
 pub struct Screen {
     pub bounds: Rect,
