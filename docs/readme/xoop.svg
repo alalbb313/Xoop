@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="316" viewBox="0 0 1120 316" role="img" aria-labelledby="title">
+  <title id="title">Xoop · macOS, Windows, Linux</title>
+  <defs>
+    <linearGradient id="ink" x2="1" y2=".6">
+      <stop stop-color="#081126"/><stop offset="1" stop-color="#10142b"/>
+    </linearGradient>
+    <radialGradient id="aura">
+      <stop stop-color="#0868ec"/><stop offset="1" stop-color="#0868ec" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="violet">
+      <stop stop-color="#8450ff"/><stop offset="1" stop-color="#8450ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="pane" x2=".95" y2="1">
+      <stop stop-color="#283d75"/><stop offset="1" stop-color="#101631"/>
+    </linearGradient>
+    <linearGradient id="ice" x2=".9" y2=".8">
+      <stop stop-color="#82fff4"/><stop offset=".5" stop-color="#54ccff"/><stop offset="1" stop-color="#8277ff"/>
+    </linearGradient>
+    <linearGradient id="tint" x2=".9" y2=".9">
+      <stop stop-color="#6ce2ff" stop-opacity=".58"/><stop offset="1" stop-color="#3471ff" stop-opacity=".27"/>
+    </linearGradient>
+    <pattern id="grid" width="25" height="25" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#c6e7ff" opacity=".23"/>
+    </pattern>
+    <clipPath id="frame"><rect width="1120" height="316" rx="26"/></clipPath>
+    <style>
+      @media (prefers-reduced-motion: no-preference) {
+        .target { animation: target 8s ease-in-out infinite }
+        .arc { animation: arc 8s ease-in-out infinite }
+        .pointer { animation: pointer 8s ease-in-out infinite }
+      }
+      @keyframes target {
+        0%,22%,100% { transform: translate(0,0) }
+        32%,54% { transform: translate(0,0) scaleY(.48) }
+        64%,88% { transform: translate(-213px,0) }
+      }
+      @keyframes arc {
+        0%,22% { transform: rotate(0deg) }
+        32%,54% { transform: rotate(-45deg) }
+        64%,88% { transform: rotate(-180deg) }
+        100% { transform: rotate(-360deg) }
+      }
+      @keyframes pointer {
+        0%,22%,100% { transform: translate(68px,0) }
+        32%,54% { transform: translate(48px,-48px) }
+        64%,88% { transform: translate(-68px,0) }
+      }
+    </style>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <rect width="1120" height="316" fill="url(#ink)"/>
+    <ellipse cx="695" cy="320" rx="620" ry="372" fill="url(#aura)" opacity=".67"/>
+    <ellipse cx="953" cy="24" rx="515" ry="330" fill="url(#violet)" opacity=".58"/>
+    <ellipse cx="18" cy="-64" rx="424" ry="268" fill="url(#aura)" opacity=".38"/>
+    <path d="M470 0H1120V316H470Z" fill="url(#grid)"/>
+    <g fill="none" stroke="#88dfff" stroke-width="1" opacity=".18">
+      <ellipse cx="809" cy="176" rx="338" ry="198" transform="rotate(-17 809 176)"/>
+      <ellipse cx="809" cy="176" rx="361" ry="217" transform="rotate(-17 809 176)"/>
+    </g>
+
+    <!-- Letterforms stay identical without a remote font. -->
+    <g transform="translate(81 77)" fill="none" stroke="#f7fcff" stroke-width="20" stroke-linecap="round">
+      <path d="M0 92 70 0" stroke="url(#ice)"/>
+      <path d="M0 0 70 92"/>
+      <circle cx="127" cy="61" r="32"/>
+      <circle cx="213" cy="61" r="32"/>
+      <path d="M268 122V61a32 32 0 1 1 32 32q-18 0-30-16"/>
+    </g>
+    <circle cx="448" cy="169" r="10" fill="#62e6ec"/>
+    <text x="74" y="244" font-family="system-ui, sans-serif" font-size="21" font-weight="500" letter-spacing="1.4" fill="#c3d6fd">macOS<tspan fill="#6fe5ff">  ·  </tspan>Windows<tspan fill="#6fe5ff">  ·  </tspan>Linux</text>
+
+    <g transform="translate(581 34)">
+      <rect x="4" y="14" width="450" height="246" rx="19" fill="#050b27" opacity=".36"/>
+      <rect width="450" height="246" rx="19" fill="url(#pane)" stroke="#afc7ff" stroke-opacity=".65" stroke-width="1.5"/>
+      <g fill="#e1edff"><circle cx="21" cy="17" r="4.3"/><circle cx="36" cy="17" r="4.3" opacity=".66"/><circle cx="51" cy="17" r="4.3" opacity=".34"/></g>
+      <rect x="12" y="33" width="426" height="201" rx="10" fill="#09122d" opacity=".82"/>
+      <rect x="12" y="33" width="426" height="201" rx="10" fill="url(#grid)"/>
+      <path d="M225 33V234M12 133.5H438" stroke="#bce3ff" stroke-dasharray="4 6" opacity=".25"/>
+      <g transform="translate(232 40)">
+        <rect class="target" width="199" height="187" rx="9" stroke="#76e8ff" stroke-width="2.5" fill="url(#tint)"/>
+      </g>
+      <g transform="translate(225 133.5)">
+        <circle cy="3" r="55" stroke="#020716" stroke-opacity=".45" stroke-width="27" fill="none"/>
+        <circle r="55" stroke="#506891" stroke-width="22" fill="none"/>
+        <circle r="55" stroke="#162240" stroke-width="20" fill="none"/>
+        <circle r="55" stroke="#7584b6" stroke-dasharray="1 42.197" stroke-width="9" fill="none" transform="rotate(22)"/>
+        <path class="arc" d="M50.82-21.05A55 55 0 0 1 50.82 21.05" fill="none" stroke="url(#ice)" stroke-width="21" stroke-linecap="round"/>
+        <circle r="4" fill="#f3fbff"/>
+        <g transform="translate(68 0)">
+          <g class="pointer">
+            <path transform="translate(-68 0)" d="M0 0 7 32 14 24 21 36 27 33 20 21 31 20Z" fill="#fff" stroke="#0a1125" stroke-width="2.5" stroke-linejoin="round"/>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>

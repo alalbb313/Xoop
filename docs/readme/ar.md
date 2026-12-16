@@ -1,0 +1,41 @@
+<p align="center">
+  <a href="https://github.com/alalbb313/Xoop/releases/latest"><img src="xoop.svg" width="100%" alt="Xoop • macOS · Windows · Linux"></a>
+</p>
+
+<p align="center">
+  <a href="../../README.md">简体中文</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="en.md">English</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="es.md">Español</a> · <a href="fr.md">Français</a> · <a href="de.md">Deutsch</a> · <a href="it.md">Italiano</a> · <a href="pt-BR.md">Português (Brasil)</a><br>
+  <strong>العربية</strong> · <a href="hi.md">हिन्दी</a> · <a href="id.md">Bahasa Indonesia</a> · <a href="nl.md">Nederlands</a> · <a href="pl.md">Polski</a> · <a href="ru.md">Русский</a> · <a href="th.md">ไทย</a> · <a href="tr.md">Türkçe</a> · <a href="vi.md">Tiếng Việt</a>
+</p>
+
+<h2 align="center">رتّب نوافذك بحركة سريعة للمؤشر.</h2>
+
+ضع المؤشر فوق نافذة واضغط مطولًا على مفتاح التنشيط. أشر إلى تخطيط في القائمة الدائرية ثم حرّر المفتاح لتستقر النافذة في مكانها.
+
+| المنصة | تنزيل · [v0.0.6](https://github.com/alalbb313/Xoop/releases/latest) | مفتاح التنشيط الافتراضي |
+| --- | --- | --- |
+| **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح ⌘ الأيسر</kbd> |
+| **Windows x64** | [نسخة محمولة EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح Win الأيسر</kbd> |
+| **Linux x86-64** | [حزمة سطح المكتب](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [نسخة محمولة](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح Super الأيسر</kbd> |
+
+**أثناء الضغط على مفتاح التنشيط**
+
+- <kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd>　كرّر الضغط على السهم نفسه للتبديل بين ½ و⅓ و⅔ من الشاشة.
+- <kbd>-</kbd> <kbd>+</kbd>　انقل النافذة إلى الشاشة السابقة أو التالية.
+- <kbd>&#92;</kbd>　أعد النافذة إلى حجمها الأصلي.
+
+تتبع الواجهة لغة النظام. يمكنك الاختيار من بين 19 لغة في <strong>السلوك ← عام ← اللغة</strong>.
+
+<details>
+<summary>macOS · Linux</summary>
+
+على macOS، امنح Xoop إذن تسهيلات الاستخدام. يحمل التطبيق توقيعًا محليًا (ad hoc) ولم يحصل على توثيق Apple.
+
+يتطلب Linux توفر X11. للنسخة المحمولة، شغّل الأمر `chmod +x xoop-linux-x86_64`.
+
+</details>
+
+---
+
+[ملاحظات الإصدار](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [ملاحظات واقتراحات](https://github.com/alalbb313/Xoop/issues/new) · [GPL-3.0](../../LICENSE)
+
+نسخة غير رسمية من [Loop](https://github.com/mrkai77/Loop) نُقلت إلى منصات متعددة باستخدام Rust وGPUI.

@@ -1,5 +1,5 @@
 //! StatusNotifierItem is separate from the taskbar's _NET_WM_ICON.
-use crate::platform::status::status_image;
+use crate::{i18n::tr, platform::status::status_image};
 use anyhow::Result;
 use async_channel::Sender;
 use ksni::{Icon, MenuItem, TrayMethods, menu::StandardItem};
@@ -10,6 +10,7 @@ pub enum TrayEvent {
     CheckUpdates,
     Quit,
     Appearance(bool),
+    Language,
 }
 
 struct TrayItem {
@@ -75,10 +76,10 @@ impl ksni::Tray for TrayItem {
             .into()
         };
         vec![
-            action("设置…", TrayEvent::Show),
-            action("检查更新…", TrayEvent::CheckUpdates),
+            action(tr("设置…"), TrayEvent::Show),
+            action(tr("检查更新…"), TrayEvent::CheckUpdates),
             MenuItem::Separator,
-            action("退出 Xoop", TrayEvent::Quit),
+            action(tr("退出 Xoop"), TrayEvent::Quit),
         ]
     }
 }
@@ -96,6 +97,12 @@ impl Tray {
         let icons = TrayItem::icons(dark)?;
         self.0.update(|item| item.icons = icons).await;
         Ok(())
+    }
+
+    pub async fn refresh_menu(&self) {
+        // The labels depend on the app language, not on the icon data.
+        // Ask ksni to diff the current menu and notify the panel.
+        self.0.update(|_| {}).await;
     }
 }
 

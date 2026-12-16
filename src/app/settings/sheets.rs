@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 
 fn default_cycle(i: usize, slot_count: usize) -> Option<&'static [Action]> {
     let outer = slot_count - 1;
@@ -116,34 +117,43 @@ impl Settings {
                 );
                 return div().absolute().inset_0().child(capture);
             }
-            Sheet::Apps => ("排除的应用", self.app_picker(cx)),
+            Sheet::Apps => (tr("排除的应用"), self.app_picker(cx)),
             Sheet::Action(_) => unreachable!("the action picker has its own anchored panel"),
             Sheet::Custom => ("", self.custom_editor(cx)),
-            Sheet::Gesture(i) => ("手势", self.gesture_editor(i, cx)),
+            Sheet::Gesture(i) => (tr("手势"), self.gesture_editor(i, cx)),
             Sheet::Locked(i) => (
-                "图标未解锁",
+                tr("图标未解锁"),
                 column()
-                    .child(center().text_center().child(theming::LOCKED_MESSAGES[i]))
-                    .child(self.done("好", cx)),
+                    .child(
+                        center()
+                            .text_center()
+                            .child(tr(theming::LOCKED_MESSAGES[i])),
+                    )
+                    .child(self.done(tr("好"), cx)),
             ),
-            Sheet::Update => ("软件更新", self.update_sheet(cx)),
-            Sheet::Message(msg) => ("Xoop", column().child(msg).child(self.done("好", cx))),
+            Sheet::Update => (tr("软件更新"), self.update_sheet(cx)),
+            Sheet::Message(msg) => (
+                "Xoop",
+                column().child(tr(msg)).child(self.done(tr("好"), cx)),
+            ),
             Sheet::Restore(scope) => {
                 let (title, message, confirm) = match scope {
                     RestoreScope::Keys => (
-                        "要重置所有快捷键吗？",
-                        "这将重置所有快捷键为默认值。",
-                        "重置",
+                        tr("要重置所有快捷键吗？"),
+                        tr("这将重置所有快捷键为默认值。"),
+                        tr("重置"),
                     ),
                     RestoreScope::Radial => (
-                        "要重置所有环形菜单操作吗？",
-                        "这将重置所有环形菜单操作为默认配置。",
-                        "重置",
+                        tr("要重置所有环形菜单操作吗？"),
+                        tr("这将重置所有环形菜单操作为默认配置。"),
+                        tr("重置"),
                     ),
                     RestoreScope::All => (
-                        "恢复默认设置？",
-                        "所有偏好设置将恢复为默认值，包括外观、窗口行为、触发键、快捷键和手势。自定义布局和应用排除列表将被清空。",
-                        "恢复默认设置",
+                        tr("恢复默认设置？"),
+                        tr(
+                            "所有偏好设置将恢复为默认值，包括外观、窗口行为、触发键、快捷键和手势。自定义布局和应用排除列表将被清空。",
+                        ),
+                        tr("恢复默认设置"),
                     ),
                 };
                 let body = column()
@@ -151,9 +161,9 @@ impl Settings {
                     .when(scope == RestoreScope::All, |d| {
                         d.child(
                             self.caption(if cfg!(target_os = "macos") {
-                                "保留使用次数、已解锁的图标和登录启动设置。"
+                                tr("保留使用次数、已解锁的图标和登录启动设置。")
                             } else {
-                                "保留使用次数和已解锁的图标。"
+                                tr("保留使用次数和已解锁的图标。")
                             })
                             .px(px(12.)),
                         )
@@ -163,7 +173,7 @@ impl Settings {
                             .flex()
                             .gap(px(6.))
                             .child(
-                                self.button("cancel", "取消", cx, |s, _| s.close())
+                                self.button("cancel", tr("取消"), cx, |s, _| s.close())
                                     .bg(self.fill()),
                             )
                             .child(
@@ -198,7 +208,7 @@ impl Settings {
                             .bg(self.accent().alpha(0.18)),
                     );
                 (
-                    "自定义窗口",
+                    tr("自定义窗口"),
                     column()
                         .child(preview)
                         .child(
@@ -207,10 +217,10 @@ impl Settings {
                                     .map(|v| self.slider(v, cx)),
                             ),
                         )
-                        .child(self.done("完成", cx)),
+                        .child(self.done(tr("完成"), cx)),
                 )
             }
-            Sheet::Cycle => ("循环", self.cycle_editor(cx)),
+            Sheet::Cycle => (tr("循环"), self.cycle_editor(cx)),
         };
         let header = self
             .row()
@@ -292,7 +302,7 @@ impl Settings {
                 if !self.demo
                     && let Err(e) = defaults.save()
                 {
-                    self.error = Some(format!("无法恢复默认设置 • {e}"));
+                    self.error = Some(format!("{} • {e}", tr("无法恢复默认设置")));
                     return;
                 }
                 let resize = !self.cfg.inspector && defaults.inspector;
@@ -300,6 +310,7 @@ impl Settings {
                 self.engine.suspend();
                 self.held.clear();
                 self.cfg = defaults;
+                self.sync_language(cx);
                 self.error = None;
                 self.ui = Ui {
                     expanded: self.ui.expanded,
@@ -376,9 +387,9 @@ impl Settings {
             );
         let mut mode = div().flex().gap(px(4.)).p(px(4.));
         for (i, (name, image, fallback)) in [
-            ("简单", "square", "M4 4H20V20H4Z"),
+            (tr("简单"), "square", "M4 4H20V20H4Z"),
             (
-                "自定义",
+                tr("自定义"),
                 "slider.horizontal.3",
                 "M3 5H21M3 12H21M3 19H21M8 3V7M15 10V14M10 17V21",
             ),
@@ -441,7 +452,7 @@ impl Settings {
             .gap(px(12.))
             .child(screen)
             .child(self.rows([self.toggle(
-                "包含边距",
+                tr("包含边距"),
                 c.enable_padding,
                 |c| c.enable_padding = !c.enable_padding,
                 cx,
@@ -449,7 +460,7 @@ impl Settings {
             .child(configuration)
             .child(
                 div().flex().child(
-                    self.button("done", "关闭", cx, |s, _| s.close())
+                    self.button("done", tr("关闭"), cx, |s, _| s.close())
                         .border_1()
                         .border_color(self.line())
                         .bg(self.fill())
@@ -500,24 +511,26 @@ impl Settings {
             )
         }
         if count == 0 {
-            list = list.child(self.empty("没有匹配的应用", "也可输入应用标识后点按“添加”"))
+            list = list.child(self.empty(tr("没有匹配的应用"), tr("也可输入应用标识后点按“添加”")))
         }
         let mut body = column()
-            .child(self.search("搜索应用或输入应用标识…"))
+            .child(self.search(tr("搜索应用或输入应用标识…")))
             .child(self.group().child(list));
         let add = !q.trim().is_empty() && !self.cfg.excluded(&q);
         if add || cfg!(any(target_os = "macos", target_os = "windows")) {
             let mut buttons = div().flex().gap(px(8.));
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             {
-                buttons =
-                    buttons.child(self.button("browse-apps", "浏览应用…", cx, |s, cx| {
-                        s.pick_apps(cx)
-                    }));
+                buttons = buttons.child(self.button(
+                    "browse-apps",
+                    tr("浏览应用…"),
+                    cx,
+                    |s, cx| s.pick_apps(cx),
+                ));
             }
             if add {
                 buttons = buttons.child(
-                    self.button("add-identifier", "添加", cx, |s, cx| {
+                    self.button("add-identifier", tr("添加"), cx, |s, cx| {
                         s.exclude_app(s.ui.query.clone(), cx)
                     })
                     .bg(self.accent())
@@ -648,7 +661,7 @@ impl Settings {
         if query.is_empty() {
             for &(heading, items) in GROUPS {
                 for (i, &item) in items.iter().enumerate() {
-                    rows.push((if i == 0 { heading } else { "" }, item));
+                    rows.push((if i == 0 { tr(heading) } else { "" }, item));
                 }
             }
         } else {
@@ -670,7 +683,7 @@ impl Settings {
             matches.sort_by_key(|(rank, _)| *rank);
             rows.extend(matches.into_iter().map(|(_, action)| ("", action)));
         }
-        rows.push((if query.is_empty() { "更多" } else { "" }, Custom));
+        rows.push((if query.is_empty() { tr("更多") } else { "" }, Custom));
         if !matches!(target, Target::Cycle(_)) {
             rows.push(("", Cycle));
         }
@@ -700,13 +713,11 @@ impl Settings {
         let hover = self.selection();
         let border = self.line();
         let help = match action {
-            Action::MacCenter if !cycle => {
-                "macOS屏幕中心将窗口放置在稍高于屏幕中心的位置，使其更加人性化。"
-            }
+            Action::MacCenter if !cycle => tr("macOS 屏幕中心会将窗口放在略高于屏幕中心的位置。"),
             Action::Stash if !cycle => {
-                "A single 收纳 action can only track one window. To stash\nmultiple windows, add additional 收纳 actions."
+                tr("每个收纳操作只能跟踪一个窗口。\n如需收纳多个窗口，请添加更多收纳操作。")
             }
-            _ => "自定义此快捷键触发的操作。",
+            _ => tr("自定义此快捷键触发的操作。"),
         };
         let dark = self.cfg.dark;
         let origin = Rc::new(Cell::new(None));
@@ -765,9 +776,9 @@ impl Settings {
         if cycle || (editable && matches!(action, Action::Custom | Action::Stash)) {
             let ink = if self.cfg.dark { 0xb9babc } else { 0x6e6e72 };
             let help = if cycle {
-                "Customize what this action cycles through."
+                tr("自定义此循环中的操作。")
             } else {
-                "Customize this action's custom frame."
+                tr("自定义此操作的窗口大小和位置。")
             };
             let (icon, path) = if cycle {
                 (
@@ -921,7 +932,7 @@ impl Settings {
         {
             list = list.child(
                 div().flex().child(
-                    self.button("default", "恢复默认循环", cx, move |s, cx| {
+                    self.button("default", tr("恢复默认循环"), cx, move |s, cx| {
                         s.cfg.cycles[i] = default.to_vec();
                         s.focus_sector(i);
                         s.close();
@@ -977,7 +988,11 @@ impl Settings {
             .shadow_lg()
             .overflow_hidden()
             .occlude()
-            .child(self.row().h(px(40.)).child(self.field_view("搜索…", cx)))
+            .child(
+                self.row()
+                    .h(px(40.))
+                    .child(self.field_view(tr("搜索…"), cx)),
+            )
             .child(self.separator())
             .child(list)
             .on_click(|_, _, cx| cx.stop_propagation());
@@ -1009,7 +1024,7 @@ impl Settings {
         };
         let mut picker = self.group().child(self.segments(
             "kind",
-            &["滑动或缩放", "滑动", "缩放"],
+            &[tr("滑动或缩放"), tr("滑动"), tr("缩放")],
             category,
             cx,
             |s, i| {
@@ -1024,7 +1039,7 @@ impl Settings {
                 .unwrap_or(0);
             picker = picker.child(self.separator()).child(self.segments(
                 "direction",
-                &["↑ 向上", "↓ 向下", "← 向左", "→ 向右"],
+                &[tr("↑ 向上"), tr("↓ 向下"), tr("← 向左"), tr("→ 向右")],
                 at,
                 cx,
                 |s, i| s.ui.draft.kind = GestureKind::ALL[i + 1],
@@ -1032,7 +1047,7 @@ impl Settings {
         } else if category == 2 {
             picker = picker.child(self.separator()).child(self.segments(
                 "magnify",
-                &["捏合", "张开"],
+                &[tr("捏合"), tr("张开")],
                 usize::from(g.kind == Spread),
                 cx,
                 |s, i| s.ui.draft.kind = GestureKind::ALL[i + 5],
@@ -1042,7 +1057,7 @@ impl Settings {
             .group()
             .child(self.segments(
                 "fingers",
-                &["2 指", "3 指", "4 指", "5 指"],
+                &[tr("2 指"), tr("3 指"), tr("4 指"), tr("5 指")],
                 (g.fingers - 2) as usize,
                 cx,
                 |s, i| {
@@ -1054,11 +1069,11 @@ impl Settings {
             ))
             .child(self.separator());
         fingers = if g.fingers == 2 {
-            fingers.child(self.unavailable("触发区域", "仅标题栏"))
+            fingers.child(self.unavailable(tr("触发区域"), tr("仅标题栏")))
         } else {
             fingers.child(self.segments(
                 "zone",
-                &["标题栏", "任意位置"],
+                &[tr("标题栏"), tr("任意位置")],
                 usize::from(g.anywhere),
                 cx,
                 |s, i| s.ui.draft.anywhere = i == 1,
@@ -1066,14 +1081,14 @@ impl Settings {
         };
         let mut view = column()
             .child(picker)
-            .child(self.section("手指数", fingers));
+            .child(self.section(tr("手指数"), fingers));
         let conflict = picked && self.cfg.gesture_conflict(index, g);
         let disabled = !picked || conflict;
         let choose_action =
             picked && g.kind != Radial && (index.is_none() || g.action == Action::NoAction);
         if conflict {
             view = view.child(
-                self.caption("此手势与其他手势冲突，请更改手指数或方向。")
+                self.caption(tr("此手势与其他手势冲突，请更改手指数或方向。"))
                     .text_color(rgb(0xcf4a38)),
             )
         }
@@ -1082,9 +1097,9 @@ impl Settings {
                 self.button(
                     "commit-gesture",
                     if choose_action {
-                        "选择操作…"
+                        tr("选择操作…")
                     } else {
-                        "完成"
+                        tr("完成")
                     },
                     cx,
                     move |s, cx| {
@@ -1109,7 +1124,7 @@ impl Settings {
         let removable =
             !selected.is_empty() && (self.page == Keys || selected.len() < actions.len());
         let add = self
-            .button("add-cycle", "添加", cx, |s, cx| {
+            .button("add-cycle", tr("添加"), cx, |s, cx| {
                 s.finish_cycle_name(cx);
                 s.update_cycle(|rows, settings| {
                     rows.insert(0, Action::NoAction);
@@ -1126,7 +1141,7 @@ impl Settings {
             .border_color(self.line())
             .bg(self.fill());
         let remove = self
-            .button("remove-cycle", "移除", cx, |s, cx| {
+            .button("remove-cycle", tr("移除"), cx, |s, cx| {
                 s.remove_cycle_steps(cx)
             })
             .rounded(px(2.))
@@ -1141,7 +1156,7 @@ impl Settings {
             .max_h(px((self.ui.view_height - 190.).max(100.)))
             .overflow_y_scroll();
         if actions.is_empty() {
-            list = list.child(self.empty("没有内容可供循环", "点按“添加”以添加循环内容"));
+            list = list.child(self.empty(tr("没有内容可供循环"), tr("点按“添加”以添加循环内容")));
         }
         let parent = self
             .ui
@@ -1201,11 +1216,11 @@ impl Settings {
                 .id("cycle-name")
                 .cursor_text()
                 .when(self.ui.editing_cycle_name, |d| {
-                    d.child(self.field_view("循环快捷键", cx))
+                    d.child(self.field_view(tr("循环快捷键"), cx))
                 })
                 .when(!self.ui.editing_cycle_name, |d| {
                     if name.is_empty() {
-                        d.child(div().text_color(self.muted()).child("循环快捷键"))
+                        d.child(div().text_color(self.muted()).child(tr("循环快捷键")))
                     } else {
                         d.child(div().truncate().child(name.clone()))
                     }
@@ -1234,7 +1249,7 @@ impl Settings {
         )
         .child(
             div().flex().child(
-                self.button("done", "关闭", cx, |s, cx| {
+                self.button("done", tr("关闭"), cx, |s, cx| {
                     s.finish_cycle_name(cx);
                     s.close();
                 })

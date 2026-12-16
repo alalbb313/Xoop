@@ -30,6 +30,10 @@ pub const TRIGGERS: &[(&str, &str)] = &[
     ("right-command", "右 Win"),
     #[cfg(target_os = "windows")]
     ("left-command", "左 Win"),
+    #[cfg(target_os = "linux")]
+    ("right-command", "右 Super"),
+    #[cfg(target_os = "linux")]
+    ("left-command", "左 Super"),
     ("middle-mouse", "鼠标中键"),
 ];
 pub fn valid_trigger(trigger: &str) -> bool {
@@ -49,7 +53,7 @@ pub fn valid_trigger(trigger: &str) -> bool {
 }
 
 pub fn key_label(key: &str) -> String {
-    if key.contains('+') {
+    if key != "+" && key.contains('+') {
         return key
             .split('+')
             .map(key_label)
@@ -68,6 +72,8 @@ pub fn key_label(key: &str) -> String {
         "cmd" => {
             if cfg!(target_os = "windows") {
                 "Win"
+            } else if cfg!(target_os = "linux") {
+                "Super"
             } else {
                 "⌘"
             }
@@ -108,7 +114,7 @@ pub fn key_label(key: &str) -> String {
         "numpad-decimal" => ".",
         "numpad-equal" => "=",
         n if n.starts_with("numpad-") => &n[7..],
-        "" => "未绑定",
+        "" => crate::i18n::tr("未绑定"),
         other => return other.to_uppercase(),
     }
     .into()
@@ -238,20 +244,28 @@ impl Default for Binding {
 }
 
 impl Binding {
-    fn screen_shortcuts() -> impl Iterator<Item = Self> {
+    fn window_shortcuts() -> impl Iterator<Item = Self> {
         [
-            ("cmd+ctrl+right", Action::Next),
-            ("cmd+ctrl+left", Action::Prev),
+            ("-", Action::Prev),
+            ("=", Action::Next),
+            ("\\", Action::Initial),
         ]
         .into_iter()
-        .filter(|_| cfg!(any(target_os = "macos", target_os = "windows")))
         .map(|(key, action)| Self {
             key: key.into(),
             action,
-            bypass_trigger_key: true,
-            left_command: true,
             ..Self::default()
         })
+    }
+
+    // The main keyboard's + shares the = key. Keep the physical key for
+    // matching and serialization because + separates components of a chord.
+    pub fn key_legend<'a>(&self, key: &'a str) -> &'a str {
+        if self.action == Action::Next && key == "=" {
+            "+"
+        } else {
+            key
+        }
     }
 
     pub fn settings_at(&self, index: usize) -> Option<&crate::custom::ActionSettings> {
@@ -313,7 +327,7 @@ impl GestureKind {
         Self::Spread,
     ];
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             Self::Radial => "滑动或缩放",
             Self::Up => "向上滑动",
             Self::Down => "向下滑动",
@@ -321,7 +335,7 @@ impl GestureKind {
             Self::Right => "向右滑动",
             Self::Pinch => "捏合",
             Self::Spread => "张开",
-        }
+        })
     }
 }
 
@@ -359,6 +373,8 @@ pub struct Config {
     pub animate_resizes: bool,
     pub cycle_restart: bool,
     pub hide_menu_bar_icon: bool,
+    #[serde(skip_serializing_if = "crate::i18n::Language::is_system")]
+    pub language: crate::i18n::Language,
     pub use_system_window_manager: bool,
     // Round-trip legacy Loop preferences. Xoop only links to stable releases.
     pub include_development_versions: bool,
@@ -442,6 +458,7 @@ impl Default for Config {
             animate_resizes: false,
             cycle_restart: false,
             hide_menu_bar_icon: false,
+            language: crate::i18n::Language::System,
             use_system_window_manager: false,
             include_development_versions: false,
             automatically_update: false,
@@ -453,7 +470,7 @@ impl Default for Config {
             blur: true,
             wallpaper_accent: false,
             launch_at_login: false,
-            side_dependent: cfg!(target_os = "macos"),
+            side_dependent: true,
             focus_on_resize: true,
             haptic_feedback: true,
             inspector: true,
@@ -480,12 +497,7 @@ impl Default for Config {
             custom_frame: [10, 10, 80, 80],
             custom_cycle: vec![Left, Right, Maximize],
             enabled: true,
-            trigger: if cfg!(target_os = "macos") {
-                "left-command+left-shift"
-            } else {
-                "left-shift+left-alt"
-            }
-            .into(),
+            trigger: "left-shift+left-command".into(),
             delay: 0,
             under_pointer: true,
             pointer_screen: true,
@@ -528,7 +540,7 @@ impl Default for Config {
                 cycle: slot.map(|i: usize| CYCLES[i].to_vec()),
                 ..Default::default()
             })
-            .chain(Binding::screen_shortcuts())
+            .chain(Binding::window_shortcuts())
             .collect(),
         }
     }
@@ -566,7 +578,9 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e.into()),
         };
-        Self::from_profile(&text).with_context(|| format!("设置文件格式错误 {}", path.display()))
+        Self::from_profile(&text).with_context(|| {
+            crate::i18n::tr("设置文件格式错误 {}").replace("{}", &path.to_string_lossy())
+        })
     }
 
     fn from_profile(text: &str) -> Result<Self> {
@@ -585,8 +599,10 @@ impl Config {
         // shortcut the user later removes must stay removed on the next launch.
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if raw.get("screen_shortcuts_added").is_none() {
-            for binding in Binding::screen_shortcuts() {
-                if cfg.conflict_for(usize::MAX, &binding).is_none() {
+            for binding in Binding::window_shortcuts() {
+                if !cfg.bindings.iter().any(|b| b.action == binding.action)
+                    && cfg.conflict_for(usize::MAX, &binding).is_none()
+                {
                     cfg.bindings.push(binding);
                 }
             }
@@ -723,8 +739,7 @@ impl Config {
                 b.key.is_empty()
                     || binding_identity(&b.key, b.bypass_trigger_key)
                         .is_some_and(|k| keys.insert((b.bypass_trigger_key, k))),
-                "无效或重复的快捷键 {}",
-                b.key
+                crate::i18n::tr("无效或重复的快捷键 {}").replace("{}", &b.key)
             );
         }
         Ok(())
@@ -974,23 +989,28 @@ mod tests {
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
-    fn existing_profiles_gain_free_screen_shortcuts_once() {
+    fn legacy_profiles_gain_only_unassigned_window_shortcuts_once() {
         let old = serde_json::json!({
             "bindings": [
                 {"key":"right","action":"right-half"},
-                {"key":"ctrl+left+cmd","action":"center","bypass_trigger_key":true}
+                {"key":"-","action":"center"},
+                {"key":"ctrl+left+cmd","action":"previous-screen","bypass_trigger_key":true},
+                {"key":"\\","action":"maximize"}
             ],
             "times_looped": 57
         });
         let mut cfg = Config::from_profile(&old.to_string()).unwrap();
         assert_eq!(cfg.times_looped, 57);
-        assert_eq!(cfg.bindings.len(), 3);
+        assert_eq!(cfg.bindings.len(), 5);
         assert_eq!(cfg.bindings[0].action, Action::Right);
         assert_eq!(cfg.bindings[1].action, Action::Center);
+        assert_eq!(cfg.bindings[2].key, "ctrl+left+cmd");
+        assert!(cfg.bindings[2].bypass_trigger_key);
+        assert_eq!(cfg.bindings[3].action, Action::Maximize);
         let b = cfg.bindings.pop().unwrap();
         assert_eq!(b.action, Action::Next);
-        assert!(b.bypass_trigger_key && b.left_command);
-        assert_eq!(b.effective_keys("left-alt"), ["cmd", "ctrl", "right"]);
+        assert!(!b.bypass_trigger_key && !b.left_command);
+        assert_eq!(b.effective_keys("left-alt"), ["=", "alt"]);
         let saved = serde_json::to_string(&cfg).unwrap();
         assert_eq!(Config::from_profile(&saved).unwrap().bindings, cfg.bindings);
     }
@@ -1308,21 +1328,16 @@ mod tests {
             ),
             (10, 0, 0, 1, 1)
         );
-        assert_eq!(
-            c.trigger,
-            if cfg!(target_os = "macos") {
-                "left-command+left-shift"
-            } else {
-                "left-shift+left-alt"
-            }
-        );
-        assert_eq!(c.side_dependent, cfg!(target_os = "macos"));
+        assert_eq!(c.trigger, "left-shift+left-command");
+        assert!(c.side_dependent);
         assert_eq!(
             c.trigger_name(),
             if cfg!(target_os = "macos") {
-                "左 ⌘ + 左 Shift"
+                "左 Shift + 左 ⌘"
+            } else if cfg!(target_os = "windows") {
+                "左 Shift + 左 Win"
             } else {
-                "Shift + Alt"
+                "左 Shift + 左 Super"
             }
         );
         assert_eq!(
@@ -1400,20 +1415,28 @@ mod tests {
     }
 
     #[test]
-    fn default_screen_shortcuts_are_independent_on_mac_and_windows() {
+    fn default_window_shortcuts_track_the_trigger_on_every_platform() {
         let c = Config::default();
-        let expected: &[(&str, Action)] = if cfg!(any(target_os = "macos", target_os = "windows")) {
-            &[("right", Action::Next), ("left", Action::Prev)]
-        } else {
-            &[]
-        };
+        let expected = [
+            ("-", "-", Action::Prev),
+            ("=", "+", Action::Next),
+            ("\\", "\\", Action::Initial),
+        ];
         assert_eq!(c.bindings.len(), 10 + expected.len());
-        assert!(c.bindings[..10].iter().all(|b| !b.bypass_trigger_key));
-        for (binding, &(arrow, action)) in c.bindings[10..].iter().zip(expected) {
-            assert!(binding.bypass_trigger_key && binding.left_command);
+        assert!(
+            c.bindings
+                .iter()
+                .all(|b| !b.bypass_trigger_key && !b.left_command)
+        );
+        for (binding, (key, legend, action)) in c.bindings[10..].iter().zip(expected) {
             assert_eq!(binding.action, action);
-            assert_eq!(binding.effective_keys(&c.trigger), ["cmd", "ctrl", arrow]);
+            assert_eq!(binding.key, key);
+            assert_eq!(binding.key_legend(key), legend);
+            assert_eq!(binding.effective_keys(&c.trigger), [key, "cmd", "shift"]);
+            assert_eq!(binding.effective_keys("right-control"), [key, "ctrl"]);
         }
+        assert_eq!(Binding::default().key_legend("="), "=");
+        c.validate().unwrap();
     }
 
     #[test]
@@ -1434,6 +1457,8 @@ mod tests {
             "middle-mouse",
             "left-alt+left-shift",
             "right-control+left-shift+left-alt",
+            "left-control+left-command",
+            "right-alt+left-shift+right-command+left-control+right-control",
         ] {
             assert!(valid_trigger(trigger));
         }
@@ -1448,16 +1473,10 @@ mod tests {
         ] {
             assert!(!valid_trigger(trigger));
         }
-        for trigger in [
-            "",
-            "left-control+left-command",
-            "right-alt+left-shift+right-command+left-control+right-control",
-        ] {
-            assert_eq!(
-                valid_trigger(trigger),
-                cfg!(any(target_os = "macos", target_os = "windows"))
-            );
-        }
+        assert_eq!(
+            valid_trigger(""),
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
         assert_eq!(
             valid_trigger("fn+right-alt+left-shift+right-command+left-control"),
             cfg!(target_os = "macos")

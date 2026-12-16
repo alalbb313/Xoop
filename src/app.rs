@@ -2,6 +2,7 @@ use crate::{
     config::Config,
     engine::{Engine, Visual},
     gesture::Choice,
+    i18n::tr,
     layout::{Action, Rect},
     overlay::{self, Overlay},
     platform,
@@ -45,7 +46,23 @@ pub enum Launch {
     Login,
 }
 
+fn app_menu_labels() -> [&'static str; 3] {
+    [tr(CHECK_FOR_UPDATES), tr("最小化"), tr("退出 Xoop")]
+}
+
+fn update_app_menu(cx: &App) {
+    let [check, minimize, quit] = app_menu_labels();
+    cx.set_menus([Menu::new("Xoop").items([
+        MenuItem::action(check, CheckForUpdates),
+        MenuItem::separator(),
+        MenuItem::action(minimize, Minimize),
+        MenuItem::separator(),
+        MenuItem::action(quit, Quit),
+    ])]);
+}
+
 pub fn launch(cfg: Config, launch: Launch) {
+    crate::i18n::apply(cfg.language);
     let demo = launch == Launch::Demo;
     let login = launch == Launch::Login;
     let (tx, jobs) = std::sync::mpsc::channel();
@@ -109,13 +126,7 @@ pub fn launch(cfg: Config, launch: Launch) {
                     None,
                 ),
             ]);
-            cx.set_menus([Menu::new("Xoop").items([
-                MenuItem::action(CHECK_FOR_UPDATES, CheckForUpdates),
-                MenuItem::separator(),
-                MenuItem::action("最小化", Minimize),
-                MenuItem::separator(),
-                MenuItem::action("退出 Xoop", Quit),
-            ])]);
+            update_app_menu(cx);
             let bounds = Bounds::centered(
                 None,
                 size(
@@ -192,10 +203,13 @@ struct Settings {
     monitor: Option<platform::Monitor>,
     #[cfg(target_os = "windows")]
     tray: Option<platform::Tray>,
+    #[cfg(target_os = "linux")]
+    tray_events: Option<async_channel::Sender<platform::TrayEvent>>,
     login_enabled: bool,
     #[cfg(target_os = "macos")]
     appearance: (bool, usize, bool),
     error: Option<String>,
+    monitor_error: Option<String>,
     ready: bool,
     page: Page,
     choice: Choice,
@@ -206,6 +220,40 @@ struct Settings {
 }
 
 impl Settings {
+    fn sync_language(&self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        let previous = app_menu_labels();
+        if !crate::i18n::apply(self.cfg.language) {
+            return;
+        }
+        #[cfg(not(target_os = "macos"))]
+        update_app_menu(cx);
+        #[cfg(target_os = "macos")]
+        {
+            if status::relabel_app_menu(previous).is_none() {
+                update_app_menu(cx);
+            }
+            status::update_menu();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(tx) = &self.tray_events {
+            let _ = tx.try_send(platform::TrayEvent::Language);
+        }
+        // Windows builds its tray menu on demand, using the current language.
+        cx.notify();
+    }
+
+    fn refresh_permission(&mut self, cx: &mut Context<Self>) {
+        let ready = self.demo || platform::status().is_ok();
+        if self.ready != ready {
+            self.ready = ready;
+            self.monitor = None;
+            self.monitor_error = None;
+            self.engine.suspend();
+            cx.notify();
+        }
+    }
+
     fn new(
         cfg: Config,
         demo: bool,
@@ -227,8 +275,9 @@ impl Settings {
             s.held.clear();
             s.cancel_recording();
             if s.active {
-                if !s.demo {
-                    s.ready = platform::status().is_ok();
+                s.refresh_permission(cx);
+                if s.cfg.language.is_system() {
+                    s.sync_language(cx);
                 }
                 #[cfg(not(target_os = "windows"))]
                 {
@@ -256,6 +305,8 @@ impl Settings {
             async {}
         })
         .detach();
+        #[cfg(target_os = "linux")]
+        let tray_events = (!demo).then(|| Self::install_tray(w, cx));
         if !demo {
             #[cfg(target_os = "macos")]
             if let Err(e) = status::install(w, cx) {
@@ -263,8 +314,6 @@ impl Settings {
             }
             #[cfg(target_os = "macos")]
             status::appearance(&cfg, cx);
-            #[cfg(target_os = "linux")]
-            Self::install_tray(w, cx);
             Self::listen(jobs, cx);
         }
         let mut choice = Choice::default();
@@ -280,6 +329,8 @@ impl Settings {
             active: w.is_window_active(),
             engine: Engine::default(),
             monitor: None,
+            #[cfg(target_os = "linux")]
+            tray_events,
             #[cfg(target_os = "windows")]
             tray: if demo {
                 None
@@ -293,6 +344,7 @@ impl Settings {
             appearance: (cfg.show_dock, cfg.icon, cfg.hide_menu_bar_icon),
             cfg,
             error: None,
+            monitor_error: None,
             ready,
             demo,
             page: Page::Icon,
@@ -305,7 +357,10 @@ impl Settings {
     }
 
     #[cfg(target_os = "linux")]
-    fn install_tray(w: &mut Window, cx: &mut Context<Self>) {
+    fn install_tray(
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Sender<platform::TrayEvent> {
         use platform::TrayEvent;
         let dark = |w: &Window| {
             matches!(
@@ -315,6 +370,7 @@ impl Settings {
         };
         let initial = dark(w);
         let (events, rx) = async_channel::unbounded();
+        let tx = events.clone();
         let theme = events.clone();
         cx.observe_window_appearance(w, move |_, w, _| {
             let _ = theme.try_send(TrayEvent::Appearance(dark(w)));
@@ -334,6 +390,10 @@ impl Settings {
                 }
             };
             while let Ok(event) = rx.recv().await {
+                if event == TrayEvent::Language {
+                    tray.refresh_menu().await;
+                    continue;
+                }
                 if let TrayEvent::Appearance(dark) = event {
                     if let Err(e) = tray.set_dark(dark).await {
                         eprintln!("无法更新托盘图标 • {e:#}");
@@ -358,11 +418,15 @@ impl Settings {
             }
         })
         .detach();
+        tx
     }
 
     #[cfg(target_os = "macos")]
     fn diagnostics(&self) -> anyhow::Result<String> {
-        platform::status()?;
+        anyhow::ensure!(
+            platform::status().is_ok(),
+            "常驻 Xoop 的辅助功能权限尚未生效，请在系统设置中核对正在运行的 Xoop.app"
+        );
         let monitor = self.monitor.as_ref();
         let listener = match monitor {
             _ if !self.cfg.enabled => "已停用",
@@ -450,15 +514,10 @@ impl Settings {
                         if status::take_update_request() {
                             s.check_updates(cx);
                         }
-                        if checked_permission.elapsed() >= Duration::from_millis(750) {
-                            checked_permission = std::time::Instant::now();
-                            let ready = platform::status().is_ok();
-                            if ready != s.ready {
-                                s.ready = ready;
-                                s.monitor = None;
-                                s.engine.suspend();
-                                cx.notify();
-                            }
+                        let now = std::time::Instant::now();
+                        if status::permission_check_due(checked_permission, now) {
+                            checked_permission = now;
+                            s.refresh_permission(cx);
                         }
                         let active = status::settings_active();
                         if s.active != active {
@@ -561,6 +620,11 @@ impl Settings {
                             {
                                 s.monitor = Some(platform::Monitor::new(&s.cfg, wake.clone())?);
                             }
+                            // A recovered monitor can stay idle for a long time
+                            // before the first overlay. Clear only its own error.
+                            if s.monitor_error.take().is_some() {
+                                cx.notify();
+                            }
                         }
                         let monitor = s.monitor.as_mut().unwrap();
                         let mut visual = None;
@@ -598,8 +662,13 @@ impl Settings {
                                 m.cancel();
                             }
                             let message = e.to_string();
-                            if s.error.as_ref() != Some(&message) {
-                                s.error = Some(message);
+                            let error = if s.monitor.is_none() {
+                                &mut s.monitor_error
+                            } else {
+                                &mut s.error
+                            };
+                            if error.as_ref() != Some(&message) {
+                                *error = Some(message);
                                 cx.notify();
                             }
                             (None, if s.monitor.is_none() { 1000 } else { 100 })
@@ -659,7 +728,7 @@ impl Settings {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("添加".into()),
+            prompt: Some(tr("添加").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = response.await else {
@@ -686,7 +755,7 @@ impl Settings {
                     if let Some(id) = id {
                         s.add_exclusion(id, cx);
                     } else {
-                        s.error = Some("所选文件不是可识别的应用".into());
+                        s.error = Some(tr("所选文件不是可识别的应用").into());
                         cx.notify();
                     }
                 }
@@ -709,6 +778,7 @@ impl Settings {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        self.sync_language(cx);
         self.monitor = None;
         if !self.cfg.enabled {
             self.engine.cancel();
@@ -731,7 +801,11 @@ impl Settings {
                     }
                 }
             }
-            self.error = self.cfg.save().err().map(|e| format!("无法保存设置 • {e}"));
+            self.error = self
+                .cfg
+                .save()
+                .err()
+                .map(|e| format!("{} • {e}", tr("无法保存设置")));
         }
         cx.notify();
     }
@@ -788,12 +862,12 @@ impl Render for Unlock {
                     .gap(px(4.))
                     .text_color(white())
                     .text_size(px(15.))
-                    .child("已解锁新图标")
+                    .child(tr("已解锁新图标"))
                     .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgba(0xffffffbd))
-                            .child(format!("已使用 Xoop {} 次", settings::UNLOCKS[self.0])),
+                        div().text_size(px(12.)).text_color(rgba(0xffffffbd)).child(
+                            tr("已使用 Xoop {} 次")
+                                .replace("{}", &settings::UNLOCKS[self.0].to_string()),
+                        ),
                     ),
             )
     }

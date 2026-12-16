@@ -831,13 +831,24 @@ mod tests {
     }
 
     #[test]
-    fn screen_shortcuts_require_left_win_and_preserve_the_trigger_arrows() {
+    fn custom_detached_screen_shortcuts_still_support_left_win_and_ctrl() {
+        use crate::config::Binding;
         use crate::layout::Action;
-        let cfg = Config::default();
+        let mut cfg = Config {
+            trigger: "right-control".into(),
+            ..Config::default()
+        };
         for (vk, arrow, screen, half) in [
             (VK_LEFT, "left", Action::Prev, Action::Left),
             (VK_RIGHT, "right", Action::Next, Action::Right),
         ] {
+            cfg.bindings.push(Binding {
+                key: format!("cmd+ctrl+{arrow}"),
+                action: screen,
+                bypass_trigger_key: true,
+                left_command: true,
+                ..Binding::default()
+            });
             let all = shortcuts::CTRL | shortcuts::CMD;
             // Either Ctrl works, including legacy right Ctrl triggers.
             for extra in [None, Some(shortcuts::CMD)] {
@@ -859,8 +870,74 @@ mod tests {
     }
 
     #[test]
-    fn default_shift_alt_needs_both_families_on_either_side() {
+    fn default_trigger_requires_left_shift_and_left_win() {
         let trigger = Trigger::new(&Config::default()).unwrap();
+        for shift in [VK_LSHIFT, VK_RSHIFT] {
+            for win in [VK_LWIN, VK_RWIN] {
+                assert!(!trigger.complete(|k| k == shift));
+                assert!(!trigger.complete(|k| k == win));
+                assert_eq!(
+                    trigger.complete(|k| k == shift || k == win),
+                    shift == VK_LSHIFT && win == VK_LWIN
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn default_win_shift_dispatches_linked_oem_keys_and_arrow_cycles() {
+        use crate::layout::Action;
+
+        let cfg = Config::default();
+        let trigger = Trigger::new(&cfg).unwrap();
+        let held = |k| matches!(k, VK_LSHIFT | VK_LWIN);
+        let flags = modifiers(held);
+        let extra = modifiers(|k| !trigger.includes(k) && held(k));
+        assert_eq!(extra, 0);
+        assert!(shortcuts::ready(&cfg, false, 100, 100));
+        let commands = cfg.keys();
+        for (vk, key, action) in [
+            (VK_OEM_MINUS, "-", Action::Prev),
+            (VK_OEM_PLUS, "=", Action::Next),
+            (VK_OEM_5, "\\", Action::Initial),
+            (VK_LEFT, "left", Action::Left),
+            (VK_RIGHT, "right", Action::Right),
+        ] {
+            assert!(commands.iter().any(|k| k == key));
+            assert_eq!(key_code(key), Some(vk));
+            let mut chord = shortcuts::Chord::default();
+            assert!(chord.press(&cfg, vk, key, flags, None, false).is_none());
+            let hit = chord
+                .press(&cfg, vk, key, flags, Some(extra), false)
+                .unwrap();
+            assert_eq!(cfg.bindings[hit.index].action, action);
+            assert!(!cfg.bindings[hit.index].bypass_trigger_key);
+            assert!(!hit.reverse);
+        }
+        // Keep the Windows screenshot shortcut and virtual desktop commands available.
+        assert!(!commands.iter().any(|k| k == "s"));
+        assert!(
+            shortcuts::Chord::default()
+                .press(
+                    &cfg,
+                    VK_LEFT,
+                    "left",
+                    shortcuts::CMD | shortcuts::CTRL,
+                    None,
+                    false
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn saved_shift_alt_can_still_use_either_side() {
+        let trigger = Trigger::new(&Config {
+            trigger: "left-shift+left-alt".into(),
+            side_dependent: false,
+            ..Config::default()
+        })
+        .unwrap();
         for shift in [VK_LSHIFT, VK_RSHIFT] {
             for alt in [VK_LMENU, VK_RMENU] {
                 assert!(!trigger.complete(|k| k == shift));

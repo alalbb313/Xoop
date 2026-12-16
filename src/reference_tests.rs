@@ -164,6 +164,7 @@ fn every_user_action_and_input_default_is_represented() {
         ("enableGestures", c.enable_gestures),
         ("doubleClickToTrigger", c.double_click),
         ("middleClickTriggersLoop", c.middle_click),
+        ("sideDependentTriggerKey", c.side_dependent),
         ("hapticFeedback", c.haptic_feedback),
         ("focusWindowOnResize", c.focus_on_resize),
         ("enableRadialMenuCustomization", c.custom_radial),
@@ -171,11 +172,6 @@ fn every_user_action_and_input_default_is_represented() {
     ] {
         assert_eq!(source["flags"][name], actual, "{name}");
     }
-    // The non-Mac default accepts Shift + Alt on either side.
-    assert_eq!(
-        c.side_dependent,
-        cfg!(target_os = "macos") && source["flags"]["sideDependentTriggerKey"] == true
-    );
     let d = reference().defaults;
     for (key, value) in [
         ("gestureTitlebarHeight", c.titlebar_height),

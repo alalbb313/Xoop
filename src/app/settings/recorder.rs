@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::{KEYBIND_LIMIT, MODIFIERS, trigger_modifier, valid_key};
+use crate::i18n::tr;
 use std::time::Instant;
 
 #[cfg(target_os = "macos")]
@@ -23,6 +24,9 @@ pub(super) struct Recorder {
 
 fn normalized(key: &str, mods: Modifiers) -> &str {
     match key {
+        "+" => "=",
+        "_" => "-",
+        "|" => "\\",
         "numpad-enter" => "enter",
         "home" if mods.function => "left",
         "end" if mods.function => "right",
@@ -271,7 +275,7 @@ impl Settings {
         let bypass = self.cfg.bindings[i].bypass_trigger_key;
         self.ui.recorder.warning = None;
         if !capture_key(&mut self.held, k, mods, &self.cfg.trigger, bypass) {
-            self.warn_binding(i, "You can only use up to 6 keys in a keybind.".into(), cx);
+            self.warn_binding(i, tr("一个快捷键最多可包含 6 个按键。").into(), cx);
         }
         cx.notify();
     }
@@ -292,7 +296,7 @@ impl Settings {
         keys.sort_by_key(|k| sort_key(k));
         let mut candidate = self.cfg.bindings[i].clone();
         if candidate.bypass_trigger_key && !keys.iter().any(|k| MODIFIERS.contains(&k.as_str())) {
-            self.warn_binding(i, "Please include at least one modifier key.".into(), cx);
+            self.warn_binding(i, tr("请至少包含一个修饰键。").into(), cx);
             return;
         }
         candidate.key = keys.join("+");
@@ -302,18 +306,18 @@ impl Settings {
     fn apply_binding(&mut self, i: usize, candidate: Binding, cx: &mut Cx) {
         if let Some(other) = self.cfg.conflict_for(i, &candidate) {
             let name = match other.action {
-                Action::Custom if other.name.is_none() => "另一个快捷键",
-                Action::Stash if other.name.is_none() => "另一个收纳快捷键",
+                Action::Custom if other.name.is_none() => tr("另一个快捷键"),
+                Action::Stash if other.name.is_none() => tr("另一个收纳快捷键"),
                 _ => Self::binding_label(other),
             };
-            self.warn_binding(i, format!("此快捷键已被{name}占用。"), cx);
+            self.warn_binding(i, tr("此快捷键已被{}占用。").replace("{}", name), cx);
             return;
         }
         if !candidate.bypass_trigger_key
             && !candidate.key.is_empty()
             && crate::config::chord_identity(&candidate.key).is_none()
         {
-            self.warn_binding(i, "You can only use up to 6 keys in a keybind.".into(), cx);
+            self.warn_binding(i, tr("一个快捷键最多可包含 6 个按键。").into(), cx);
             return;
         }
         self.cfg.bindings[i] = candidate;
@@ -402,7 +406,7 @@ impl Settings {
             .when(duplicate, |d| d.opacity(0.5))
             .children(
                 keys.into_iter()
-                    .map(|k| self.keycap(k, rec, b.left_command, cx)),
+                    .map(|k| self.keycap(b.key_legend(k), rec, b.left_command, cx)),
             )
             .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                 cx.stop_propagation();
@@ -437,8 +441,8 @@ impl Settings {
                 d.child(
                     center()
                         .h(px(27.))
-                        .when(cfg!(target_os = "windows"), |d| d.px(px(5.)))
-                        .when(!cfg!(target_os = "windows"), |d| {
+                        .when(!cfg!(target_os = "macos"), |d| d.px(px(5.)))
+                        .when(cfg!(target_os = "macos"), |d| {
                             d.w(px(25. + 17. * bound_keys.len().saturating_sub(1) as f32))
                         })
                         .gap(px(3.))
@@ -467,7 +471,7 @@ impl Settings {
                 d.on_hover(cx.listener(move |s, hover: &bool, w, cx| {
                     if *hover {
                         s.ui.recorder.anchor = w.mouse_position();
-                        s.warn_binding(i, "此按键组合与已有快捷键冲突。".into(), cx);
+                        s.warn_binding(i, tr("此按键组合与已有快捷键冲突。").into(), cx);
                     }
                 }))
             })
@@ -491,9 +495,9 @@ impl Settings {
             && let Some(b) = self.cfg.bindings.get(i)
         {
             let title = if b.bypass_trigger_key {
-                "Link Trigger Key"
+                tr("关联触发键")
             } else {
-                "Unlink Trigger Key"
+                tr("解除与触发键的关联")
             };
             let mut menu = column()
                 .absolute()
@@ -508,7 +512,7 @@ impl Settings {
                     s.ui.recorder.menu = None;
                     cx.notify();
                 }));
-            for (clear, label) in [(false, title), (true, "Clear Keybind")] {
+            for (clear, label) in [(false, title), (true, tr("清空快捷键"))] {
                 menu = menu.child(
                     self.button(
                         ("menu-key", usize::from(clear)),
@@ -596,6 +600,26 @@ mod tests {
             Some("/\u{20e3}")
         );
         assert_eq!(special_caption("5"), None);
+    }
+
+    #[test]
+    fn shifted_window_keys_record_the_physical_key_without_trigger_modifiers() {
+        let mods = Modifiers {
+            shift: true,
+            platform: true,
+            ..Default::default()
+        };
+        for (text, key) in [("_", "-"), ("+", "="), ("|", "\\")] {
+            let mut keys = Vec::new();
+            assert!(capture_key(
+                &mut keys,
+                text,
+                mods,
+                "left-shift+left-command",
+                false
+            ));
+            assert_eq!(keys, [key]);
+        }
     }
 
     #[test]

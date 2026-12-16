@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 
 fn pc_modifier_label(name: &str) -> Option<&'static str> {
     match crate::config::trigger_modifier(name).unwrap_or(name) {
@@ -95,25 +96,26 @@ impl Settings {
         let general = self.rows([
             self.toggle(
                 #[cfg(target_os = "macos")]
-                "随\u{2009}macOS\u{2009}启动",
+                tr("随\u{2009}macOS\u{2009}启动"),
                 #[cfg(not(target_os = "macos"))]
-                "随系统启动",
+                tr("随系统启动"),
                 c.launch_at_login,
                 |c| c.launch_at_login = !c.launch_at_login,
                 cx,
             ),
             #[cfg(target_os = "macos")]
             self.toggle(
-                "隐藏菜单栏图标",
+                tr("隐藏菜单栏图标"),
                 c.hide_menu_bar_icon,
                 |c| c.hide_menu_bar_icon = !c.hide_menu_bar_icon,
                 cx,
             ),
+            self.language_row(cx),
             self.slider(Slider::Animation, cx),
         ]);
         let system_wm = c.native_layout();
         let mut window = vec![self.toggle(
-            "使用光标所在的屏幕",
+            tr("使用光标所在的屏幕"),
             c.pointer_screen,
             |c| c.pointer_screen = !c.pointer_screen,
             cx,
@@ -121,59 +123,59 @@ impl Settings {
         if !system_wm {
             window.extend([
                 self.toggle(
-                    "拖拽时恢复窗口大小",
+                    tr("拖拽时恢复窗口大小"),
                     c.restore_on_drag,
                     |c| c.restore_on_drag = !c.restore_on_drag,
                     cx,
                 ),
-                self.open_row("边距", "Configure…", Sheet::Padding, cx),
+                self.open_row(tr("边距"), tr("配置…"), Sheet::Padding, cx),
             ]);
         }
         let mut cursor = Vec::new();
         if c.preview {
             cursor.push(self.toggle(
-                "随窗口移动光标",
+                tr("随窗口移动光标"),
                 c.move_cursor,
                 |c| c.move_cursor = !c.move_cursor,
                 cx,
             ));
         }
         cursor.push(self.toggle(
-            "调整光标下的窗口大小",
+            tr("调整光标下的窗口大小"),
             c.under_pointer,
             |c| c.under_pointer = !c.under_pointer,
             cx,
         ));
         if c.under_pointer && !system_wm {
             cursor.push(self.toggle(
-                "在更改窗口大小时给予焦点",
+                tr("在更改窗口大小时给予焦点"),
                 c.focus_on_resize,
                 |c| c.focus_on_resize = !c.focus_on_resize,
                 cx,
             ));
         }
         let mut snap = vec![self.toggle(
-            "开启窗口吸附",
+            tr("开启窗口吸附"),
             c.window_snapping,
             |c| c.window_snapping = !c.window_snapping,
             cx,
         )];
         if c.window_snapping && cfg!(target_os = "macos") {
             snap.push(self.toggle(
-                "禁用调度中心手势",
+                tr("禁用调度中心手势"),
                 c.suppress_mission_control,
                 |c| c.suppress_mission_control = !c.suppress_mission_control,
                 cx,
             ));
         }
         let mut view = column()
-            .child(self.section("通用", general))
-            .child(self.section("窗口", self.rows(window)))
-            .child(self.section("光标", self.rows(cursor)))
-            .child(self.section("窗口贴靠", self.rows(snap)));
+            .child(self.section(tr("通用"), general))
+            .child(self.section(tr("窗口"), self.rows(window)))
+            .child(self.section(tr("光标"), self.rows(cursor)))
+            .child(self.section(tr("窗口贴靠"), self.rows(snap)));
         if cfg!(target_os = "macos") {
             let mut rows = vec![self.toggle(
-                "避开台前调度区域",
+                tr("避开台前调度区域"),
                 c.respect_stage_manager,
                 |c| c.respect_stage_manager = !c.respect_stage_manager,
                 cx,
@@ -181,20 +183,20 @@ impl Settings {
             if c.respect_stage_manager {
                 rows.push(self.slider(Slider::Stage, cx));
             }
-            view = view.child(self.section("台前调度", self.rows(rows)));
+            view = view.child(self.section(tr("台前调度"), self.rows(rows)));
         }
         view.child(self.section(
-            "收纳",
+            tr("收纳"),
             self.rows([
                 self.toggle(
-                    "展示动画",
+                    tr("展示动画"),
                     c.animate_stash,
                     |c| c.animate_stash = !c.animate_stash,
                     cx,
                 ),
                 self.slider(Slider::Peek, cx),
                 self.toggle(
-                    "收纳时移动焦点",
+                    tr("收纳时移动焦点"),
                     c.shift_focus_stashed,
                     |c| c.shift_focus_stashed = !c.shift_focus_stashed,
                     cx,
@@ -256,7 +258,7 @@ impl Settings {
             } else {
                 plate
                     .gap(px(3.))
-                    .child("左")
+                    .child(tr("左"))
                     .child(self.trigger_icon(name, 12.))
             }
         } else if crate::config::MODIFIERS.contains(&name) {
@@ -282,74 +284,70 @@ impl Settings {
 
     pub(super) fn key_action_label(action: Action) -> &'static str {
         match action {
-            Action::Center => "屏幕中心",
-            Action::MacCenter => "macOS屏幕中心",
-            Action::Almost => "几乎最大化",
-            Action::Tall => "最大化高度",
-            Action::Wide => "最大化宽度",
-            Action::Left => "左侧二分之一",
-            Action::Right => "右侧二分之一",
-            Action::Top => "顶部二分之一",
-            Action::Bottom => "底部二分之一",
-            Action::MiddleX => "水平居中二分之一",
-            Action::MiddleY => "垂直居中二分之一",
-            Action::NW => "左上角四分之一",
-            Action::NE => "右上角四分之一",
-            Action::SW => "左下角四分之一",
-            Action::SE => "右下角四分之一",
-            Action::LeftThird => "左侧三分之一",
-            Action::LeftTwo => "左侧三分之二",
-            Action::CenterThirdX => "水平居中三分之一",
-            Action::RightThird => "右侧三分之一",
-            Action::RightTwo => "右侧三分之二",
-            Action::TopThird => "顶部三分之一",
-            Action::TopTwo => "顶部三分之二",
-            Action::CenterThirdY => "垂直居中三分之一",
-            Action::BottomThird => "底部三分之一",
-            Action::BottomTwo => "底部三分之二",
-            Action::First => "四分之一",
-            Action::Second => "四分之二",
-            Action::Third => "四分之三",
-            Action::Fourth => "四分之四",
-            Action::LeftThree => "左侧四分之三",
-            Action::RightThree => "右侧四分之三",
-            Action::Larger => "扩大一点",
-            Action::Smaller => "缩小一点",
-            Action::MoveUp => "向上移动",
-            Action::MoveDown => "向下移动",
-            Action::MoveLeft => "向左移动",
-            Action::MoveRight => "向右移动",
-            Action::Next => "下一个屏幕",
-            Action::Prev => "上一个屏幕",
-            Action::Initial => "初始大小",
-            Action::Stash => "收纳",
-            Action::Hide => "隐藏",
-            Action::MinimizeOthers => "最小化其它",
-            Action::FillAvailableSpace => "Fill Available Space",
-            Action::ScaleUp => "Larger (Proportional)",
-            Action::ScaleDown => "Smaller (Proportional)",
-            Action::FocusNextInStack => "Focus Next In Stack",
-            Action::GrowLeft => "扩张左侧",
-            Action::ShrinkLeft => "压缩左侧",
-            Action::LeftScreen => "左侧屏幕",
-            Action::FocusLeft => "聚焦左侧",
-            Action::GrowRight => "扩张右侧",
-            Action::ShrinkRight => "压缩右侧",
-            Action::RightScreen => "右侧屏幕",
-            Action::FocusRight => "聚焦右侧",
-            Action::GrowTop => "扩张顶部",
-            Action::ShrinkTop => "压缩顶部",
-            Action::TopScreen => "顶部屏幕",
-            Action::FocusUp => "聚焦上方",
-            Action::GrowBottom => "扩张底部",
-            Action::ShrinkBottom => "压缩底部",
-            Action::BottomScreen => "底部屏幕",
-            Action::FocusDown => "聚焦下方",
-            Action::GrowHorizontal => "水平扩张",
-            Action::ShrinkHorizontal => "水平收缩",
-            Action::GrowVertical => "垂直扩张",
-            Action::ShrinkVertical => "垂直收缩",
-            Action::Unstash => "取消收纳",
+            Action::Center => tr("屏幕中心"),
+            Action::MacCenter => tr("macOS屏幕中心"),
+            Action::Almost => tr("几乎最大化"),
+            Action::Tall => tr("最大化高度"),
+            Action::Wide => tr("最大化宽度"),
+            Action::Left => tr("左侧二分之一"),
+            Action::Right => tr("右侧二分之一"),
+            Action::Top => tr("顶部二分之一"),
+            Action::Bottom => tr("底部二分之一"),
+            Action::MiddleX => tr("水平居中二分之一"),
+            Action::MiddleY => tr("垂直居中二分之一"),
+            Action::NW => tr("左上角四分之一"),
+            Action::NE => tr("右上角四分之一"),
+            Action::SW => tr("左下角四分之一"),
+            Action::SE => tr("右下角四分之一"),
+            Action::LeftThird => tr("左侧三分之一"),
+            Action::LeftTwo => tr("左侧三分之二"),
+            Action::CenterThirdX => tr("水平居中三分之一"),
+            Action::RightThird => tr("右侧三分之一"),
+            Action::RightTwo => tr("右侧三分之二"),
+            Action::TopThird => tr("顶部三分之一"),
+            Action::TopTwo => tr("顶部三分之二"),
+            Action::CenterThirdY => tr("垂直居中三分之一"),
+            Action::BottomThird => tr("底部三分之一"),
+            Action::BottomTwo => tr("底部三分之二"),
+            Action::First => tr("四分之一"),
+            Action::Second => tr("四分之二"),
+            Action::Third => tr("四分之三"),
+            Action::Fourth => tr("四分之四"),
+            Action::LeftThree => tr("左侧四分之三"),
+            Action::RightThree => tr("右侧四分之三"),
+            Action::Larger => tr("扩大一点"),
+            Action::Smaller => tr("缩小一点"),
+            Action::MoveUp => tr("向上移动"),
+            Action::MoveDown => tr("向下移动"),
+            Action::MoveLeft => tr("向左移动"),
+            Action::MoveRight => tr("向右移动"),
+            Action::Next => tr("下一个屏幕"),
+            Action::Prev => tr("上一个屏幕"),
+            Action::Initial => tr("初始大小"),
+            Action::Stash => tr("收纳"),
+            Action::Hide => tr("隐藏"),
+            Action::MinimizeOthers => tr("最小化其它"),
+            Action::GrowLeft => tr("扩张左侧"),
+            Action::ShrinkLeft => tr("压缩左侧"),
+            Action::LeftScreen => tr("左侧屏幕"),
+            Action::FocusLeft => tr("聚焦左侧"),
+            Action::GrowRight => tr("扩张右侧"),
+            Action::ShrinkRight => tr("压缩右侧"),
+            Action::RightScreen => tr("右侧屏幕"),
+            Action::FocusRight => tr("聚焦右侧"),
+            Action::GrowTop => tr("扩张顶部"),
+            Action::ShrinkTop => tr("压缩顶部"),
+            Action::TopScreen => tr("顶部屏幕"),
+            Action::FocusUp => tr("聚焦上方"),
+            Action::GrowBottom => tr("扩张底部"),
+            Action::ShrinkBottom => tr("压缩底部"),
+            Action::BottomScreen => tr("底部屏幕"),
+            Action::FocusDown => tr("聚焦下方"),
+            Action::GrowHorizontal => tr("水平扩张"),
+            Action::ShrinkHorizontal => tr("水平收缩"),
+            Action::GrowVertical => tr("垂直扩张"),
+            Action::ShrinkVertical => tr("垂直收缩"),
+            Action::Unstash => tr("取消收纳"),
             other => other.label(),
         }
     }
@@ -359,10 +357,10 @@ impl Settings {
             return name;
         }
         match binding.action {
-            Action::Top if binding.cycle.is_some() => "顶部循环",
-            Action::Bottom if binding.cycle.is_some() => "底部循环",
-            Action::Right if binding.cycle.is_some() => "右侧循环",
-            Action::Left if binding.cycle.is_some() => "左侧循环",
+            Action::Top if binding.cycle.is_some() => tr("顶部循环"),
+            Action::Bottom if binding.cycle.is_some() => tr("底部循环"),
+            Action::Right if binding.cycle.is_some() => tr("右侧循环"),
+            Action::Left if binding.cycle.is_some() => tr("左侧循环"),
             action => Self::key_action_label(action),
         }
     }
@@ -480,7 +478,7 @@ impl Settings {
         let trigger_keys = Self::trigger_keys(current);
         let bound_keys = Self::trigger_keys(&c.trigger);
         // Text labels are wider than the single modifier glyphs on macOS.
-        let compact = !cfg!(target_os = "macos") && trigger_keys.len() >= 3;
+        let compact = trigger_keys.len() >= 3;
         let capture = |s: &mut Settings, _cx: &mut Cx| {
             #[cfg(target_os = "windows")]
             s.begin_trigger_recording(_cx);
@@ -504,9 +502,9 @@ impl Settings {
             }));
         if trigger_keys.is_empty() {
             indicator = indicator.child(match (editing, cfg!(target_os = "windows")) {
-                (true, true) => "按下修饰键组合，或单击鼠标中键",
-                (true, false) => "设置触发键…",
-                _ => "无",
+                (true, true) => tr("按下修饰键组合，或单击鼠标中键"),
+                (true, false) => tr("设置触发键…"),
+                _ => tr("无"),
             });
         }
         for (i, &key) in trigger_keys.iter().enumerate() {
@@ -520,10 +518,10 @@ impl Settings {
                 );
             }
             let side = match (key.starts_with("right-"), compact) {
-                (true, true) => "右",
-                (false, true) => "左",
-                (true, false) => "右侧",
-                (false, false) => "左侧",
+                (true, true) => tr("右"),
+                (false, true) => tr("左"),
+                (true, false) => tr("右侧"),
+                (false, false) => tr("左侧"),
             };
             indicator = indicator.child(
                 center()
@@ -538,37 +536,45 @@ impl Settings {
                     .when(key == "fn" && trigger_keys.len() == 1, |d| d.child("Fn")),
             );
         }
-        let trigger = div().flex().justify_between().child(indicator).when(
-            !cfg!(target_os = "macos") || !c.side_dependent || trigger_keys.len() < 5,
-            |d| {
-                d.child(
-                    self.button("change-trigger", "更改", cx, capture)
-                        .flex_none()
-                        .w(px(50.))
-                        .h(px(32.))
-                        .rounded(px(12.))
-                        .bg(self.fill())
-                        .border_1()
-                        .border_color(self.line()),
-                )
-            },
-        );
+        let trigger = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(4.))
+            .justify_between()
+            .when(crate::i18n::is_rtl(), |d| d.flex_row_reverse())
+            .child(indicator)
+            .when(
+                !cfg!(target_os = "macos") || !c.side_dependent || trigger_keys.len() < 5,
+                |d| {
+                    d.child(
+                        self.button("change-trigger", tr("更改"), cx, capture)
+                            .flex_none()
+                            .min_w(px(50.))
+                            .px(px(10.))
+                            .h(px(32.))
+                            .rounded(px(12.))
+                            .bg(self.fill())
+                            .border_1()
+                            .border_color(self.line()),
+                    )
+                },
+            );
         let mut general = vec![
             self.toggle(
-                "分开对待键盘两侧的修饰键",
+                tr("分开对待键盘两侧的修饰键"),
                 c.side_dependent,
                 |c| c.side_dependent = !c.side_dependent,
                 cx,
             ),
             self.slider(Slider::Delay, cx),
             self.toggle(
-                "双击以触发",
+                tr("双击以触发"),
                 c.double_click,
                 |c| c.double_click = !c.double_click,
                 cx,
             ),
             self.toggle(
-                "中键单击以触发",
+                tr("中键单击以触发"),
                 c.middle_click,
                 |c| c.middle_click = !c.middle_click,
                 cx,
@@ -576,33 +582,32 @@ impl Settings {
         ];
         if c.middle_click && c.delay > 0 {
             general.push(self.toggle(
-                "在中键单击时延迟触发",
+                tr("在中键单击时延迟触发"),
                 c.middle_delay,
                 |c| c.middle_delay = !c.middle_delay,
                 cx,
             ))
         }
         let mut cycles = vec![
-            self.toggle(
-                "总是重新开始循环",
+            self.toggle_with_accessory(
+                tr("总是重新开始循环"),
                 c.cycle_restart,
                 |c| c.cycle_restart = !c.cycle_restart,
+                Some(
+                    div()
+                        .flex_none()
+                        .self_start()
+                        .size(px(4.))
+                        .rounded_full()
+                        .bg(self.accent())
+                        .into_any_element(),
+                ),
                 cx,
-            )
-            .relative()
-            .child(
-                div()
-                    .absolute()
-                    .left(px(118.))
-                    .top(px(9.))
-                    .size(px(4.))
-                    .rounded_full()
-                    .bg(self.accent()),
             ),
         ];
         if !c.trigger.contains("shift") {
             cycles.push(self.toggle(
-                "按住 Shift 时反向循环",
+                tr("按住 Shift 时反向循环"),
                 c.reverse,
                 |c| c.reverse = !c.reverse,
                 cx,
@@ -610,7 +615,7 @@ impl Settings {
         }
         let mut list = self.group().child(self.toolbar(cx));
         if c.bindings.is_empty() {
-            list = list.child(self.empty("无快捷键", "点按“添加”以添加快捷键"))
+            list = list.child(self.empty(tr("无快捷键"), tr("点按“添加”以添加快捷键")))
         }
         let mut has_cycle = false;
         for (i, b) in c.bindings.iter().enumerate() {
@@ -652,18 +657,18 @@ impl Settings {
             list = list.child(self.separator()).child(item);
         }
         column()
-            .child(self.section("触发键", trigger))
-            .child(self.section("设置", self.rows(general)))
+            .child(self.section(tr("触发键"), trigger))
+            .child(self.section(tr("设置"), self.rows(general)))
             .when(has_cycle, |d| {
-                d.child(self.section("循环", self.rows(cycles)))
+                d.child(self.section(tr("循环"), self.rows(cycles)))
             })
-            .child(self.section("快捷键", list))
+            .child(self.section(tr("快捷键"), list))
     }
 
     pub(super) fn gesture_page(&self, cx: &mut Cx) -> Div {
         let c = &self.cfg;
         let view = column().child(self.group().child(self.toggle(
-            "触控板手势",
+            tr("触控板手势"),
             c.enable_gestures,
             |c| c.enable_gestures = !c.enable_gestures,
             cx,
@@ -673,7 +678,7 @@ impl Settings {
         }
         let mut list = self.group().child(self.toolbar(cx));
         if c.gestures.is_empty() {
-            list = list.child(self.empty("无手势", "点按“添加”以添加手势"))
+            list = list.child(self.empty(tr("无手势"), tr("点按“添加”以添加手势")))
         }
         for (i, g) in c.gestures.iter().copied().enumerate() {
             let conflict = c.conflict(i);
@@ -683,7 +688,7 @@ impl Settings {
                     .any(|o| o.kind == GestureKind::Radial);
             let mut item = self.list_item(i, cx).h(px(56.));
             item = if g.kind == GestureKind::Radial {
-                item.child(div().flex_1().pl(px(4.)).child("环形菜单"))
+                item.child(div().flex_1().pl(px(4.)).child(tr("环形菜单")))
             } else {
                 item.child(self.action_button(g.action, Target::Gesture(Some(i)), i, cx))
             };
@@ -698,11 +703,15 @@ impl Settings {
                 .rounded(px(9.))
                 .cursor_pointer()
                 .hover(|d| d.bg(rgba(0x80808028)))
-                .child(format!("{} 指{}", g.fingers, g.kind.label()))
+                .child(
+                    tr("{n} 指{gesture}")
+                        .replace("{n}", &g.fingers.to_string())
+                        .replace("{gesture}", g.kind.label()),
+                )
                 .child(self.caption(if g.anywhere && g.fingers > 2 {
-                    "任意位置"
+                    tr("任意位置")
                 } else {
-                    "标题栏"
+                    tr("标题栏")
                 }))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     cx.stop_propagation();
@@ -712,9 +721,9 @@ impl Settings {
             list = list.child(self.separator()).child(item.child(trigger));
             if conflict || overrides {
                 let (label, color) = if conflict {
-                    ("此手势与其他手势冲突，请更改手指数或方向。", 0xd14f42)
+                    (tr("此手势与其他手势冲突，请更改手指数或方向。"), 0xd14f42)
                 } else {
-                    ("该方向优先于同指数量的环形菜单。", 0xb1761f)
+                    (tr("该方向优先于同指数量的环形菜单。"), 0xb1761f)
                 };
                 list = list.child(
                     self.caption(label)
@@ -724,8 +733,10 @@ impl Settings {
                 );
             }
         }
-        view.child(self.section("手势", list))
-            .child(self.caption("继续滑动或缩放即可遍历循环操作。双指手势只能在窗口标题栏触发。"))
+        view.child(self.section(tr("手势"), list))
+            .child(self.caption(tr(
+                "继续滑动或缩放即可遍历循环操作。双指手势只能在窗口标题栏触发。",
+            )))
             .child(self.group().child(self.slider(Slider::Titlebar, cx)))
     }
     #[cfg(target_os = "macos")]
@@ -805,10 +816,10 @@ impl Settings {
                             .text_size(px(15.))
                             .font_weight(FontWeight::MEDIUM)
                             .line_height(px(19.))
-                            .child("无排除的应用"),
+                            .child(tr("无排除的应用")),
                     )
                     .child(
-                        self.caption("点按\u{200a}“添加”\u{200a}以添加应用")
+                        self.caption(tr("点按\u{200a}“添加”\u{200a}以添加应用"))
                             .text_size(px(10.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .line_height(px(13.)),
@@ -913,7 +924,7 @@ impl Settings {
         #[cfg(target_os = "macos")]
         if platform::system_window_manager_available() {
             general.push(self.toggle(
-                "尽量使用\u{2009}macOS\u{2009}原生窗口管理系统",
+                tr("尽量使用\u{2009}macOS\u{2009}原生窗口管理系统"),
                 c.use_system_window_manager,
                 |c| c.use_system_window_manager = !c.use_system_window_manager,
                 cx,
@@ -921,51 +932,46 @@ impl Settings {
         }
         general.extend([
             self.toggle(
-                "窗口大小调整动画",
+                tr("窗口大小调整动画"),
                 c.animate_resizes,
                 |c| c.animate_resizes = !c.animate_resizes,
                 cx,
             ),
             self.toggle(
-                "禁用光标交互",
+                tr("禁用光标交互"),
                 !c.pointer_control,
                 |c| c.pointer_control = !c.pointer_control,
                 cx,
             ),
             self.toggle(
-                "忽略全屏窗口",
+                tr("忽略全屏窗口"),
                 c.ignore_fullscreen,
                 |c| c.ignore_fullscreen = !c.ignore_fullscreen,
                 cx,
             ),
             #[cfg(target_os = "macos")]
             self.toggle(
-                "震感反馈",
+                tr("震感反馈"),
                 c.haptic_feedback,
                 |c| c.haptic_feedback = !c.haptic_feedback,
                 cx,
             ),
             self.slider(Slider::Step, cx),
         ]);
-        let customize = self.toggle(
-            "Allow radial menu customization",
-            c.custom_radial,
-            |c| c.custom_radial = !c.custom_radial,
-            cx,
-        );
         let mut radial = vec![
             self.toggle(
-                "仅在选择方向后显示",
+                tr("仅在选择方向后显示"),
                 c.hide_no_selection,
                 |c| c.hide_no_selection = !c.hide_no_selection,
                 cx,
             ),
-            customize.relative().when(c.custom_radial, |row| {
-                row.child(
+            self.toggle_with_accessory(
+                tr("允许自定义环形菜单"),
+                c.custom_radial,
+                |c| c.custom_radial = !c.custom_radial,
+                c.custom_radial.then(|| {
                     center()
-                        .absolute()
-                        .left(px(218.))
-                        .top(px(8.))
+                        .flex_none()
                         .size(px(22.))
                         .id("go-to-radial")
                         .cursor_pointer()
@@ -984,17 +990,22 @@ impl Settings {
                             };
                             s.focus_sector(0);
                             cx.notify();
-                        })),
-                )
-            }),
+                        }))
+                        .into_any_element()
+                }),
+                cx,
+            ),
         ];
         let danger = self.tone(0xff3b30, 0xff514b).alpha(0.16);
         if c.custom_radial {
             radial.push(
                 action_row().child(
-                    self.panel_button("restore-slots", "Reset radial menu actions", cx, |s, _| {
-                        s.open(Sheet::Restore(RestoreScope::Radial))
-                    })
+                    self.panel_button(
+                        "restore-slots",
+                        tr("重置环形菜单操作"),
+                        cx,
+                        |s, _| s.open(Sheet::Restore(RestoreScope::Radial)),
+                    )
                     .bg(danger)
                     .rounded_t(px(2.)),
                 ),
@@ -1002,15 +1013,19 @@ impl Settings {
         }
         let keys = action_row()
             .child(
-                self.panel_button("import", "导入", cx, |s, cx| s.transfer_keys(false, cx))
-                    .rounded_r(px(2.)),
+                self.panel_button("import", tr("导入"), cx, |s, cx| {
+                    s.transfer_keys(false, cx)
+                })
+                .rounded_r(px(2.)),
             )
             .child(
-                self.panel_button("export", "导出", cx, |s, cx| s.transfer_keys(true, cx))
-                    .rounded(px(2.)),
+                self.panel_button("export", tr("导出"), cx, |s, cx| {
+                    s.transfer_keys(true, cx)
+                })
+                .rounded(px(2.)),
             )
             .child(
-                self.panel_button("reset", "重置", cx, |s, _| {
+                self.panel_button("reset", tr("重置"), cx, |s, _| {
                     s.open(Sheet::Restore(RestoreScope::Keys))
                 })
                 .bg(danger)
@@ -1030,25 +1045,29 @@ impl Settings {
                     14.,
                 ))
             })
-            .child("辅助功能")
+            .child(tr("辅助功能"))
             .child(div().flex_1())
-            .child(self.pill("请求…").opacity(if self.ready { 0.5 } else { 1. }))
+            .child(if cfg!(target_os = "macos") && self.ready {
+                self.pill(tr("已授权"))
+            } else {
+                self.pill(tr("请求…")).opacity(if self.ready { 0.5 } else { 1. })
+            })
             .when(!self.ready, |row| {
                 row.cursor_pointer().on_click(cx.listener(|s, _, _, cx| {
-                    if !s.demo {
-                        s.ready = platform::status().is_ok();
-                        if !s.ready && cfg!(target_os = "macos") {
-                            cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
-                        }
+                    s.refresh_permission(cx);
+                    #[cfg(target_os = "macos")]
+                    if !s.ready {
+                        platform::request_accessibility();
+                        cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
                     }
                     cx.notify()
                 }))
             });
         column()
             .child(self.rows(general))
-            .child(self.section("Radial Menu", self.rows(radial)))
-            .child(self.section("快捷键", self.group().child(keys)))
-            .child(self.section("权限", self.group().child(permission)))
+            .child(self.section(tr("环形菜单"), self.rows(radial)))
+            .child(self.section(tr("快捷键"), self.group().child(keys)))
+            .child(self.section(tr("权限"), self.group().child(permission)))
     }
 
     pub(super) fn extra_page(&self, cx: &mut Cx) -> Div {
@@ -1058,30 +1077,30 @@ impl Settings {
         );
         column()
             .child(self.rows([
-                self.toggle("启用 Xoop", c.enabled, |c| c.enabled = !c.enabled, cx),
+                self.toggle(tr("启用 Xoop"), c.enabled, |c| c.enabled = !c.enabled, cx),
                 self.binary(
-                    "显示器切换顺序",
+                    tr("显示器切换顺序"),
                     c.screen_order == 1,
-                    ["Z 字形", "顺时针"],
+                    [tr("Z 字形"), tr("顺时针")],
                     |c| c.screen_order = 1 - c.screen_order,
                     cx,
                 ),
                 self.toggle(
-                    "环形菜单固定在屏幕中心",
+                    tr("环形菜单固定在屏幕中心"),
                     c.lock_center,
                     |c| c.lock_center = !c.lock_center,
                     cx,
                 ),
                 self.slider(Slider::Threshold, cx),
                 self.slider(Slider::Timeout, cx),
-                self.open_row("自定义窗口", "配置…", Sheet::Frame, cx),
-                self.open_row("自定义循环", "配置…", Sheet::Cycle, cx),
+                self.open_row(tr("自定义窗口"), tr("配置…"), Sheet::Frame, cx),
+                self.open_row(tr("自定义循环"), tr("配置…"), Sheet::Cycle, cx),
             ]))
             .child(
                 self.section(
-                    "命令行工具",
+                    tr("命令行工具"),
                     self.group()
-                        .child(self.open_row("xoop 命令", "查看…", cli, cx)),
+                        .child(self.open_row(tr("xoop 命令"), tr("查看…"), cli, cx)),
                 ),
             )
             .child(
@@ -1089,7 +1108,7 @@ impl Settings {
                     action_row().child(
                         self.panel_button(
                             "restore-defaults",
-                            "恢复默认设置…",
+                            tr("恢复默认设置…"),
                             cx,
                             |s, _| s.open(Sheet::Restore(RestoreScope::All)),
                         )
@@ -1101,11 +1120,15 @@ impl Settings {
 
     pub(super) fn about_page(&self, cx: &mut Cx) -> Div {
         let c = &self.cfg;
-        let version = format!("版本 {}  ·  Rust + GPUI", env!("CARGO_PKG_VERSION"));
+        let version = format!(
+            "{} {}  ·  Rust + GPUI",
+            tr("版本"),
+            env!("CARGO_PKG_VERSION")
+        );
         let count = if c.times_looped >= 1_000_000 {
-            "你已经环绕了……呃…我数不过来了…".to_string()
+            tr("你已经环绕了……呃…我数不过来了…").to_string()
         } else {
-            format!("你已经环绕了\u{200a}{}\u{200a}次！", c.times_looped)
+            tr("你已经环绕了\u{200a}{}\u{200a}次！").replace("{}", &c.times_looped.to_string())
         };
         let header = self
             .row()
@@ -1162,15 +1185,15 @@ impl Settings {
             );
         let updates = self.rows([
             action_row().child(
-                self.panel_button("updates", CHECK_FOR_UPDATES, cx, Self::check_updates)
+                self.panel_button("updates", tr(CHECK_FOR_UPDATES), cx, Self::check_updates)
                     .rounded_b(px(2.)),
             ),
             self.row()
-                .child("当前版本")
+                .child(tr("当前版本"))
                 .child(self.caption(env!("CARGO_PKG_VERSION"))),
             self.row()
-                .child("更新渠道")
-                .child(self.caption("GitHub 最新正式版")),
+                .child(tr("更新渠道"))
+                .child(self.caption(tr("GitHub 最新正式版"))),
         ]);
         let community = self.rows([
             div()
@@ -1178,21 +1201,23 @@ impl Settings {
                 .pr(px(10.))
                 .py(px(12.))
                 .line_height(px(16.))
-                .child(
+                .child(tr(
                     "欢迎在 Xoop 的 GitHub 仓库报告问题或提出建议。点击「捐赠」可前往项目主页。",
-                ),
+                )),
             action_row()
                 .child(
-                    self.panel_button("feedback", "发送反馈", cx, |_, cx| {
+                    self.panel_button("feedback", tr("发送反馈"), cx, |_, cx| {
                         cx.open_url(FEEDBACK_URL)
                     })
                     .rounded(px(2.))
                     .rounded_bl(px(8.)),
                 )
                 .child(
-                    self.panel_button("sponsor", "捐赠", cx, |_, cx| cx.open_url(REPOSITORY_URL))
-                        .rounded(px(2.))
-                        .rounded_br(px(8.)),
+                    self.panel_button("sponsor", tr("捐赠"), cx, |_, cx| {
+                        cx.open_url(REPOSITORY_URL)
+                    })
+                    .rounded(px(2.))
+                    .rounded_br(px(8.)),
                 ),
         ]);
         let credits = self.group().child(
@@ -1209,7 +1234,7 @@ impl Settings {
                         .pt(px(2.))
                         .gap(px(2.))
                         .child("Loop")
-                        .child(self.caption("原版项目").text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).line_height(px(13.))),
+                        .child(self.caption(tr("原版项目")).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).line_height(px(13.))),
                 )
                 .child(div().flex_1())
                 .child(
@@ -1225,7 +1250,7 @@ impl Settings {
             .child(self.group().child(header))
             .child(updates)
             .child(community)
-            .child(self.section("致谢", credits))
+            .child(self.section(tr("致谢"), credits))
     }
 
     fn small_action(
@@ -1255,11 +1280,11 @@ impl Settings {
 
     pub(super) fn help(&self) -> &'static str {
         if cfg!(target_os = "macos") {
-            "请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Xoop，再点按此处重新检查。"
+            tr("请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Xoop，授权后会自动复查。")
         } else if cfg!(target_os = "linux") {
-            "需要 X11 与支持 EWMH 的窗口管理器。"
+            tr("需要 X11 与支持 EWMH 的窗口管理器。")
         } else {
-            "请在目标应用相同的权限级别运行。"
+            tr("请在目标应用相同的权限级别运行。")
         }
     }
 }

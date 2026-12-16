@@ -487,7 +487,7 @@ pub(super) fn polled_trigger(
             down(FN_CODE)
         } else {
             let Some((_, code, _, side)) = modifier_codes(key) else {
-                bail!("未知触发键 {trigger}")
+                bail!(crate::i18n::tr("未知触发键 {trigger}").replace("{trigger}", trigger))
             };
             down(code) || flags & side != 0
         };
@@ -1456,6 +1456,18 @@ mod tests {
         }
     }
 
+    fn add_detached_screen_shortcuts(cfg: &mut Config) {
+        for (key, action) in [
+            ("cmd+ctrl+left", Action::Prev),
+            ("cmd+ctrl+right", Action::Next),
+        ] {
+            cfg.bindings.push(Binding {
+                left_command: true,
+                ..binding(key, action, true)
+            });
+        }
+    }
+
     fn down(code: u16, flags: Flags) -> Key {
         Key {
             code,
@@ -1643,10 +1655,11 @@ mod tests {
 
     #[test]
     fn detached_screen_shortcuts_require_left_command_and_keep_trigger_arrows() {
-        let cfg = Config {
+        let mut cfg = Config {
             trigger: "left-command+left-alt".into(),
             ..Default::default()
         };
+        add_detached_screen_shortcuts(&mut cfg);
         let selected = |s: &State| {
             actions(s)
                 .into_iter()
@@ -1687,6 +1700,7 @@ mod tests {
     fn detached_shortcut_can_complete_after_the_trigger_has_opened_the_ring() {
         let mut s = active();
         s.cfg.trigger = "left-command".into();
+        add_detached_screen_shortcuts(&mut s.cfg);
         s.emit(CGPoint::new(-200., 100.));
         let flags = Flags::MaskCommand | Flags::MaskControl | Flags(9);
         assert!(s.key(
@@ -1936,6 +1950,52 @@ mod tests {
             assert!(!polled_trigger(&cfg.trigger, 0, false, held).unwrap());
         }
         assert!(polled_trigger(&cfg.trigger, (cmd | shift).0, false, |_| false).unwrap());
+    }
+
+    #[test]
+    fn screen_and_initial_shortcuts_use_the_physical_keys_and_follow_the_trigger() {
+        let mut cfg = Config::default();
+        let default = Flags::MaskCommand | Flags::MaskShift | Flags(0x0a);
+        let option = Flags::MaskAlternate | Flags(0x20);
+        for (flags, stale) in [(default, option), (option, default)] {
+            let mut s = State::new(&cfg, Duration::from_millis(300));
+            s.start(false, CGPoint::default(), Instant::now());
+            // Shift is already in the default trigger. Quartz sends the same
+            // physical key codes for the shifted legends _, + and |.
+            for (code, key, action) in [
+                (27, "-", Action::Prev),
+                (24, "=", Action::Next),
+                (42, "\\", Action::Initial),
+            ] {
+                assert_eq!(key_code(key), Some(code));
+                assert!(!route(&mut s, down(code, stale)));
+                assert!(route(&mut s, down(code, flags)));
+                let sample = s.queue.last().unwrap();
+                assert_eq!(cfg.bindings[sample.binding_index.unwrap()].action, action);
+                assert_eq!(sample.keys, [key]);
+                assert!(!sample.shift && !sample.detached);
+                assert!(route(
+                    &mut s,
+                    Key {
+                        pressed: false,
+                        ..down(code, flags)
+                    }
+                ));
+            }
+            assert_eq!(actions(&s).len(), 3);
+            cfg.trigger = "left-alt".into();
+        }
+    }
+
+    #[test]
+    fn default_screen_shortcuts_leave_command_control_arrows_unclaimed() {
+        let mut s = State::new(&Config::default(), Duration::from_millis(300));
+        let flags = Flags::MaskCommand | Flags::MaskControl | Flags(0x09);
+        for code in [123, 124] {
+            assert!(!route(&mut s, down(code, flags)));
+            assert!(!send(&mut s, code, false));
+        }
+        assert!(s.queue.is_empty());
     }
 
     #[test]

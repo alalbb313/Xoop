@@ -186,9 +186,11 @@ fn keysym(name: &str) -> Option<u32> {
         "left-alt" => 0xffe9,
         "left-control" => 0xffe3,
         "left-shift" => 0xffe1,
+        "left-command" => 0xffeb, // XK_Super_L
         "right-alt" => 0xffea,
         "right-control" => 0xffe4,
         "right-shift" => 0xffe2,
+        "right-command" => 0xffec, // XK_Super_R
         "left" => 0xff51,
         "up" => 0xff52,
         "right" => 0xff53,

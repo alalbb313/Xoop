@@ -75,7 +75,10 @@ fn validate_listing(listing: &str) -> Result<()> {
         );
     }
     for (name, _) in FILES {
-        ensure!(entries.contains(name), "更新包缺少 {name}");
+        ensure!(
+            entries.contains(name),
+            crate::i18n::tr("更新包缺少 {name}").replace("{name}", name)
+        );
     }
     Ok(())
 }
@@ -173,7 +176,10 @@ fn check_package(app: &Path, version: &str) -> Result<()> {
         ("CFBundleExecutable", "Xoop"),
         ("CFBundleShortVersionString", version),
     ] {
-        ensure!(plist[key] == value, "更新包中的 {key} 不匹配");
+        ensure!(
+            plist[key] == value,
+            crate::i18n::tr("更新包中的 {key} 不匹配").replace("{key}", key)
+        );
     }
     let mut header = [0; 16];
     File::open(app.join(EXE))?.read_exact(&mut header)?;

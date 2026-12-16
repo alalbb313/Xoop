@@ -47,7 +47,7 @@ impl Slider {
                 "像素",
             ),
             Border => ("边框宽度", c.border, 0, 10, "像素"),
-            Opacity => ("Accent opacity", c.opacity, 0, 100, "%"),
+            Opacity => ("强调色不透明度", c.opacity, 0, 100, "%"),
             Delay => ("触发延迟", c.delay, 0, 1000, "秒"),
             Gap => (
                 if c.outer_padding.is_some() {
@@ -216,7 +216,8 @@ impl Settings {
             .font_weight(FontWeight::SEMIBOLD)
             .h(px(17.))
             .line_height(px(17.))
-            .ml(px(10.))
+            .mx(px(10.))
+            .when(crate::i18n::is_rtl(), |d| d.text_right())
             .text_color(self.muted())
             .child(text)
     }
@@ -234,6 +235,9 @@ impl Settings {
     pub(super) fn row(&self) -> Div {
         div()
             .flex()
+            .when(crate::i18n::is_rtl(), |row| {
+                row.flex_row_reverse().text_right()
+            })
             .items_center()
             .justify_between()
             .px(px(12.))
@@ -243,6 +247,7 @@ impl Settings {
     pub(super) fn caption(&self, txt: impl Into<SharedString>) -> Div {
         div()
             .text_size(px(11.5))
+            .when(crate::i18n::is_rtl(), |d| d.text_right())
             .line_height(px(17.))
             .text_color(self.muted())
             .child(txt.into())
@@ -300,13 +305,37 @@ impl Settings {
         f: fn(&mut Config),
         cx: &mut Cx,
     ) -> Div {
+        self.toggle_with_accessory(label, on, f, None, cx)
+    }
+
+    pub(super) fn toggle_with_accessory(
+        &self,
+        label: &'static str,
+        on: bool,
+        f: fn(&mut Config),
+        accessory: Option<AnyElement>,
+        cx: &mut Cx,
+    ) -> Div {
         let hover = self.fill();
         div().child(
             self.row()
                 .id(label)
+                .min_h(px(38.))
+                .h_auto()
+                .py(px(8.))
+                .gap(px(8.))
                 .cursor_pointer()
                 .hover(move |d| d.bg(hover))
-                .child(label)
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(3.))
+                        .when(crate::i18n::is_rtl(), |d| d.flex_row_reverse())
+                        .child(div().min_w_0().child(label))
+                        .when_some(accessory, |d, icon| d.child(icon)),
+                )
                 .child(self.switch(on))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     if s.ui.typing.take().is_some() {
@@ -332,6 +361,7 @@ impl Settings {
     }
     pub(super) fn pill(&self, label: impl Into<SharedString>) -> Div {
         center()
+            .flex_none()
             .px(px(8.))
             .min_h(px(30.))
             .rounded(px(8.))
@@ -382,7 +412,8 @@ impl Settings {
         div().child(
             self.row()
                 .id(title)
-                .pr(px(4.))
+                .when(crate::i18n::is_rtl(), |d| d.pl(px(4.)))
+                .when(!crate::i18n::is_rtl(), |d| d.pr(px(4.)))
                 .cursor_pointer()
                 .hover(move |d| d.bg(hover))
                 .child(title)
@@ -449,6 +480,8 @@ impl Settings {
     pub(super) fn slider(&self, t: Slider, cx: &mut Cx) -> Div {
         let c = &self.cfg;
         let (name, value, min, max, unit) = t.info(c);
+        let name = crate::i18n::tr(name);
+        let unit = crate::i18n::tr(unit);
         let width = t.track_width(c);
         let raw = match t {
             Slider::Corner => c.corner as f32,
@@ -462,7 +495,7 @@ impl Settings {
         let label = if editing {
             format!("{}│", self.ui.query)
         } else if t == Slider::Animation {
-            ["即刻", "轻快", "利落", "松垮", "流动"][value as usize].into()
+            crate::i18n::tr(["即刻", "轻快", "利落", "松垮", "流动"][value as usize]).into()
         } else if t == Slider::Delay {
             format!("{:.1}{unit}", value as f32 / 1000.)
         } else {

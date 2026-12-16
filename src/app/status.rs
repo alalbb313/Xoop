@@ -1,6 +1,7 @@
 //! The settings view owns Xoop's listener. Order its native window out on
 //! close so the same GPUI view can be reopened from the Dock or status menu.
 use super::{CHECK_FOR_UPDATES, REPOSITORY_URL, Settings};
+use crate::i18n::tr;
 use anyhow::{Context as _, Result};
 use gpui::{ActivationPolicy, App, Context, Window};
 use objc2::{
@@ -12,8 +13,12 @@ use objc2_app_kit::{
     NSStatusBar, NSStatusItem, NSView, NSWindow, NSWorkspace, NSWorkspaceIconCreationOptions,
 };
 use objc2_core_foundation::CGSize;
-use objc2_foundation::{NSBundle, NSData, NSObject, NSString, NSURL};
+use objc2_foundation::{
+    NSBundle, NSData, NSDistributedNotificationCenter, NSNotification,
+    NSNotificationSuspensionBehavior, NSObject, NSString, NSURL,
+};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::time::{Duration, Instant};
 
 struct SettingsHost {
     item: Retained<NSStatusItem>,
@@ -25,6 +30,7 @@ struct SettingsHost {
 thread_local! {
     // Defer GPUI work until AppKit has finished dispatching the menu event.
     static CHECK_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AX_CHANGED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     static HOST: std::cell::RefCell<Option<SettingsHost>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -85,6 +91,48 @@ pub(super) fn take_update_request() -> bool {
     CHECK_PENDING.replace(false)
 }
 
+// Loop's distributed notification can arrive before AX reflects the new
+// grant. Treat it as a hint only and keep polling if the OS doesn't send it.
+const AX_NOTIFICATION: &str = "com.apple.accessibility.api";
+
+pub(super) fn permission_check_due(last_check: Instant, now: Instant) -> bool {
+    if AX_CHANGED
+        .get()
+        .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_millis(250))
+    {
+        AX_CHANGED.set(None);
+        return true;
+    }
+    now.saturating_duration_since(last_check) >= Duration::from_millis(750)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_notifications_coalesce_and_wait_for_the_system() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        AX_CHANGED.set(Some(start));
+        AX_CHANGED.set(Some(at(100)));
+        assert!(!permission_check_due(start, at(349)));
+        assert!(permission_check_due(start, at(350)));
+        assert!(!permission_check_due(at(350), at(351)));
+        assert!(permission_check_due(at(350), at(1100)));
+    }
+
+    #[test]
+    fn a_poll_before_the_grant_settles_keeps_the_delayed_recheck() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        AX_CHANGED.set(Some(at(700)));
+        assert!(permission_check_due(start, at(750)));
+        assert!(permission_check_due(at(750), at(950)));
+        assert!(!permission_check_due(at(950), at(960)));
+    }
+}
+
 fn open_link(link: &str) {
     if let Some(url) = NSURL::URLWithString(&NSString::from_str(link))
         && !NSWorkspace::sharedWorkspace().openURL(&url)
@@ -100,6 +148,11 @@ define_class!(
     #[ivars=Retained<NSWindow>]
     struct XoopMenuTarget;
     impl XoopMenuTarget{
+        #[unsafe(method(xoopAccessibilityChanged:))]
+        fn accessibility_changed(&self, _notification: &NSNotification) {
+            AX_CHANGED.set(Some(Instant::now()));
+        }
+
         #[unsafe(method(openXoopSettings:))]
         fn settings(&self,_sender:&NSMenuItem){
             show_settings();
@@ -153,30 +206,21 @@ pub(super) fn install(w: &mut Window, cx: &mut Context<Settings>) -> Result<()> 
     let button = item.button(mtm).context("未找到状态栏按钮")?;
     button.setImage(Some(&icon));
     button.setToolTip(Some(&NSString::from_str("Xoop")));
-    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Xoop"));
-    menu.setAutoenablesItems(false);
     let this = XoopMenuTarget::alloc(mtm).set_ivars(window);
     let delegate: Retained<XoopMenuTarget> = unsafe { msg_send![super(this), init] };
-    // SAFETY: Each selector has one sender parameter. AppKit does not
-    // retain menu targets, so the GPUI release callback owns the delegate.
+    let notifications = NSDistributedNotificationCenter::defaultCenter();
+    let name = NSString::from_str(AX_NOTIFICATION);
+    // SAFETY: The selector takes one notification. HOST retains the target
+    // until the release callback unregisters it below.
     unsafe {
-        let add = |name: &str, action, key: &str| {
-            menu.addItemWithTitle_action_keyEquivalent(
-                &NSString::from_str(name),
-                action,
-                &NSString::from_str(key),
-            )
-        };
-        add("捐赠", Some(sel!(openXoopSponsors:)), "").setTarget(Some(&delegate));
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add(concat!("版本 ", env!("CARGO_PKG_VERSION")), None, "").setEnabled(false);
-        add(CHECK_FOR_UPDATES, Some(sel!(checkXoopUpdates:)), "").setTarget(Some(&delegate));
-        add("设置…", Some(sel!(openXoopSettings:)), ",").setTarget(Some(&delegate));
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add("退出 Xoop", Some(sel!(terminate:)), "q")
-            .setTarget(Some(&NSApplication::sharedApplication(mtm)));
+        notifications.addObserver_selector_name_object_suspensionBehavior(
+            &delegate,
+            sel!(xoopAccessibilityChanged:),
+            Some(&name),
+            None,
+            NSNotificationSuspensionBehavior::DeliverImmediately,
+        );
     }
-    item.setMenu(Some(&menu));
     HOST.with(|host| {
         host.replace(Some(SettingsHost {
             item,
@@ -185,8 +229,13 @@ pub(super) fn install(w: &mut Window, cx: &mut Context<Settings>) -> Result<()> 
             icon: None,
         }))
     });
+    update_menu();
     cx.on_release(move |_, _| {
         if let Some(host) = HOST.with(|h| h.take()) {
+            // SAFETY: Same observer and notification as the registration above.
+            unsafe {
+                notifications.removeObserver_name_object(&host.target, Some(&name), None);
+            }
             bar.removeStatusItem(&host.item);
         }
     })
@@ -197,6 +246,55 @@ pub(super) fn install(w: &mut Window, cx: &mut Context<Settings>) -> Result<()> 
         false
     });
     Ok(())
+}
+
+// GPUI's AppKit backend retains every action passed to set_menus. Keep its
+// original actions and keyboard equivalents when only the titles change.
+pub(super) fn relabel_app_menu(previous: [&str; 3]) -> Option<()> {
+    let app = NSApplication::sharedApplication(MainThreadMarker::new()?);
+    let menu = app
+        .mainMenu()?
+        .itemWithTitle(&NSString::from_str("Xoop"))?
+        .submenu()?;
+    for (old, new) in previous.into_iter().zip(super::app_menu_labels()) {
+        menu.itemWithTitle(&NSString::from_str(old))?
+            .setTitle(&NSString::from_str(new));
+    }
+    Some(())
+}
+
+// Replace only the localized menu. Keep the existing status item, window
+// delegate and accessibility observer when the user changes languages.
+pub(super) fn update_menu() {
+    let Some((item, delegate)) =
+        HOST.with_borrow(|host| host.as_ref().map(|h| (h.item.clone(), h.target.clone())))
+    else {
+        return;
+    };
+    let mtm = delegate.mtm();
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Xoop"));
+    menu.setAutoenablesItems(false);
+    // SAFETY: Each selector has one sender parameter. HOST retains the
+    // target until GPUI's release callback removes the status item.
+    unsafe {
+        let add = |name: &str, action, key: &str| {
+            menu.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str(name),
+                action,
+                &NSString::from_str(key),
+            )
+        };
+        add(tr("捐赠"), Some(sel!(openXoopSponsors:)), "").setTarget(Some(&delegate));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let version = format!("{} {}", tr("版本"), env!("CARGO_PKG_VERSION"));
+        add(&version, None, "").setEnabled(false);
+        add(tr(CHECK_FOR_UPDATES), Some(sel!(checkXoopUpdates:)), "").setTarget(Some(&delegate));
+        add(tr("设置…"), Some(sel!(openXoopSettings:)), ",").setTarget(Some(&delegate));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        add(tr("退出 Xoop"), Some(sel!(terminate:)), "q")
+            .setTarget(Some(&NSApplication::sharedApplication(mtm)));
+    }
+    item.setMenu(Some(&menu));
 }
 
 pub(super) fn appearance(cfg: &crate::config::Config, cx: &mut App) {
@@ -257,11 +355,8 @@ fn apply_icon(app: &NSApplication, index: usize, update_finder: bool) {
             && bundle
                 .bundleIdentifier()
                 .is_some_and(|id| id.to_string() == super::APP_ID)
-            // Clearing a previous override restores the native, appearance-aware
-            // Classic icon. Don't flatten it into a Finder custom icon at launch.
-            && (index != 0 || std::path::Path::new(&path.to_string()).join("Icon\r").is_file())
             && !NSWorkspace::sharedWorkspace().setIcon_forFile_options(
-                (index != 0).then_some(&**image),
+                Some(image),
                 &path,
                 NSWorkspaceIconCreationOptions::empty(),
             )
@@ -270,10 +365,14 @@ fn apply_icon(app: &NSApplication, index: usize, update_finder: bool) {
         }
     }
 
-    // Classic uses the system's native rendering, including Tahoe appearances.
-    let image = (index != 0 || catalog.is_none()).then(|| dock_image(index, catalog.as_deref()));
+    // Resetting either icon to nil would show the download's White artwork.
+    // Keep Classic's appearance-aware catalog image on the live Dock tile.
+    let image = match (index, catalog) {
+        (0, Some(classic)) => classic,
+        (_, catalog) => dock_image(index, catalog.as_deref()),
+    };
     // SAFETY: NSApplication retains the image for as long as it is in use.
-    unsafe { app.setApplicationIconImage(image.as_deref()) }
+    unsafe { app.setApplicationIconImage(Some(&image)) }
 }
 
 /// Only the user-facing switch invokes Service Management. No LaunchAgent,
@@ -291,7 +390,7 @@ pub(super) fn login_item(change: Option<bool>) -> Result<bool> {
     ensure!(
         exe.ancestors()
             .any(|a| a.extension().is_some_and(|ext| ext == "app")),
-        "请从 Xoop.app 设置登录启动"
+        tr("请从 Xoop.app 设置登录启动")
     );
     // SAFETY: SMAppService.mainAppService is available from the minimum
     // supported version (macOS 13). The optional NSError** may be NULL.
@@ -306,11 +405,11 @@ pub(super) fn login_item(change: Option<bool>) -> Result<bool> {
             };
             ensure!(
                 result.as_bool(),
-                "无法更改登录项，请在系统设置中检查 Xoop 的权限"
+                tr("无法更改登录项，请在系统设置中检查 Xoop 的权限")
             );
         }
         let status: isize = msg_send![&*service, status];
-        ensure!(status != 2, "请在系统设置的「登录项与扩展」中允许 Xoop");
+        ensure!(status != 2, tr("请在系统设置的「登录项与扩展」中允许 Xoop"));
         Ok(status == 1)
     }
 }

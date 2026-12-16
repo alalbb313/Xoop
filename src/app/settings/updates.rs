@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 use crate::update::{self, Check};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -128,30 +129,31 @@ impl Settings {
         let state = &self.ui.updater.state;
         let (title, text) = match state {
             Checking => (
-                "正在检查更新…".into(),
-                "正在从 GitHub 获取 Xoop 最新正式版。".into(),
+                tr("正在检查更新…").into(),
+                tr("正在从 GitHub 获取 Xoop 最新正式版。").into(),
             ),
             Result(Check::NoRelease) => (
-                "暂无正式版".into(),
-                "GitHub 上还没有可用的 Xoop 正式版。".into(),
+                tr("暂无正式版").into(),
+                tr("GitHub 上还没有可用的 Xoop 正式版。").into(),
             ),
-            Result(Check::Current) => ("Xoop 已是最新版本".into(), "当前没有更新的正式版。".into()),
+            Result(Check::Current) => (
+                tr("Xoop 已是最新版本").into(),
+                tr("当前没有更新的正式版。").into(),
+            ),
             Result(Check::Available(r)) => (
-                format!("发现新版本 {}", r.version),
+                tr("发现新版本 {}").replace("{}", &r.version.to_string()),
                 if self.demo {
-                    "请正常启动 Xoop 后安装更新。".into()
+                    tr("请正常启动 Xoop 后安装更新。").into()
                 } else {
-                    format!(
-                        "下载 {:.1} MB，安装后将自动重启 Xoop。你的设置会保留。",
-                        r.size as f64 / 1048576.
-                    )
+                    tr("下载 {} MB，安装后将自动重启 Xoop。你的设置会保留。")
+                        .replace("{}", &format!("{:.1}", r.size as f64 / 1048576.))
                 },
             ),
-            Failed(e) => ("更新失败".into(), e.clone()),
+            Failed(e) => (tr("更新失败").into(), tr(e).to_owned()),
             Downloading { bytes, size } => {
                 let n = bytes.load(Ordering::Relaxed);
                 (
-                    format!("正在下载更新… {}%", n * 100 / size),
+                    tr("正在下载更新… {}%").replace("{}", &(n * 100 / size).to_string()),
                     format!(
                         "{:.1} MB / {:.1} MB",
                         n as f64 / 1048576.,
@@ -160,8 +162,8 @@ impl Settings {
                 )
             }
             Installing => (
-                "正在验证并安装…".into(),
-                "完成后 Xoop 将自动重新启动。".into(),
+                tr("正在验证并安装…").into(),
+                tr("完成后 Xoop 将自动重新启动。").into(),
             ),
         };
         let mut content = column()
@@ -183,7 +185,9 @@ impl Settings {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(title),
                             )
-                            .child(self.caption(format!("Xoop {current}  ·  GitHub 正式版"))),
+                            .child(
+                                self.caption(format!("Xoop {current}  ·  {}", tr("GitHub 正式版"))),
+                            ),
                     ),
             )
             .child(div().px(px(5.)).line_height(px(19.)).child(text));
@@ -211,16 +215,16 @@ impl Settings {
         };
         buttons = match state {
             Installing => return content,
-            Checking | Downloading { .. } => buttons.child(cancel(cx, "取消")),
+            Checking | Downloading { .. } => buttons.child(cancel(cx, tr("取消"))),
             Result(Check::Available(_)) if !self.demo => buttons
-                .child(cancel(cx, "稍后"))
-                .child(primary(cx, "更新并重新启动", Self::install_update)),
-            Failed(_) => {
-                buttons
-                    .child(cancel(cx, "关闭"))
-                    .child(primary(cx, "重试", Self::check_updates))
-            }
-            _ => buttons.child(primary(cx, "好", |s, _| s.close())),
+                .child(cancel(cx, tr("稍后")))
+                .child(primary(cx, tr("更新并重新启动"), Self::install_update)),
+            Failed(_) => buttons.child(cancel(cx, tr("关闭"))).child(primary(
+                cx,
+                tr("重试"),
+                Self::check_updates,
+            )),
+            _ => buttons.child(primary(cx, tr("好"), |s, _| s.close())),
         };
         content.child(buttons)
     }

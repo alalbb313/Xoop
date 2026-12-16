@@ -155,9 +155,11 @@ fn trigger_symbol(name: &str, side: bool, symbol: u32) -> bool {
                 ("right-control", 0xffe3)
                     | ("right-alt", 0xffe9)
                     | ("right-shift", 0xffe1)
+                    | ("right-command", 0xffeb)
                     | ("left-control", 0xffe4)
                     | ("left-alt", 0xffea | 0xfe03)
                     | ("left-shift", 0xffe2)
+                    | ("left-command", 0xffec)
             ))
 }
 
@@ -272,8 +274,11 @@ fn masks(base: u16, required: u8, reverse: bool, mapping: &[u8; 8]) -> Vec<ModMa
 }
 
 fn normalized_symbol(sym: u32) -> u32 {
-    // The first XKB level of the keypad is often its navigation alias.
     match sym {
+        // Some layouts put '+' on the first XKB level of the main keyboard.
+        // The shortcut uses the same stored key as the US '=' / '+' key.
+        0x2b => 0x3d,
+        // The first XKB level of the keypad is often its navigation alias.
         0xff8d => 0xff0d,
         0xff9f => 0xffae,
         0xff9e => 0xffb0,
@@ -951,13 +956,88 @@ fn fixed(v: xi::Fp1616) -> f32 {
 mod tests {
     use super::*;
     #[test]
-    fn default_chord_opens_and_closes_once_in_either_order() {
+    fn default_shift_super_requires_both_left_keys_in_either_order() {
+        let mut symbols = [0; 256];
+        symbols[50] = 0xffe1;
+        symbols[62] = 0xffe2;
+        symbols[133] = 0xffeb;
+        symbols[134] = 0xffec;
+        let cfg = Config::default();
+        let mut trigger = Trigger::new(&cfg, &symbols);
+        for (first, second) in [(50, 133), (133, 50)] {
+            assert_eq!(trigger.transition(first, true), None);
+            assert_eq!(trigger.transition(second, true), Some(true));
+            assert_eq!(trigger.transition(second, true), None);
+            assert_eq!(trigger.transition(first, false), Some(false));
+            assert_eq!(trigger.transition(second, false), None);
+        }
+        for (first, second) in [(50, 134), (62, 133), (62, 134)] {
+            assert_eq!(trigger.transition(first, true), None);
+            assert_eq!(trigger.transition(second, true), None);
+            assert!(!trigger.complete());
+            assert_eq!(trigger.transition(first, false), None);
+            assert_eq!(trigger.transition(second, false), None);
+        }
+        let mapping = [50, 62, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 133, 134, 0, 0];
+        assert_eq!(trigger.bases(&mapping, 2), [1 | 64]);
+    }
+
+    #[test]
+    fn screen_and_initial_size_shortcuts_consume_the_trigger_shift_once() {
+        use crate::layout::Action;
+        let cfg = Config::default();
+        let mapping = [
+            shortcuts::SHIFT,
+            0,
+            shortcuts::CTRL,
+            shortcuts::ALT,
+            0,
+            128,
+            shortcuts::CMD,
+            128,
+        ];
+        let base = 1u16 | 64;
+        let raw = base | 2 | 16; // trigger with Caps Lock and Num Lock
+        let all = flags(raw, &mapping);
+        let extra = flags(raw & !base, &mapping);
+        assert_eq!(all, shortcuts::SHIFT | shortcuts::CMD);
+        assert_eq!(extra, 0);
+        for (symbol, action) in [
+            (b'-', Action::Prev),
+            (b'=', Action::Next),
+            (b'+', Action::Next),
+            (b'\\', Action::Initial),
+        ] {
+            let key = cfg
+                .keys()
+                .into_iter()
+                .find(|key| keysym(key) == Some(normalized_symbol(symbol.into())))
+                .unwrap();
+            let mut chord = shortcuts::Chord::default();
+            // Right-side keys can produce the same X11 mask but no active trigger.
+            assert!(chord.press(&cfg, 20, &key, all, None, false).is_none());
+            let hit = chord
+                .press(&cfg, 20, &key, all, Some(extra), false)
+                .unwrap();
+            let binding = &cfg.bindings[hit.index];
+            assert_eq!(binding.action, action);
+            assert!(!hit.reverse && !binding.bypass_trigger_key);
+        }
+    }
+
+    #[test]
+    fn saved_shift_alt_and_two_sided_shift_keep_their_trigger_mappings() {
         let mut symbols = [0; 256];
         symbols[50] = 0xffe1;
         symbols[62] = 0xffe2;
         symbols[64] = 0xffe9;
         symbols[108] = 0xfe03;
-        let mut trigger = Trigger::new(&Config::default(), &symbols);
+        let cfg = Config {
+            trigger: "left-shift+left-alt".into(),
+            side_dependent: false,
+            ..Default::default()
+        };
+        let mut trigger = Trigger::new(&cfg, &symbols);
         for (first, second) in [(50, 64), (64, 62), (108, 50), (62, 108)] {
             assert_eq!(trigger.transition(first, true), None);
             assert_eq!(trigger.transition(second, true), Some(true));
@@ -970,7 +1050,7 @@ mod tests {
         let strict = Trigger::new(
             &Config {
                 side_dependent: true,
-                ..Default::default()
+                ..cfg
             },
             &symbols,
         );
@@ -1034,6 +1114,8 @@ mod tests {
             ("left-alt", 0xffe9, 0xffea),
             ("left-control", 0xffe3, 0xffe4),
             ("left-shift", 0xffe1, 0xffe2),
+            ("left-command", 0xffeb, 0xffec),
+            ("right-command", 0xffec, 0xffeb),
         ] {
             assert!(trigger_symbol(name, true, left));
             assert!(!trigger_symbol(name, true, right));

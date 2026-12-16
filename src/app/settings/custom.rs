@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 use crate::{custom::ActionSettings, engine::Visual};
 
 const TRACK: f32 = 374.;
@@ -15,8 +16,8 @@ impl Number {
         match self {
             Self::X => "X",
             Self::Y => "Y",
-            Self::Width => "宽度",
-            Self::Height => "高度",
+            Self::Width => tr("宽度"),
+            Self::Height => tr("高度"),
         }
     }
     fn value(self, action: &ActionSettings) -> f64 {
@@ -244,7 +245,9 @@ impl Settings {
                 if let Some(paste) = cx.read_from_clipboard().and_then(|v| v.text()) {
                     editor.text = paste
                         .trim()
+                        .trim_end_matches(tr("像素"))
                         .trim_end_matches("像素")
+                        .trim_end_matches("px")
                         .trim_end_matches('%')
                         .trim()
                         .to_owned();
@@ -353,7 +356,7 @@ impl Settings {
         let text = if editing {
             format!("{}│", e.text)
         } else if a.unit == 0 {
-            format!("{}像素", value.trunc())
+            format!("{}{}", value.trunc(), tr("像素"))
         } else {
             let mut s = format!("{value:.3}");
             while s.ends_with('0') && !s.ends_with(".0") {
@@ -438,7 +441,7 @@ impl Settings {
         let mut rows = Vec::new();
         if !e.stash {
             rows.push(
-                self.editor_toggle("使用坐标", a.position_mode == 1, cx, |e| {
+                self.editor_toggle(tr("使用坐标"), a.position_mode == 1, cx, |e| {
                     e.draft.position_mode ^= 1;
                 }),
             );
@@ -471,7 +474,7 @@ impl Settings {
             rows.push(grid);
             if !e.stash && matches!(a.anchor, 8 | 9) {
                 rows.push(self.editor_toggle(
-                    "使用 macOS 屏幕中心",
+                    tr("使用 macOS 屏幕中心"),
                     a.anchor == 9,
                     cx,
                     |e| {
@@ -488,17 +491,17 @@ impl Settings {
         let mut options = div().flex().p(px(4.)).gap(px(4.));
         for (i, (text, icon, path)) in [
             (
-                "自定义",
+                tr("自定义"),
                 "ruler.fill",
                 "M2 7H22V17H2ZM6 7V12M10 7V10M14 7V12M18 7V10",
             ),
             (
-                "保持大小",
+                tr("保持大小"),
                 "lock.fill",
                 "M5 10H19V21H5ZM8 10V7A4 4 0 0 1 16 7V10",
             ),
             (
-                "初始大小",
+                tr("初始大小"),
                 "backward.fill",
                 "M11 5L2 12L11 19ZM22 5L13 12L22 19Z",
             ),
@@ -571,7 +574,11 @@ impl Settings {
         let Some(e) = self.ui.action_editor.as_ref() else {
             return div();
         };
-        let hint = if e.stash { "收纳" } else { "Custom Action" };
+        let hint = if e.stash {
+            tr("收纳")
+        } else {
+            tr("自定义操作")
+        };
         let name = self
             .group()
             .when(e.editing_name, |d| d.border_color(self.control_accent()))
@@ -603,12 +610,12 @@ impl Settings {
         let mut tabs = div().flex().p(px(4.)).gap(px(4.));
         for (i, (text, icon, path)) in [
             (
-                "位置",
+                tr("位置"),
                 "viewfinder",
                 "M3 9V3H9M15 3H21V9M21 15V21H15M9 21H3V15M11 12H13",
             ),
             (
-                "大小",
+                tr("大小"),
                 "rectangle.expand.diagonal",
                 "M3 5H21V19H3ZM7 15L17 9M12 9H17V13M7 11V15H12",
             ),
@@ -625,9 +632,11 @@ impl Settings {
         }
         let mut nav = vec![tabs];
         if !e.stash {
-            nav.push(self.editor_toggle("使用像素", e.draft.unit == 0, cx, |e| {
-                e.set_pixels(e.draft.unit != 0);
-            }));
+            nav.push(
+                self.editor_toggle(tr("使用像素"), e.draft.unit == 0, cx, |e| {
+                    e.set_pixels(e.draft.unit != 0);
+                }),
+            );
         }
         let settings = if e.size_tab {
             self.size_editor(e, cx)
@@ -636,7 +645,7 @@ impl Settings {
         };
         let preview = self
             .option_button("custom-preview", e.preview)
-            .child("预览")
+            .child(tr("预览"))
             .when(e.draft.size_mode != 0, |button| {
                 button.opacity(0.45).cursor_default()
             })
@@ -654,7 +663,7 @@ impl Settings {
             });
         let close = self
             .option_button("custom-close", false)
-            .child("关闭")
+            .child(tr("关闭"))
             .on_click(cx.listener(|s, _, _, cx| s.cancel_custom(cx)));
         div().child(
             column()

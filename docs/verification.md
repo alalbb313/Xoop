@@ -47,7 +47,7 @@
 
 | 检查 | 结果 |
 | --- | --- |
-| [Craft Anything 对照](craft/README.md) | CLI 0.7.0 索引 419 个文件，完整读取 30 份 Swift 源文件。另建 1.4.2 快照，索引 328 个文件并验证两个设置窗口源文件的 SHA-256 |
+| [原版源码对照](craft/method.md) | CLI 0.7.0 索引 419 个文件，完整读取 30 份 Swift 源文件。另建 1.4.2 快照，索引 328 个文件并验证两个设置窗口源文件的 SHA-256 |
 | macOS `cargo test --locked` | 121 项单元测试和 4 项 CLI 集成测试通过 |
 | `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` | 格式通过，macOS、Windows GNU、Linux GNU 三个目标的静态检查通过 |
 | 原版设置导入 | `python3 tests/test_import_loop.py` 的 8 项测试通过 |

@@ -6,6 +6,7 @@ mod config;
 mod custom;
 mod engine;
 mod gesture;
+mod i18n;
 mod icons;
 mod ipc;
 mod layout;

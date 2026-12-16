@@ -89,7 +89,11 @@ fn select(bytes: &[u8], current: &str, name: &'static str) -> Result<Check> {
         .assets
         .into_iter()
         .find(|a| a.name == name && a.state == "uploaded")
-        .with_context(|| format!("已发布 {version}，暂未提供适用于本机的安装包 {name}。"))?;
+        .with_context(|| {
+            crate::i18n::tr("已发布 {version}，暂未提供适用于本机的安装包 {name}。")
+                .replace("{version}", version)
+                .replace("{name}", name)
+        })?;
     let url = format!("{DOWNLOADS}/{tag}/{name}");
     ensure!(
         url == asset.browser_download_url,
@@ -174,8 +178,8 @@ pub(crate) fn check() -> Result<Check> {
         b"404" => Ok(Check::NoRelease),
         b"403" | b"429" => bail!("GitHub 暂时限制了请求，请稍后重试。"),
         _ => bail!(
-            "GitHub 返回 HTTP {}，请稍后重试。",
-            String::from_utf8_lossy(status)
+            crate::i18n::tr("GitHub 返回 HTTP {}，请稍后重试。")
+                .replace("{}", &String::from_utf8_lossy(status))
         ),
     }
 }

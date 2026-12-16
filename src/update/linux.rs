@@ -92,7 +92,10 @@ pub(super) fn install(asset: &Path, version: &str) -> Result<()> {
     );
     fs::set_permissions(stage, fs::Permissions::from_mode(0o700))?;
     for tool in ["/bin/mv", "/bin/rm", "/bin/rmdir", "/bin/sleep"] {
-        ensure!(Path::new(tool).is_file(), "更新需要系统工具 {tool}");
+        ensure!(
+            Path::new(tool).is_file(),
+            crate::i18n::tr("更新需要系统工具 {tool}").replace("{tool}", tool)
+        );
     }
     let file = File::open(&asset)?;
     check_elf(&file)?;

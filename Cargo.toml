@@ -1,6 +1,6 @@
 [package]
 name = "xoop-gpui"
-version = "0.0.5"
+version = "0.0.6"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Radial window management for macOS, Windows and X11"
@@ -22,6 +22,7 @@ gpui_platform = { version = "=0.3.0", features = ["x11", "runtime_shaders", "fon
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"
+sys-locale = "0.3.2"
 sha2 = "0.11"
 hex = "0.4"
 tempfile = "3"
@@ -51,8 +52,8 @@ strip = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSString", "NSBundle", "NSUserDefaults", "NSArray", "NSValue", "NSDictionary"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSString", "NSBundle", "NSUserDefaults", "NSArray", "NSValue", "NSDictionary", "NSNotification", "NSDistributedNotificationCenter"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSScreen", "NSAppearance", "NSApplication", "NSAlert", "NSMenu", "NSMenuItem", "NSColor", "NSColorSpace", "NSVisualEffectView", "NSGraphics", "NSGraphicsContext", "objc2-core-graphics", "objc2-quartz-core", "NSResponder", "NSWindow", "NSView", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSEvent", "block2", "NSControl", "NSImage", "NSColorSampler", "NSBitmapImageRep", "NSImageRep", "objc2-core-foundation", "NSWorkspace", "NSRunningApplication", "NSHapticFeedback", "libc"] }
 objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "AXUIElement", "AXError", "AXValue", "HIServices", "libc"] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber", "CFCGTypes", "CFRunLoop", "CFMachPort", "CFArray"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber", "CFCGTypes", "CFRunLoop", "CFMachPort", "CFArray", "CFDictionary"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGWindow", "CGError"] }

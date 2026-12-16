@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 
 pub(in crate::app) use crate::config::ICON_UNLOCKS as UNLOCKS;
 use crate::icons::icon;
@@ -170,7 +171,7 @@ const EYEDROPPER: &str = "M3 21l1-5L15 5l4 4L8 20Zm8-15 7 7M15 5l2-2q3-3 5 1l-4 
 impl Settings {
     fn help_dot(&self, message: &'static str) -> Div {
         let dark = self.cfg.dark;
-        div().absolute().size(px(12.)).child(
+        div().flex_none().size(px(12.)).child(
             center()
                 .id(message)
                 .size_full()
@@ -232,7 +233,8 @@ impl Settings {
                     cell = cell.child(app_image(i, 66.));
                     if icon(i).name == "AppIcon-Classic" && tahoe() {
                         cell = cell.child(
-                            self.help_dot("支持macOS Tahoe液态玻璃效果")
+                            self.help_dot(tr("支持macOS Tahoe液态玻璃效果"))
+                                .absolute()
                                 .right(px(1.))
                                 .top(px(1.)),
                         );
@@ -251,9 +253,10 @@ impl Settings {
                         ))
                         .child(
                             self.caption(if next == Some(i) {
-                                format!("还需环绕{}次", threshold - c.times_looped)
+                                tr("还需环绕{}次")
+                                    .replace("{}", &(threshold - c.times_looped).to_string())
                             } else {
-                                "未解锁".into()
+                                tr("未解锁").into()
                             })
                             .text_size(px(10.))
                             .line_height(px(12.)),
@@ -279,19 +282,21 @@ impl Settings {
         let options = self.rows([
             #[cfg(target_os = "macos")]
             self.toggle(
-                "在程序坞中显示",
+                tr("在程序坞中显示"),
                 c.show_dock,
                 |c| c.show_dock = !c.show_dock,
                 cx,
             ),
             self.toggle(
-                "在解锁新图标时发送通知",
+                tr("在解锁新图标时发送通知"),
                 c.notify_unlock,
                 |c| c.notify_unlock = !c.notify_unlock,
                 cx,
             ),
         ]);
-        column().child(grid).child(self.section("选项", options))
+        column()
+            .child(grid)
+            .child(self.section(tr("选项"), options))
     }
 
     pub(super) fn accent_page(&self, cx: &mut Cx) -> Div {
@@ -306,16 +311,16 @@ impl Settings {
         let mut picker = div().p(px(4.)).flex().gap(px(4.));
         for (i, (title, name, path)) in [
             (
-                "系统",
+                tr("系统"),
                 "apple.logo",
                 "M12 3a9 9 0 1 0 .1 0M12 3v18M15 5v14M18 7v10",
             ),
             (
-                "墙纸",
+                tr("墙纸"),
                 "photo",
                 "M3 4h18v16H3z M4 17l5-6 4 4 3-3 5 5 M16 7a1 1 0 1 0 .1 0",
             ),
-            ("自定义", "eyedropper.halffull", EYEDROPPER),
+            (tr("自定义"), "eyedropper.halffull", EYEDROPPER),
         ]
         .into_iter()
         .enumerate()
@@ -352,11 +357,11 @@ impl Settings {
         }
         let mut options = self.rows([
             picker,
-            self.toggle("渐变", c.gradient, |c| c.gradient = !c.gradient, cx),
+            self.toggle(tr("渐变"), c.gradient, |c| c.gradient = !c.gradient, cx),
         ]);
         if mode == 1 {
             let sync = self
-                .button("match-wallpaper", "同步墙纸", cx, |s, cx| {
+                .button("match-wallpaper", tr("同步墙纸"), cx, |s, cx| {
                     if s.ui.wallpaper_synced {
                         return;
                     }
@@ -394,7 +399,7 @@ impl Settings {
             if c.gradient {
                 colors = colors.child(self.separator()).child(self.color_well(1, cx));
             }
-            view = view.child(self.section("颜色", colors))
+            view = view.child(self.section(tr("颜色"), colors))
         }
         view
     }
@@ -402,8 +407,8 @@ impl Settings {
     pub(super) fn preview_page(&self, cx: &mut Cx) -> Div {
         let c = &self.cfg;
         let mut v = vec![
-            self.toggle(
-                "在环绕窗口时显示预览",
+            self.toggle_with_accessory(
+                tr("在环绕窗口时显示预览"),
                 c.preview,
                 |c| {
                     c.preview = !c.preview;
@@ -411,15 +416,13 @@ impl Settings {
                         c.move_cursor = false;
                     }
                 },
+                (!c.preview).then(|| {
+                    self.help_dot(tr("窗口贴靠将仍然使用预览。"))
+                        .self_start()
+                        .into_any_element()
+                }),
                 cx,
-            )
-            .when(!c.preview, |d| {
-                d.relative().child(
-                    self.help_dot("窗口贴靠将仍然使用预览。")
-                        .left(px(143.))
-                        .top(px(4.)),
-                )
-            }),
+            ),
             self.slider(Slider::Inset, cx),
         ];
         if !tahoe() {
@@ -430,18 +433,18 @@ impl Settings {
         if tahoe() {
             let corners = self.rows([
                 self.toggle(
-                    "优先使用已选窗口的圆角半径",
+                    tr("优先使用已选窗口的圆角半径"),
                     c.match_corner,
                     |c| c.match_corner = !c.match_corner,
                     cx,
                 ),
                 self.slider(Slider::Corner, cx),
             ]);
-            view = view.child(self.section("圆角半径", corners));
+            view = view.child(self.section(tr("圆角半径"), corners));
         }
         let bg = self.rows([
             self.toggle(
-                "Enable blur",
+                tr("启用模糊"),
                 c.blur,
                 |c| {
                     c.blur = !c.blur;
@@ -451,12 +454,12 @@ impl Settings {
             ),
             self.slider(Slider::Opacity, cx),
         ]);
-        view.child(self.section("Background", bg))
+        view.child(self.section(tr("背景"), bg))
     }
 
     pub(super) fn radial_page(&self, cx: &mut Cx) -> Div {
         let c = &self.cfg;
-        let mut rows = vec![self.toggle("环形菜单", c.radial, |c| c.radial = !c.radial, cx)];
+        let mut rows = vec![self.toggle(tr("环形菜单"), c.radial, |c| c.radial = !c.radial, cx)];
         for slider in [Slider::Radius, Slider::Thickness] {
             let control = self.slider(slider, cx);
             rows.push(if c.radial {
@@ -475,13 +478,13 @@ impl Settings {
             for (i, cycle) in c.cycles.iter().enumerate() {
                 use Action::*;
                 let name = match cycle.as_slice() {
-                    [Top, TopThird, TopTwo] => "顶部循环",
-                    [Right, RightThird, RightTwo] => "右侧循环",
-                    [Bottom, BottomThird, BottomTwo] => "底部循环",
-                    [Left, LeftThird, LeftTwo] => "左侧循环",
-                    [Maximize, MacCenter] => "最大化 + macOS屏幕中心",
+                    [Top, TopThird, TopTwo] => tr("顶部循环"),
+                    [Right, RightThird, RightTwo] => tr("右侧循环"),
+                    [Bottom, BottomThird, BottomTwo] => tr("底部循环"),
+                    [Left, LeftThird, LeftTwo] => tr("左侧循环"),
+                    [Maximize, MacCenter] => tr("最大化 + macOS屏幕中心"),
                     [action] => Self::key_action_label(*action),
-                    _ => "循环",
+                    _ => tr("循环"),
                 };
                 let settings = match cycle.as_slice() {
                     [Custom] => Some((
@@ -550,8 +553,8 @@ impl Settings {
                 list = list.child(self.separator()).child(row);
             }
             view = view
-                .child(self.section("Actions", list))
-                .child(self.caption("Left-click to step through cycle actions."))
+                .child(self.section(tr("操作"), list))
+                .child(self.caption(tr("单击鼠标左键依次预览循环操作。")))
         }
         view
     }
@@ -746,7 +749,7 @@ impl Settings {
 
     fn color_picker(&self, edit: &ColorEdit, cx: &mut Cx) -> Div {
         let mut inputs = div().flex().gap(px(4.));
-        for (i, title) in ["红色", "绿色", "蓝色"].into_iter().enumerate() {
+        for (i, title) in [tr("红色"), tr("绿色"), tr("蓝色")].into_iter().enumerate() {
             let value = if edit.channel == Some(i) {
                 format!("{}│", edit.draft)
             } else {
@@ -831,12 +834,12 @@ impl Settings {
                     .flex()
                     .gap(px(4.))
                     .child(
-                        self.button("cancel-color", "取消", cx, |s, cx| {
+                        self.button("cancel-color", tr("取消"), cx, |s, cx| {
                             s.finish_color(true, cx)
                         })
                         .text_color(rgb(0xff453a)),
                     )
-                    .child(self.button("apply-color", "完成", cx, |s, cx| {
+                    .child(self.button("apply-color", tr("完成"), cx, |s, cx| {
                         s.finish_color(false, cx)
                     })),
             )

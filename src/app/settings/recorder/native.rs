@@ -100,15 +100,15 @@ pub(super) fn menu(i: usize, bypass: bool, cx: &mut Cx) {
         let target = KeyMenuTarget::alloc(mtm).set_ivars(Cell::new(None));
         let target: Retained<KeyMenuTarget> = unsafe { msg_send![super(target), init] };
         let title = if bypass {
-            "Link Trigger Key"
+            tr("关联触发键")
         } else {
-            "Unlink Trigger Key"
+            tr("解除与触发键的关联")
         };
         // SAFETY: both selectors take an NSMenuItem. The target stays alive
         // until synchronous menu tracking has returned.
         for (name, sel) in [
             (title, sel!(toggleKeyLink:)),
-            ("Clear Keybind", sel!(clearKey:)),
+            (tr("清空快捷键"), sel!(clearKey:)),
         ] {
             unsafe {
                 menu.addItemWithTitle_action_keyEquivalent(

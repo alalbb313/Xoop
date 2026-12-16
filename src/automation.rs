@@ -194,14 +194,18 @@ pub fn list(cfg: &Config, kind: &str) -> Result<String> {
         }
         "keybinds" => {
             for b in cfg.bindings.iter().filter(|b| !b.key.is_empty()) {
-                let label = if b.left_command {
+                let mut label = b
+                    .key
+                    .split('+')
+                    .map(|key| key_label(b.key_legend(key)))
+                    .collect::<Vec<_>>()
+                    .join(" + ");
+                if b.left_command {
                     let cmd = key_label("cmd");
-                    key_label(&b.key)
+                    label = label
                         .replace(&cmd, &format!("左 {cmd}"))
-                        .replace('⌃', "Ctrl")
-                } else {
-                    key_label(&b.key)
-                };
+                        .replace('⌃', "Ctrl");
+                }
                 writeln!(
                     out,
                     "keybind:{}    {}{}    {}",

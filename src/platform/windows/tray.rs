@@ -1,5 +1,6 @@
 //! Keep the GPUI settings window and its global input monitor alive in the tray.
 use super::*;
+use crate::i18n::tr;
 use raw_window_handle::HasWindowHandle;
 #[cfg(test)]
 use tests::notify;
@@ -21,6 +22,10 @@ const TRAY_EVENT: u32 = WM_APP + 1;
 const REOPEN: u32 = WM_APP + 2;
 const HIDE_MINIMIZED: u32 = WM_APP + 3;
 
+fn localized_wide(key: &'static str) -> Vec<u16> {
+    tr(key).encode_utf16().chain([0]).collect()
+}
+
 pub struct Tray {
     hwnd: HWND,
 }
@@ -31,7 +36,7 @@ impl Tray {
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .as_raw()
         else {
-            bail!("需要 Win32 窗口");
+            bail!(tr("需要 Win32 窗口"));
         };
         Self::attach(handle.hwnd.get() as HWND)
     }
@@ -40,7 +45,7 @@ impl Tray {
         // The subclass runs on the window thread and holds only a message ID.
         // No borrow of GPUI state can survive a reentrant native callback.
         let created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-        ensure!(created != 0, "无法注册任务栏重建通知");
+        ensure!(created != 0, tr("无法注册任务栏重建通知"));
         checked(unsafe { SetWindowSubclass(hwnd, Some(subclass), ID as usize, created as usize) })
             .context("SetWindowSubclass")?;
         // If Explorer is still starting, retry on TaskbarCreated or before hiding.
@@ -61,7 +66,8 @@ impl Tray {
         unsafe {
             MessageBoxW(
                 null_mut(),
-                w!("暂时无法打开已有的 Xoop 窗口。请从系统托盘打开设置，或稍后重试。"),
+                localized_wide("暂时无法打开已有的 Xoop 窗口。请从系统托盘打开设置，或稍后重试。")
+                    .as_ptr(),
                 w!("Xoop"),
                 MB_OK | MB_ICONWARNING,
             );
@@ -136,9 +142,9 @@ fn menu(hwnd: HWND) {
             restore(hwnd);
             return;
         }
-        AppendMenuW(menu, MF_STRING, 1, w!("打开设置"));
+        AppendMenuW(menu, MF_STRING, 1, localized_wide("打开设置").as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(menu, MF_STRING, 2, w!("退出 Xoop"));
+        AppendMenuW(menu, MF_STRING, 2, localized_wide("退出 Xoop").as_ptr());
         SetForegroundWindow(hwnd);
         let command = TrackPopupMenu(
             menu,

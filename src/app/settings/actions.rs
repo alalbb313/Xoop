@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 
 #[derive(Clone)]
 struct DraggedBinding {
@@ -572,7 +573,7 @@ impl Settings {
             .p(px(4.))
             .gap(px(4.))
             .child(
-                self.button("add", "添加", cx, |s, cx| match s.page {
+                self.button("add", tr("添加"), cx, |s, cx| match s.page {
                     Gestures => s.open(Sheet::Gesture(None)),
                     Keys => {
                         s.close();
@@ -604,7 +605,7 @@ impl Settings {
                         s.ui.apps = match platform::apps() {
                             Ok(apps) => apps,
                             Err(e) => {
-                                s.error = Some(e.to_string());
+                                s.error = Some(format!("{} • {e}", tr("无法读取应用列表")));
                                 vec![]
                             }
                         };
@@ -621,7 +622,7 @@ impl Settings {
                 .opacity(if allow_add { 1. } else { 0.5 }),
             )
             .child(
-                self.button("remove", "移除", cx, |s, cx| s.remove_selected(cx))
+                self.button("remove", tr("移除"), cx, |s, cx| s.remove_selected(cx))
                     .h(px(30.))
                     .rounded(px(2.))
                     .rounded_tr(px(8.))
@@ -835,7 +836,12 @@ impl Settings {
             Ok(())
         })();
         if let Err(e) = result {
-            self.error = Some(format!(".loop-data/keybindings.json • {e}"))
+            let message = if write {
+                tr("无法导出快捷键")
+            } else {
+                tr("无法导入快捷键")
+            };
+            self.error = Some(format!("{message} • .loop-data/keybindings.json • {e}"))
         } else {
             self.open(Sheet::Message(if write {
                 "已导出到 .loop-data/keybindings.json。"

@@ -43,11 +43,26 @@ pub fn status() -> Result<()> {
     Ok(())
 }
 
+/// Ask for the running bundle's own entry only on an explicit user click.
+/// The prompt is asynchronous. The listener rechecks trust independently.
+pub fn request_accessibility() {
+    use objc2_application_services::{AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt};
+    use objc2_core_foundation::CFDictionary;
+    // SAFETY: The system option is a CFString key and requires a CFBoolean.
+    unsafe {
+        let options =
+            CFDictionary::from_slices(&[kAXTrustedCheckOptionPrompt], &[CFBoolean::new(true)]);
+        AXIsProcessTrustedWithOptions(Some(options.as_opaque()));
+    }
+}
+
 #[derive(Debug)]
 struct AxUnresponsive(String);
 impl std::fmt::Display for AxUnresponsive {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "目标应用未响应（{}）", self.0)
+        f.write_str(
+            &crate::i18n::tr("目标应用未响应（{}）").replace("{}", crate::i18n::tr(&self.0)),
+        )
     }
 }
 impl std::error::Error for AxUnresponsive {}
@@ -57,7 +72,11 @@ fn ax_check(error: AXError, action: &str) -> Result<()> {
         AXError::Success => Ok(()),
         AXError::CannotComplete => Err(AxUnresponsive(action.to_owned()).into()),
         AXError::InvalidUIElement => bail!("目标窗口已失效"),
-        _ => bail!("无法访问窗口属性 {action}（AX {}）", error.0),
+        _ => bail!(
+            crate::i18n::tr("无法访问窗口属性 {action}（AX {}）")
+                .replace("{}", &error.0.to_string())
+                .replace("{action}", crate::i18n::tr(action))
+        ),
     }
 }
 
@@ -70,11 +89,12 @@ fn attribute<T: ConcreteType>(element: &AXUIElement, name: &str) -> Result<CFRet
             element.copy_attribute_value(&CFString::from_str(name), NonNull::from(&mut value)),
             name,
         )?;
-        let raw = NonNull::new(value.cast_mut()).with_context(|| format!("窗口缺少 {name}"))?;
+        let raw = NonNull::new(value.cast_mut())
+            .with_context(|| crate::i18n::tr("窗口缺少 {name}").replace("{name}", name))?;
         CFRetained::from_raw(raw)
             .downcast::<T>()
             .ok()
-            .with_context(|| format!("窗口属性 {name} 类型不匹配"))
+            .with_context(|| crate::i18n::tr("窗口属性 {name} 类型不匹配").replace("{name}", name))
     }
 }
 
@@ -264,8 +284,10 @@ pub fn place(target: &Target, frame: Rect) -> Result<()> {
     if let Err(error) = write_frame(&target.window, frame, resize) {
         // A failure after a successful resize can otherwise leave a half-moved window.
         if read_frame(&target.window).is_ok_and(|current| current != before) {
-            write_frame(&target.window, before, resize)
-                .with_context(|| format!("{error}，恢复原窗口也失败了"))?;
+            write_frame(&target.window, before, resize).with_context(|| {
+                crate::i18n::tr("{error}，恢复原窗口也失败了")
+                    .replace("{error}", crate::i18n::tr(&error.to_string()))
+            })?;
         }
         return Err(error);
     }

@@ -60,7 +60,9 @@ macro_rules! actions {
         impl Action {
             pub const ALL: &'static [Self] = &[$(Self::$name,)*];
             pub fn id(self) -> &'static str { match self { $(Self::$name => $id,)* } }
-            pub fn label(self) -> &'static str { match self { $(Self::$name => $label,)* } }
+            pub fn label(self) -> &'static str {
+                crate::i18n::tr(match self { $(Self::$name => $label,)* })
+            }
             pub fn parse(id:&str) -> Option<Self> { Self::ALL.iter().copied().find(|a| a.id()==id) }
         }
     };

@@ -8,6 +8,7 @@ mod actions;
 mod controls;
 mod custom;
 mod field;
+mod language;
 #[cfg(target_os = "macos")]
 mod popup;
 mod recorder;
@@ -94,6 +95,8 @@ pub(super) struct Ui {
     key_screen: Rect,
     selected: Option<usize>,
     sheet: Option<Sheet>,
+    language_menu: Option<usize>,
+    language_scroll: ScrollHandle,
     updater: updates::Updater,
     draft: GestureBinding,
     gesture_picked: bool,
@@ -127,6 +130,7 @@ pub(super) struct Ui {
 impl Ui {
     pub(super) fn editing(&self) -> bool {
         self.typing.is_some()
+            || self.language_menu.is_some()
             || self.picker.is_some()
             || self.sheet.is_some()
             || self.color.is_some()
@@ -135,7 +139,7 @@ impl Ui {
 
 impl Page {
     fn details(self) -> (&'static str, u32, &'static str) {
-        match self {
+        let (label, color, path) = match self {
             Icon => (
                 "图标",
                 0x456da0,
@@ -191,7 +195,8 @@ impl Page {
                 0x818181,
                 "M12 2.5a9.5 9.5 0 1 0 .1 0M10 11h2v6m-2 0h4m-2-10v.5",
             ),
-        }
+        };
+        (crate::i18n::tr(label), color, path)
     }
     fn icon(self) -> Div {
         let (_, color, path) = self.details();
@@ -270,8 +275,11 @@ impl Settings {
             .px(px(12.))
             .pt(px(NAV_TOP));
         let sections = [
-            ("主题", &[Icon, Accent, Radial, Preview][..]),
-            ("设置", &[Behavior, Keys][..]),
+            (
+                crate::i18n::tr("主题"),
+                &[Icon, Accent, Radial, Preview][..],
+            ),
+            (crate::i18n::tr("设置"), &[Behavior, Keys][..]),
             ("Xoop", &[Advanced, Exclusions, About][..]),
         ];
         for (index, (group, items)) in sections.into_iter().enumerate() {
@@ -287,21 +295,22 @@ impl Settings {
                         .cursor_pointer()
                         .group("extras")
                         .child(
-                            title.relative().child(
-                                div()
-                                    .absolute()
-                                    .right(px(8.))
-                                    .top(px(0.))
-                                    .text_size(px(11.))
-                                    .when(!extra, |d| {
-                                        d.invisible().group_hover("extras", |d| d.visible())
-                                    })
-                                    .child(if extra {
-                                        "收起  ⌃"
-                                    } else {
-                                        "更多设置  ⌄"
-                                    }),
-                            ),
+                            title
+                                .flex()
+                                .justify_between()
+                                .when(crate::i18n::is_rtl(), |row| row.flex_row_reverse())
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .when(!extra, |d| {
+                                            d.invisible().group_hover("extras", |d| d.visible())
+                                        })
+                                        .child(if extra {
+                                            crate::i18n::tr("收起  ⌃")
+                                        } else {
+                                            crate::i18n::tr("更多设置  ⌄")
+                                        }),
+                                ),
                         )
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.ui.expanded = !s.ui.expanded;
@@ -324,6 +333,7 @@ impl Settings {
                     div()
                         .id(page as usize)
                         .flex()
+                        .when(crate::i18n::is_rtl(), |row| row.flex_row_reverse())
                         .flex_none()
                         .items_center()
                         .gap(px(8.))
@@ -342,6 +352,9 @@ impl Settings {
                         .on_click(cx.listener(move |s, _, _, cx| {
                             let expanded = s.ui.expanded;
                             s.page = page;
+                            if page == Advanced {
+                                s.refresh_permission(cx);
+                            }
                             s.cancel_recording();
                             s.drag = None;
                             s.ui = Ui {
@@ -376,6 +389,7 @@ impl Settings {
             .flex_none()
             .px(px(12.))
             .flex()
+            .when(crate::i18n::is_rtl(), |row| row.flex_row_reverse())
             .items_center()
             .gap(px(8.))
             .border_b_1()
@@ -672,6 +686,9 @@ impl Settings {
 
 impl Render for Settings {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        if !w.is_window_active() && !self.demo {
+            self.ui.language_menu = None;
+        }
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         if self.ui.window_icon != Some(self.cfg.icon) {
             match platform::set_app_icon(w, self.cfg.icon) {
@@ -710,8 +727,8 @@ impl Render for Settings {
             .h_full()
             .bg(self.material())
             .child(self.header(cx));
-        if self.error.is_some()
-            || (!self.ready && self.page == Advanced && !cfg!(target_os = "macos"))
+        let notice = self.error.as_ref().or(self.monitor_error.as_ref());
+        if notice.is_some() || (!self.ready && self.page == Advanced && !cfg!(target_os = "macos"))
         {
             pane = pane.child(
                 div()
@@ -724,10 +741,16 @@ impl Render for Settings {
                     .bg(rgba(0xfaad342b))
                     .cursor_pointer()
                     .text_size(px(12.))
-                    .child(self.error.clone().unwrap_or_else(|| self.help().into()))
+                    .child(
+                        notice
+                            .map(|e| crate::i18n::tr(e).to_owned())
+                            .unwrap_or_else(|| self.help().into()),
+                    )
                     .on_click(cx.listener(|s, _, _, cx| {
-                        s.error = None;
-                        s.ready = s.demo || platform::status().is_ok();
+                        if s.error.take().is_none() {
+                            s.monitor_error = None;
+                        }
+                        s.refresh_permission(cx);
                         cx.notify()
                     })),
             );
@@ -754,7 +777,11 @@ impl Render for Settings {
             .text_color(self.tone(0x202026, 0xe7e7e8))
             .track_focus(&self.focus)
             .on_action(|_: &Minimize, w, _| w.minimize_window())
-            .on_key_down(cx.listener(Self::key_down))
+            .on_key_down(cx.listener(|s, e, w, cx| {
+                if !s.language_key(e, cx) {
+                    s.key_down(e, w, cx);
+                }
+            }))
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
