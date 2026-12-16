@@ -1,5 +1,13 @@
 # Xoop 构建和验证记录
 
+## 0.0.6
+
+[GitHub Actions](https://github.com/alalbb313/Xoop/actions/runs/49811498447) 从 [`6462a69`](https://github.com/alalbb313/Xoop/commit/6462a69130798f7f934abe0aa946b9a7abf72194) 构建并发布了 [0.0.6 正式版](https://github.com/alalbb313/Xoop/releases/tag/v0.0.6)。Windows x64、Linux x86-64 和 Intel Mac 运行原生测试，Linux 另测了独立 D-Bus 会话中的托盘。Apple Silicon 包由 Intel Mac 交叉编译，ARM64 测试在本机运行。
+
+- 本机 ARM64 和 Rosetta 下的 x86-64 各通过 168 项单元测试和 4 项命令行测试。核对了 19 种语言的 686 条界面文案、占位符、语言偏好顺序和配置读写。GitHub 上 19 个版本的 README 均可切换至其余 18 种语言。
+- 从正式发布页下载五个成品，分别比对 GitHub 提供的摘要及 `SHA256SUMS`。确认四个目标都内嵌完整语言资源。核对了两种 Mac 包的签名、架构、版本、White 图标和默认快捷键。Windows 文件版本为 0.0.6.0，使用 GUI 子系统并内置 13 档 Classic 图标。Linux 压缩包中的可执行文件与单文件版一致，在 Blink 中检查了命令行输出。
+- 用 0.0.5 正式版的更新代码访问最新发布接口，核对四个目标的文件选择、大小和摘要。两种 Mac 架构分别通过解压、签名团队、版本及架构检查。未替换本机应用，未在 Windows 或 Linux 实机桌面上运行升级流程。
+
 ## 0.0.5
 
 [GitHub Actions](https://github.com/alalbb313/Xoop/actions/runs/49637020875) 从 `33a7ca0` 构建并发布了 [0.0.5 正式版](https://github.com/alalbb313/Xoop/releases/tag/v0.0.5)。Windows x64、Linux x86-64 和 Intel Mac 运行原生测试，Apple Silicon 包在 Intel Mac 上交叉编译，ARM64 测试另在本机运行。
