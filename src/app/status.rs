@@ -1,6 +1,6 @@
 //! The settings view owns Xoop's listener. Order its native window out on
 //! close so the same GPUI view can be reopened from the Dock or status menu.
-use super::{CHECK_FOR_UPDATES, REPOSITORY_URL, Settings};
+use super::{CHECK_FOR_UPDATES, Settings};
 use crate::i18n::tr;
 use anyhow::{Context as _, Result};
 use gpui::{ActivationPolicy, App, Context, Window};
@@ -15,7 +15,7 @@ use objc2_app_kit::{
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{
     NSBundle, NSData, NSDistributedNotificationCenter, NSNotification,
-    NSNotificationSuspensionBehavior, NSObject, NSString, NSURL,
+    NSNotificationSuspensionBehavior, NSObject, NSString,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::time::{Duration, Instant};
@@ -133,14 +133,6 @@ mod tests {
     }
 }
 
-fn open_link(link: &str) {
-    if let Some(url) = NSURL::URLWithString(&NSString::from_str(link))
-        && !NSWorkspace::sharedWorkspace().openURL(&url)
-    {
-        eprintln!("无法打开 {link}");
-    }
-}
-
 define_class!(
     // SAFETY: AppKit delivers menu commands on the main thread.
     #[unsafe(super=NSObject)]
@@ -156,10 +148,6 @@ define_class!(
         #[unsafe(method(openXoopSettings:))]
         fn settings(&self,_sender:&NSMenuItem){
             show_settings();
-        }
-        #[unsafe(method(openXoopSponsors:))]
-        fn sponsors(&self,_sender:&NSMenuItem){
-            open_link(REPOSITORY_URL);
         }
         #[unsafe(method(checkXoopUpdates:))]
         fn updates(&self,_sender:&NSMenuItem){
@@ -284,8 +272,6 @@ pub(super) fn update_menu() {
                 &NSString::from_str(key),
             )
         };
-        add(tr("捐赠"), Some(sel!(openXoopSponsors:)), "").setTarget(Some(&delegate));
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
         let version = format!("{} {}", tr("版本"), env!("CARGO_PKG_VERSION"));
         add(&version, None, "").setEnabled(false);
         add(tr(CHECK_FOR_UPDATES), Some(sel!(checkXoopUpdates:)), "").setTarget(Some(&delegate));

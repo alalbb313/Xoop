@@ -31,7 +31,6 @@ const APP_ID: &str = "app.loop.gpui";
 #[cfg(not(target_os = "macos"))]
 const APP_ID: &str = "app.xoop.gpui";
 
-// The About page and the macOS status menu both use the repository for donations.
 const REPOSITORY_URL: &str = "https://github.com/alalbb313/Xoop";
 const FEEDBACK_URL: &str = "https://github.com/alalbb313/Xoop/issues/new";
 

@@ -202,8 +202,8 @@ mod tests {
             (vec!["left"], LeftThird),
             (vec!["left", "up"], NW),
             (vec!["up"], NW),
-            (vec!["space"], Maximize),
-            (vec!["enter"], Center),
+            (vec!["space"], Center),
+            (vec!["enter"], Maximize),
         ] {
             g.update(input(&keys), &cfg);
             assert_eq!(g.choice.action, Some(want));

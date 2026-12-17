@@ -1808,9 +1808,11 @@ mod tests {
         assert!(s.open());
         assert!(s.queue[0].trigger);
         assert_eq!(s.queue[1].keys, ["space"]);
-        assert_eq!(actions(&s), [0]);
+        let center = actions(&s);
+        assert_eq!(center.len(), 1);
+        assert_eq!(s.cfg.bindings[center[0]].action, Action::Center);
         s.open_if_due(now + Duration::from_millis(500));
-        assert_eq!(actions(&s), [0]);
+        assert_eq!(actions(&s), center);
         s.reset();
         s.queue.clear();
         s.start(false, p, now);

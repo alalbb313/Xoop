@@ -521,8 +521,8 @@ impl Default for Config {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             screen_shortcuts_added: true,
             bindings: [
-                ("space", Maximize, None),
-                ("enter", Center, None),
+                ("enter", Maximize, None),
+                ("space", Center, None),
                 ("up", Top, Some(0)),
                 ("down", Bottom, Some(4)),
                 ("right", Right, Some(2)),
@@ -1122,7 +1122,7 @@ mod tests {
         };
         let mut independent = Binding {
             action: Action::Undo,
-            key: "space+ctrl".into(),
+            key: "enter+ctrl".into(),
             bypass_trigger_key: true,
             ..Default::default()
         };
@@ -1135,7 +1135,7 @@ mod tests {
         independent.toggle_link(&cfg.trigger);
         assert_eq!(
             independent.effective_keys("right-alt"),
-            ["alt", "ctrl", "space"]
+            ["alt", "ctrl", "enter"]
         );
         assert!(cfg.conflict_for(1, &independent).is_none());
         assert_eq!(cfg.conflict_for(0, &cfg.bindings[0]), None);
@@ -1254,7 +1254,7 @@ mod tests {
     #[test]
     fn settings_round_trip_and_reassignment() {
         let mut c = Config::default();
-        c.bind(0, "enter".into());
+        c.bind(0, "space".into());
         assert_eq!(c.bindings[1].key, "");
         assert_eq!(
             serde_json::from_str::<Config>(&serde_json::to_string(&c).unwrap()).unwrap(),

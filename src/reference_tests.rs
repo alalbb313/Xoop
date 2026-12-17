@@ -78,7 +78,7 @@ fn clockwise_sector_transitions_include_the_wrap_back_to_north() {
 }
 
 #[test]
-fn shortcuts_match_all_ten_reference_bindings() {
+fn shortcuts_match_loop_with_space_and_return_swapped() {
     use crate::{
         config::Config,
         gesture::{Choice, key_action},
@@ -93,7 +93,9 @@ fn shortcuts_match_all_ten_reference_bindings() {
         let chord: Vec<String> = name
             .split('+')
             .map(|key| match key {
-                "Return" => "enter".to_owned(),
+                // Xoop swaps Loop's two defaults while keeping the same actions.
+                "Space" => "enter".to_owned(),
+                "Return" => "space".to_owned(),
                 other => other.trim_end_matches("Arrow").to_lowercase(),
             })
             .collect();
