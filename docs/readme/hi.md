@@ -11,7 +11,7 @@
 
 विंडो पर पॉइंटर ले जाएँ और ट्रिगर कुंजी दबाए रखें। रिंग में कोई लेआउट चुनें और कुंजी छोड़ दें। विंडो उसी जगह आ जाएगी।
 
-| प्लैटफ़ॉर्म | डाउनलोड · [v0.0.6](https://github.com/alalbb313/Xoop/releases/latest) | डिफ़ॉल्ट ट्रिगर |
+| प्लैटफ़ॉर्म | डाउनलोड · [v0.0.7](https://github.com/alalbb313/Xoop/releases/latest) | डिफ़ॉल्ट ट्रिगर |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>बायाँ Shift</kbd> + <kbd>बायाँ ⌘</kbd> |
 | **Windows x64** | [पोर्टेबल EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>बायाँ Shift</kbd> + <kbd>बायाँ Win</kbd> |

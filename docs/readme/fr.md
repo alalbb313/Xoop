@@ -11,7 +11,7 @@
 
 Placez le pointeur sur une fenêtre et maintenez la touche d’activation enfoncée. Pointez sur une disposition dans l’anneau, puis relâchez la touche pour placer la fenêtre.
 
-| Plateforme | Téléchargement · [v0.0.6](https://github.com/alalbb313/Xoop/releases/latest) | Touche d’activation par défaut |
+| Plateforme | Téléchargement · [v0.0.7](https://github.com/alalbb313/Xoop/releases/latest) | Touche d’activation par défaut |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Shift de gauche</kbd> + <kbd>⌘ de gauche</kbd> |
 | **Windows x64** | [Version portable EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Shift de gauche</kbd> + <kbd>Win de gauche</kbd> |

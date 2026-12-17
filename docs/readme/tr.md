@@ -11,7 +11,7 @@
 
 İmleci bir pencerenin üzerine getirin ve tetikleme tuşunu basılı tutun. Halkadaki bir yerleşimi işaretleyip tuşu bırakın. Pencere seçtiğiniz konuma yerleşir.
 
-| Platform | İndir · [v0.0.6](https://github.com/alalbb313/Xoop/releases/latest) | Varsayılan tetikleme tuşu |
+| Platform | İndir · [v0.0.7](https://github.com/alalbb313/Xoop/releases/latest) | Varsayılan tetikleme tuşu |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Sol Shift</kbd> + <kbd>Sol ⌘</kbd> |
 | **Windows x64** | [Taşınabilir sürüm EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Sol Shift</kbd> + <kbd>Sol Win</kbd> |
