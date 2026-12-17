@@ -1,5 +1,13 @@
 # Xoop 构建和验证记录
 
+## 0.0.7
+
+[GitHub Actions](https://github.com/alalbb313/Xoop/actions/runs/50095461951) 从 [`cd9257d`](https://github.com/alalbb313/Xoop/commit/cd9257d438f64927bed473300a89ecf2e8ba1716) 构建并发布了 [0.0.7 正式版](https://github.com/alalbb313/Xoop/releases/tag/v0.0.7)。Windows x64、Linux x86-64 和 Intel Mac 运行原生测试，Linux 另测了 D-Bus 托盘。Apple Silicon 包由 Intel Mac 交叉编译，本机 ARM64 通过了 168 项单元测试和 4 项命令行测试。
+
+- 从发布页下载五个文件，逐一核对 GitHub 摘要和 `SHA256SUMS`。两种 Mac 包均通过签名、架构和版本检查。Windows 单文件使用 GUI 子系统，文件版本为 0.0.7.0。Linux 压缩包中的可执行文件与单文件一致，并在 Blink 中核对了 13 条默认快捷键。
+- 用两种 Mac 发行包分别检查新旧配置。新配置按住触发键后，空格居中、回车最大化。已保存的旧映射保持不变。在隔离配置中打开 Apple Silicon 版的简中和英文菜单栏菜单，确认均已移除「捐赠」。核对了 GitHub 标签下 19 种语言的 README 导航与下载链接。
+- 用 0.0.6 的更新代码访问最新正式版接口，验证四个目标的文件选择、大小和摘要。两种 Mac 包均通过解压、签名团队匹配、版本和架构检查。未替换本机应用，未在 Windows 或 Linux 实机上运行安装流程。
+
 ## 0.0.6
 
 [GitHub Actions](https://github.com/alalbb313/Xoop/actions/runs/49811498447) 从 [`6462a69`](https://github.com/alalbb313/Xoop/commit/6462a69130798f7f934abe0aa946b9a7abf72194) 构建并发布了 [0.0.6 正式版](https://github.com/alalbb313/Xoop/releases/tag/v0.0.6)。Windows x64、Linux x86-64 和 Intel Mac 运行原生测试，Linux 另测了独立 D-Bus 会话中的托盘。Apple Silicon 包由 Intel Mac 交叉编译，ARM64 测试在本机运行。
