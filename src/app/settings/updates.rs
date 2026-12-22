@@ -48,7 +48,7 @@ impl Settings {
         self.open(Sheet::Update);
         self.ui.updater.state = State::Checking;
         self.ui.updater.task = Some(cx.spawn(async |view, cx| {
-            let result = cx.background_spawn(async { update::check() }).await;
+            let result = blocking::unblock(update::check).await;
             let _ = view.update(cx, |s, cx| {
                 s.ui.updater.state = match result {
                     Ok(check) => State::Result(check),
@@ -75,9 +75,7 @@ impl Settings {
             size: release.size,
         };
         self.ui.updater.task = Some(cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_spawn(async move { release.download(progress) })
-                .await;
+            let result = blocking::unblock(move || release.download(progress)).await;
             let result = match result {
                 Ok(package) => {
                     if view
@@ -89,7 +87,7 @@ impl Settings {
                     {
                         return;
                     }
-                    cx.background_spawn(async move { package.install() }).await
+                    blocking::unblock(move || package.install()).await
                 }
                 Err(e) => Err(e),
             };
@@ -103,9 +101,7 @@ impl Settings {
         }));
         cx.spawn(async |view, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(120))
-                    .await;
+                async_io::Timer::after(Duration::from_millis(120)).await;
                 if !view
                     .update(cx, |s, cx| {
                         let busy = matches!(s.ui.updater.state, State::Downloading { .. });
@@ -204,9 +200,7 @@ impl Settings {
             );
         }
         let primary = |cx: &mut Cx, label, action: fn(&mut Self, &mut Cx)| {
-            self.button("update-primary", label, cx, action)
-                .bg(self.accent())
-                .text_color(white())
+            self.primary_button("update-primary", label, cx, action)
         };
         let mut buttons = div().flex().gap(px(8.));
         let cancel = |cx: &mut Cx, text: &'static str| {

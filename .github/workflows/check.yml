@@ -200,7 +200,7 @@ jobs:
           sha256sum --check SHA256SUMS
           tag="${GITHUB_REF_NAME#release/}"
           cat > notes.md <<'NOTES'
-          Xoop 是使用 Rust 和 GPUI 构建的跨平台窗口管理工具，移植自 [Loop](https://github.com/mrkai77/Loop)。
+          Xoop 是使用 Rust 和 CPUI 构建的跨平台窗口管理工具，移植自 [Loop](https://github.com/mrkai77/Loop)。
 
           NOTES
           if [[ -s changes.md ]]; then

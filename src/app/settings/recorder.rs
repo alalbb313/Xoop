@@ -12,10 +12,6 @@ pub(super) struct Recorder {
     monitor: Option<native::LocalKeys>,
     #[cfg(target_os = "windows")]
     pub(super) trigger: actions::WindowsTrigger,
-    #[cfg(target_os = "windows")]
-    _side_sampler: Option<Task<()>>,
-    #[cfg(not(target_os = "macos"))]
-    interceptor: Option<Subscription>,
     #[cfg(not(target_os = "macos"))]
     menu: Option<(usize, Point<Pixels>)>,
     anchor: Point<Pixels>,
@@ -113,7 +109,7 @@ pub(super) fn key_caption(name: &str, _cx: &Cx) -> String {
     #[cfg(target_os = "macos")]
     if name.len() == 1
         && let Some(code) = platform::key_code(name)
-        && let Some(text) = native::layout_character(code, _cx.keyboard_layout().id())
+        && let Some(text) = native::translate(code)
     {
         return text;
     }
@@ -136,7 +132,6 @@ fn sort_key(name: &str) -> (bool, u16) {
 
 impl Settings {
     pub(in crate::app) fn cancel_recording(&mut self) {
-        #[cfg(target_os = "windows")]
         if self.ui.sheet == Some(Sheet::Trigger) {
             // A modifier released in another window must not be committed on return.
             self.close();
@@ -146,66 +141,17 @@ impl Settings {
         }
         self.ui.recorder = Recorder::default();
     }
-    #[cfg(target_os = "windows")]
     pub(super) fn begin_trigger_recording(&mut self, cx: &mut Cx) {
         self.cancel_recording();
         self.monitor = None;
         self.engine.suspend();
-        // GPUI only reports the first press and last release within each
-        // modifier family. The extra sampling lives only as long as this sheet.
-        self.ui.recorder._side_sampler = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                let keep = this.update(cx, |s, cx| {
-                    if !s.active || s.ui.sheet != Some(Sheet::Trigger) {
-                        return false;
-                    }
-                    let before = s.ui.query.len();
-                    if !s
-                        .ui
-                        .recorder
-                        .trigger
-                        .record_other_sides(&mut s.ui.query, platform::recording_key_down)
-                    {
-                        s.reject_trigger();
-                        cx.notify();
-                        return false;
-                    }
-                    if before != s.ui.query.len() {
-                        cx.notify();
-                    }
-                    true
-                });
-                if !matches!(keep, Ok(true)) {
-                    break;
-                }
-            }
-        }));
-        // GPUI routes Ctrl-Q and Ctrl-M before the settings key-down handler.
-        // Leave the synthetic modifier-only release to modifiers_changed.
-        let view = cx.weak_entity();
-        self.ui.recorder.interceptor = Some(cx.intercept_keystrokes(move |e, w, app| {
-            if !w.is_window_active() || !e.keystroke.modifiers.modified() {
-                return;
-            }
-            let _ = view.update(app, |s, cx| {
-                if s.ui.sheet == Some(Sheet::Trigger) {
-                    cx.stop_propagation();
-                    match e.keystroke.key.as_str() {
-                        "escape" => s.close(),
-                        "delete" | "backspace" => {
-                            s.cfg.trigger.clear();
-                            s.close();
-                            s.save(cx);
-                        }
-                        _ => s.reject_trigger(),
-                    }
-                    cx.notify();
-                }
-            });
-        }));
+        self.held.clear();
+        self.open(Sheet::Trigger);
+        #[cfg(target_os = "macos")]
+        {
+            self.ui.recorder.monitor = native::LocalKeys::start(cx);
+        }
+        cx.notify();
     }
 
     fn begin_recording(&mut self, i: usize, pos: Point<Pixels>, cx: &mut Cx) {
@@ -218,23 +164,6 @@ impl Settings {
         self.monitor = None;
         self.engine.suspend();
         self.recording = Some(i);
-        #[cfg(not(target_os = "macos"))]
-        {
-            // Capture before the app can route e.g. Ctrl-Q to Quit.
-            let view = cx.weak_entity();
-            self.ui.recorder.interceptor = Some(cx.intercept_keystrokes(move |e, w, app| {
-                if !w.is_window_active() {
-                    return;
-                }
-                let _ = view.update(app, |s, cx| {
-                    if s.recording.is_some() {
-                        cx.stop_propagation();
-                        let k = &e.keystroke;
-                        s.input_key(&k.key, k.modifiers, cx);
-                    }
-                });
-            }));
-        }
         self.ui.recorder.anchor = pos;
         #[cfg(target_os = "macos")]
         {
@@ -247,7 +176,7 @@ impl Settings {
         self.ui.recorder.warning = Some((i, message, Instant::now()));
         cx.notify();
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(4)).await;
+            async_io::Timer::after(Duration::from_secs(4)).await;
             let _ = this.update(cx, |s, cx| {
                 if s.ui
                     .recorder
@@ -483,12 +412,8 @@ impl Settings {
         _cx: &mut Cx,
     ) -> Option<Div> {
         #[cfg(target_os = "macos")]
-        if self.recording.is_none() {
-            self.ui.recorder.monitor = None;
-        }
-        #[cfg(not(target_os = "macos"))]
         if self.recording.is_none() && self.ui.sheet != Some(Sheet::Trigger) {
-            self.ui.recorder.interceptor = None;
+            self.ui.recorder.monitor = None;
         }
         #[cfg(not(target_os = "macos"))]
         if let Some((i, p)) = self.ui.recorder.menu
@@ -528,7 +453,9 @@ impl Settings {
                     .h(px(26.)),
                 );
             }
-            return Some(menu);
+            // The first click outside closes the menu. It must not also
+            // activate the recorder or another control behind the menu.
+            return Some(div().absolute().inset_0().occlude().child(menu));
         }
         let (_, msg, t) = self.ui.recorder.warning.as_ref()?;
         if t.elapsed() < Duration::from_millis(365) {
@@ -536,8 +463,7 @@ impl Settings {
         }
         let pos = self.ui.recorder.anchor;
         let width = (msg.chars().count() as f32 * 12. + 32.).clamp(154., 315.);
-        let x =
-            (f32::from(pos.x) - width / 2.).clamp(8., (f32::from(size.width) - width - 8.).max(8.));
+        let x = (pos.x - width / 2.).clamp(8., (size.width - width - 8.).max(8.));
         let below = pos.y < px(95.);
         let y = if below {
             pos.y + px(25.)
@@ -545,22 +471,19 @@ impl Settings {
             pos.y - px(65.)
         };
         let bg = self.tone(0xf6f6f7, 0x414144);
-        let arrow = canvas(
-            |_, _, _| (),
-            move |bounds, _, w, _| {
-                let mut path = PathBuilder::fill();
-                let top = bounds.top();
-                let bottom = bounds.bottom();
-                let (base, tip) = if below { (bottom, top) } else { (top, bottom) };
-                path.move_to(point(bounds.left(), base));
-                path.line_to(point(bounds.center().x, tip));
-                path.line_to(point(bounds.right(), base));
-                path.close();
-                if let Ok(p) = path.build() {
-                    w.paint_path(p, bg);
-                }
-            },
-        )
+        let arrow = paint(move |p, bounds| {
+            let mut path = cpui::Path::new();
+            let (base, tip) = if below {
+                (bounds.size.height, 0.)
+            } else {
+                (0., bounds.size.height)
+            };
+            path.move_to(0., base)
+                .line_to(bounds.size.width / 2., tip)
+                .line_to(bounds.size.width, base)
+                .close();
+            p.fill_path(&path, cpui::FillRule::NonZero, bg);
+        })
         .absolute()
         .left((pos.x - px(x + 11.)).clamp(px(8.), px(width - 28.)))
         .w(px(20.))

@@ -37,23 +37,6 @@ fn gesture_category(draft: &mut GestureBinding, category: usize) {
 
 pub(super) const PICKER_SIDE: f32 = 300.;
 
-struct ActionHelp(&'static str, bool);
-
-impl Render for ActionHelp {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .bg(rgb(if self.1 { 0x38393d } else { 0xffffff }))
-            .text_color(rgb(if self.1 { 0xe7e7e8 } else { 0x202026 }))
-            .border_1()
-            .border_color(rgba(0xffffff1a))
-            .rounded(px(7.))
-            .text_size(px(12.))
-            .p(px(6.))
-            .shadow_md()
-            .child(self.0)
-    }
-}
-
 pub(super) struct Picker {
     target: Target,
     anchor: Option<Point<Pixels>>,
@@ -188,10 +171,11 @@ impl Settings {
             }
             Sheet::Padding => ("", self.padding_sheet(cx)),
             Sheet::Frame => {
-                let r = self.custom_rect(Rect::new(0., 0., 364., 124.));
+                let height = self.sheet_preview_height(124.);
+                let r = self.custom_rect(Rect::new(0., 0., 364., height));
                 let preview = div()
                     .relative()
-                    .h(px(124.))
+                    .h(px(height))
                     .overflow_hidden()
                     .bg(self.fill())
                     .rounded(px(9.))
@@ -244,6 +228,8 @@ impl Settings {
         let modal = matches!(sheet, Sheet::Cycle | Sheet::Custom);
         let card = column()
             .id("sheet-card")
+            .max_h(px(self.ui.view_height))
+            .overflow_y_scroll()
             .w(px(match sheet {
                 Sheet::Cycle | Sheet::Custom => 432.,
                 Sheet::Padding => 424.,
@@ -320,7 +306,7 @@ impl Settings {
                 self.choice.pointer(Some(0), false, false, &self.cfg);
                 #[cfg(target_os = "macos")]
                 if !self.demo {
-                    self.sync_appearance(cx);
+                    self.sync_appearance();
                 }
                 if resize {
                     w.resize(size(px(WIDTH), w.viewport_size().height));
@@ -339,7 +325,7 @@ impl Settings {
         let top = top + c.external_bar;
         // The source preview draws the configured insets and gap at half size.
         // Leave both windows visible even for typed values past the slider.
-        let height = if custom { 210. } else { 250. };
+        let height = self.sheet_preview_height(if custom { 210. } else { 250. });
         let scale = 0.5_f32
             .min((height - 28.) / (top + bottom + c.gap).max(1) as f32)
             .min(372. / (left + right + c.gap).max(1) as f32);
@@ -471,11 +457,9 @@ impl Settings {
     }
 
     fn done(&self, label: &'static str, cx: &mut Cx) -> Div {
-        div().flex().child(
-            self.button("done", label, cx, |s, _| s.close())
-                .bg(self.accent())
-                .text_color(white()),
-        )
+        div()
+            .flex()
+            .child(self.primary_button("done", label, cx, |s, _| s.close()))
     }
     fn search(&self, hint: &'static str) -> Div {
         self.row()
@@ -529,13 +513,12 @@ impl Settings {
                 ));
             }
             if add {
-                buttons = buttons.child(
-                    self.button("add-identifier", tr("添加"), cx, |s, cx| {
-                        s.exclude_app(s.ui.query.clone(), cx)
-                    })
-                    .bg(self.accent())
-                    .text_color(white()),
-                )
+                buttons = buttons.child(self.primary_button(
+                    "add-identifier",
+                    tr("添加"),
+                    cx,
+                    |s, cx| s.exclude_app(s.ui.query.clone(), cx),
+                ))
             }
             body = body.child(buttons)
         }
@@ -719,7 +702,6 @@ impl Settings {
             }
             _ => tr("自定义此快捷键触发的操作。"),
         };
-        let dark = self.cfg.dark;
         let origin = Rc::new(Cell::new(None));
         let capture = origin.clone();
         let centers = self.ui.key_centers.clone();
@@ -747,7 +729,7 @@ impl Settings {
             .border_color(transparent_black())
             .when(interactive, |d| {
                 d.hover(move |d| d.bg(hover).border_color(border))
-                    .tooltip(move |_, cx| cx.new(|_| ActionHelp(help, dark)).into())
+                    .tooltip(help)
             })
             .child(self.target_icon(target, action))
             .child(div().truncate().child(label))
@@ -805,10 +787,7 @@ impl Settings {
                     ))
                     .size(px(22.))
                     .rounded(px(6.))
-                    .when(interactive, |d| {
-                        d.hover(move |d| d.bg(hover))
-                            .tooltip(move |_, cx| cx.new(|_| ActionHelp(help, dark)).into())
-                    })
+                    .when(interactive, |d| d.hover(move |d| d.bg(hover)).tooltip(help))
                     .child(symbol(icon, path, ink, 17.))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
@@ -1094,7 +1073,7 @@ impl Settings {
         }
         view.child(
             div().flex().child(
-                self.button(
+                self.primary_button(
                     "commit-gesture",
                     if choose_action {
                         tr("选择操作…")
@@ -1108,8 +1087,6 @@ impl Settings {
                         }
                     },
                 )
-                .bg(self.accent())
-                .text_color(white())
                 .opacity(if disabled { 0.35 } else { 1. }),
             ),
         )
@@ -1269,6 +1246,88 @@ mod tests {
         Action, CYCLES, Config, GestureBinding, GestureKind, Slider, default_cycle,
         gesture_category, padding_mode,
     };
+
+    #[test]
+    fn compact_window_keeps_modal_buttons_and_color_controls_usable() {
+        use super::{App, HEADER_HEIGHT, Page, RAIL, Settings, Sheet, Surface};
+        use crate::app::visual_tests::{TestView, click};
+        use async_executor::LocalExecutor;
+        use cpui::{Context, Offscreen, Theme};
+        use std::{cell::RefCell, rc::Rc};
+
+        let config = Config {
+            inspector: false,
+            system_accent: false,
+            wallpaper_accent: false,
+            custom_colors: [Some(0xffffff), Some(0x0000ff)],
+            gradient: true,
+            outer_padding: Some([16; 4]),
+            enable_padding: true,
+            language: crate::i18n::Language::Simplified,
+            ..Config::default()
+        };
+        let owner = Rc::new(RefCell::new(Settings::new(config, true)));
+        let executor = Rc::new(LocalExecutor::new());
+        let mut client = TestView {
+            owner: owner.clone(),
+            cx: App::new(&owner, &executor),
+            view: Surface::default(),
+        };
+        let mut ctx = Context::new(Theme::dark());
+        let mut output = Offscreen::new(RAIL, 546., 1.).unwrap();
+        owner.borrow_mut().page = Page::Extra;
+        owner.borrow_mut().open(Sheet::Frame);
+        ctx.frame(&mut output, &mut client);
+        let image = output.snapshot();
+        let row = |y: usize| y * image.width as usize;
+        // The white accent button needs both a fill and a visible caption.
+        assert_eq!(image.pixels[row(501) + 171] & 0xffffff, 0xffffff);
+        assert!((492..510).any(|y| {
+            image.pixels[row(y) + 286..row(y) + 346]
+                .iter()
+                .any(|c| c & 255 < 128)
+        }));
+        click(&mut ctx, &mut output, &mut client, 316., 501.);
+        assert!(owner.borrow().ui.sheet.is_none());
+        owner.borrow_mut().open(Sheet::Padding);
+        ctx.frame(&mut output, &mut client);
+        click(&mut ctx, &mut output, &mut client, 316., 507.);
+        assert!(owner.borrow().ui.sheet.is_none());
+
+        owner.borrow_mut().page = Page::Accent;
+        ctx.frame(&mut output, &mut client);
+        click(
+            &mut ctx,
+            &mut output,
+            &mut client,
+            599.,
+            HEADER_HEIGHT + 247.,
+        );
+        assert!(owner.borrow().ui.color.is_some());
+        // The second well opens above its anchor when there is space.
+        // Locate the hue strip by its colors, independent of titlebar height.
+        let image = output.snapshot();
+        let pixel = |x: usize, y: usize| image.pixels[y * image.width as usize + x];
+        let hue = (0..546)
+            .find(|&y| {
+                pixel(360, y) >> 16 & 255 > 230
+                    && pixel(360, y) & 255 < 25
+                    && pixel(495, y) & 255 > 230
+                    && pixel(495, y) >> 16 & 255 < 25
+            })
+            .expect("visible hue strip") as f32;
+        assert!(hue + 104. < 546.);
+        let swatch = pixel(375, hue as usize + 8) & 0x00ffffff;
+        click(&mut ctx, &mut output, &mut client, 375.5, hue + 8.);
+        assert_eq!(owner.borrow().cfg.custom_colors[1], Some(swatch));
+        let image = output.snapshot();
+        let swatch = image.pixels[((hue as usize) - 65) * image.width as usize + 475] & 0x00ffffff;
+        click(&mut ctx, &mut output, &mut client, 475.5, hue - 64.5);
+        assert_eq!(owner.borrow().cfg.custom_colors[1], Some(swatch));
+        click(&mut ctx, &mut output, &mut client, 407., hue + 104.);
+        assert!(owner.borrow().ui.color.is_none());
+        assert_eq!(owner.borrow().cfg.custom_colors[1], Some(0x0000ff));
+    }
 
     #[test]
     fn picker_tracks_the_row_and_flips_above_the_bottom_edge() {

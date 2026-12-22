@@ -413,8 +413,8 @@ impl Settings {
             .rounded(px(3.75))
             .border(px(1.5))
             .border_color(ink);
-        if let Some(icon) = crate::overlay::action_symbol(action, color, 8.8) {
-            return frame.child(icon);
+        if let Some((name, path)) = crate::overlay::action_symbol(action) {
+            return frame.child(symbol(name, path, color, 8.8));
         }
         let fraction = custom
             .or_else(|| action.fraction())
@@ -479,12 +479,7 @@ impl Settings {
         let bound_keys = Self::trigger_keys(&c.trigger);
         // Text labels are wider than the single modifier glyphs on macOS.
         let compact = trigger_keys.len() >= 3;
-        let capture = |s: &mut Settings, _cx: &mut Cx| {
-            #[cfg(target_os = "windows")]
-            s.begin_trigger_recording(_cx);
-            s.held.clear();
-            s.open(Sheet::Trigger);
-        };
+        let capture = Settings::begin_trigger_recording;
         let hover = self.selection();
         let mut indicator = center()
             .id("trigger")
@@ -771,7 +766,7 @@ impl Settings {
         panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&[NSString::from_str(
             "app",
         )])));
-        let app = cx.to_async();
+        let app = cx.clone();
         let this = cx.weak_entity();
         let handler = RcBlock::new({
             let panel = panel.clone();
@@ -1121,7 +1116,7 @@ impl Settings {
     pub(super) fn about_page(&self, cx: &mut Cx) -> Div {
         let c = &self.cfg;
         let version = format!(
-            "{} {}  ·  Rust + GPUI",
+            "{} {}  ·  Rust + CPUI",
             tr("版本"),
             env!("CARGO_PKG_VERSION")
         );
@@ -1178,7 +1173,7 @@ impl Settings {
                 .opacity(0.)
                 .group_hover("about", |v| v.opacity(1.))
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(version.clone()));
+                    cx.copy = Some(version.clone());
                     s.open(Sheet::Message("已复制！"));
                     cx.notify()
                 })),

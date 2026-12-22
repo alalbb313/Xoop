@@ -28,7 +28,7 @@ fn net_wm_icon(index: usize) -> Result<Vec<u32>> {
     Ok(data)
 }
 
-pub fn set_app_icon(window: &gpui::Window, index: usize) -> Result<()> {
+pub fn set_app_icon(window: &impl HasWindowHandle, index: usize) -> Result<()> {
     let win = xid(HasWindowHandle::window_handle(window)?.as_raw())?;
     let data = net_wm_icon(index)?;
     display(|x| {

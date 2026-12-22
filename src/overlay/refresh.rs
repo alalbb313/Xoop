@@ -1,30 +1,24 @@
-//! One animation deadline for the entire popup. GPUI drives the normal path
-//! from the window's native frame source. Only mixed-rate desktops where that
-//! source belongs to a different output need a separate deadline.
-use super::{Overlay, Rect};
-use gpui::{App, Context, Window};
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+//! CPUI uses a per-window display link on macOS and the DWM clock on
+//! Windows. For an output running at a different rate, submit a single
+//! deadline to CPUI, keeping the ring, highlight and preview in phase.
+use super::Rect;
+use std::time::{Duration, Instant};
 
-#[derive(Clone)]
-pub(crate) struct Cadence(Rc<Cell<Duration>>);
+pub(super) struct Cadence(Duration);
 
 impl Cadence {
     // Native key/button events wake the listener immediately. Poll pointer
     // positions twice per frame, keeping the fractional part at e.g. 144 Hz.
     pub fn pointer_interval(&self) -> Duration {
-        (self.0.get() / 2).max(Duration::from_millis(1))
+        (self.0 / 2).max(Duration::from_millis(1))
     }
 
     pub(super) fn lead(&self) -> Duration {
-        (self.0.get() / 2).min(Duration::from_secs_f64(1. / 120.))
+        (self.0 / 2).min(Duration::from_secs_f64(1. / 120.))
     }
 }
 
-// GPUI can lay out a popup twice before the first display tick. The time
+// CPUI can lay out a popup twice before the first display tick. The time
 // spent bringing up the surface shouldn't consume most of a 100 ms entrance.
 // Rebase only the first tick. Once running, never slow down to replay frames.
 pub(super) struct Entrance {
@@ -41,7 +35,7 @@ impl Entrance {
     }
 
     pub fn begin_frame(&mut self, now: Instant, cadence: &Cadence) {
-        let period = cadence.0.get();
+        let period = cadence.0;
         let elapsed = now.duration_since(self.start);
         if self.waiting && elapsed >= period / 2 {
             self.waiting = false;
@@ -56,87 +50,130 @@ pub(super) struct Refresh {
     pub cadence: Cadence,
     #[cfg(target_os = "windows")]
     _timer: Option<crate::platform::refresh::TimerResolution>,
-    #[cfg(not(target_os = "macos"))]
-    driver: Option<Driver>,
+    // Unknown rates must leave the native frame source unconstrained.
+    drive: Drive,
+    clock: Option<FrameClock>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drive {
+    Unknown,
+    Native,
+    Timer,
+}
+
+// A CPUI wake also draws the overlay, even if the wake only polled the
+// pointer. Keep the last animation sample until the display is due again.
+// A real change of direction is allowed through immediately.
+struct FrameClock {
+    sample: Instant,
+    deadline: Instant,
+}
+
+impl FrameClock {
+    fn advance(
+        &mut self,
+        now: Instant,
+        changed: Instant,
+        period: Duration,
+        timed: bool,
+    ) -> Instant {
+        // A display link can arrive a little before its nominal time. CPUI
+        // timers also count from the start of layout, before our sample.
+        let tolerance = if timed { period / 20 } else { period / 5 };
+        if now + tolerance >= self.deadline {
+            self.deadline = next_frame(Some(self.deadline), period, now);
+        } else if changed <= self.sample {
+            return self.sample;
+        }
+        self.sample = now;
+        now
+    }
 }
 
 impl Refresh {
-    pub fn new(screen: Rect, window: &mut Window, cx: &mut Context<Overlay>) -> Self {
-        let mut clock = Self {
-            cadence: Cadence(Rc::new(Cell::new(Duration::ZERO))),
+    pub fn new(screen: Rect) -> Self {
+        #[cfg(target_os = "macos")]
+        let (period, timed) = {
+            let period = crate::platform::overlay_interval(screen);
+            // CPUI 0.4's preferred CADisplayLink range tops out at 120 Hz.
+            // Use target-rate deadlines on faster external monitors.
+            let ceiling = Duration::from_secs_f64(1. / 120.);
+            (
+                period,
+                period.is_some_and(|p| p < ceiling && needs_driver(p, ceiling)),
+            )
+        };
+        #[cfg(target_os = "linux")]
+        let (period, timed) = {
+            let period = crate::platform::refresh::interval(screen);
+            // X11 has no per-window display link. Ask for the precise RandR
+            // period instead of rounding it through the desktop timer.
+            (period, period.is_some())
+        };
+        #[cfg(target_os = "windows")]
+        let (period, timed) = {
+            use crate::platform::refresh;
+            let target = refresh::display_interval(screen);
+            let source = refresh::compositor_interval();
+            let mixed = target.zip(source).is_some_and(|(t, s)| needs_driver(t, s));
+            let period = if mixed { target } else { source.or(target) };
+            (
+                period,
+                mixed || period.is_some_and(|p| p < Duration::from_millis(4)),
+            )
+        };
+        Self {
+            cadence: Cadence(period.unwrap_or(Duration::from_secs_f64(1. / 60.))),
             #[cfg(target_os = "windows")]
             _timer: crate::platform::refresh::TimerResolution::acquire(),
-            #[cfg(not(target_os = "macos"))]
-            driver: None,
-        };
-        clock.configure(screen, window, cx);
-        cx.observe_window_display(window, |overlay, window, cx| {
-            overlay.refresh.configure(overlay.visual.screen, window, cx);
-            cx.notify();
-        })
-        .detach();
-        clock
-    }
-
-    fn configure(&mut self, _screen: Rect, window: &Window, cx: &App) {
-        let interval = window.refresh_interval(cx);
-        #[cfg(target_os = "linux")]
-        let (interval, backend) = crate::platform::refresh::intervals(_screen)
-            .map_or((interval, None), |(screen, timer)| {
-                (Some(screen), Some(timer))
-            });
-        #[cfg(target_os = "windows")]
-        let backend = crate::platform::refresh::compositor_interval();
-        #[cfg(not(target_os = "macos"))]
-        {
-            self.driver = interval
-                .zip(backend)
-                .filter(|&(target, source)| needs_driver(target, source))
-                .map(|(period, _)| Driver {
-                    period,
-                    next: None,
-                    pending: None,
-                });
+            drive: match (period, timed) {
+                (None, _) => Drive::Unknown,
+                (_, true) => Drive::Timer,
+                (_, false) => Drive::Native,
+            },
+            clock: None,
         }
-        // Unknown mode only affects input polling and the first visible frame.
-        // Animation remains on the native frame source.
-        self.cadence.0.set(
-            interval
-                .filter(|d| !d.is_zero())
-                .unwrap_or(Duration::from_millis(16)),
-        );
     }
 
-    pub fn pending(&self) -> bool {
-        #[cfg(not(target_os = "macos"))]
-        if let Some(driver) = &self.driver {
-            return driver.pending.as_ref().is_some_and(|task| !task.is_ready());
+    pub fn frame_time(&mut self, now: Instant, changed: Instant) -> Instant {
+        if let Some(clock) = &mut self.clock {
+            clock.advance(now, changed, self.cadence.0, self.drive == Drive::Timer)
+        } else {
+            now
         }
-        false
     }
 
-    pub fn request(&mut self, moving: bool, _now: Instant, window: &Window, _cx: &App) {
-        #[cfg(not(target_os = "macos"))]
-        if let Some(driver) = &mut self.driver {
-            driver.request(moving, _now, window, _cx);
+    pub fn request(&mut self, moving: bool, now: Instant, ui: &mut cpui::Ui<'_>) {
+        if !moving {
+            self.clock = None;
             return;
         }
-        if moving {
-            window.request_animation_frame();
+        if self.drive == Drive::Unknown {
+            ui.request_repaint();
+            return;
+        }
+        let clock = self.clock.get_or_insert_with(|| FrameClock {
+            sample: now,
+            deadline: next_frame(None, self.cadence.0, now),
+        });
+        if self.drive == Drive::Timer {
+            ui.request_repaint_after(clock.deadline.saturating_duration_since(now));
+        } else {
+            ui.request_repaint();
         }
     }
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(not(target_os = "linux"), test))]
 fn needs_driver(target: Duration, source: Duration) -> bool {
-    // Windows reports whole Hz for some fractional modes and X11's timer
-    // rounds to microseconds. These are still the same physical clock.
+    // Windows reports whole Hz for some fractional modes; treat
+    // small rounding differences as the same display clock.
     (Duration::from_millis(1)..=Duration::from_secs(1)).contains(&target)
         && !source.is_zero()
         && target.abs_diff(source) > target / 50
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
 fn next_frame(previous: Option<Instant>, period: Duration, now: Instant) -> Instant {
     let Some(previous) = previous else {
         return now + period;
@@ -146,46 +183,6 @@ fn next_frame(previous: Option<Instant>, period: Duration, now: Instant) -> Inst
     // Keep phase across late callbacks, but never replay missed frames.
     let remainder = now.duration_since(previous).as_nanos() % period.as_nanos();
     now + period - Duration::from_nanos(remainder as u64)
-}
-
-#[cfg(not(target_os = "macos"))]
-struct Driver {
-    period: Duration,
-    next: Option<Instant>,
-    pending: Option<gpui::Task<()>>,
-}
-
-#[cfg(not(target_os = "macos"))]
-impl Driver {
-    fn request(&mut self, moving: bool, now: Instant, window: &Window, cx: &App) {
-        use raw_window_handle::HasWindowHandle;
-
-        if !moving {
-            self.pending = None;
-            self.next = None;
-            return;
-        }
-        // An input notification can arrive before this frame's deadline.
-        // Never stack two timers or mistake an early timer for a pending one.
-        if self.pending.as_ref().is_some_and(|task| !task.is_ready()) {
-            return;
-        }
-        let deadline = next_frame(self.next, self.period, now);
-        self.next = Some(deadline);
-        self.pending = Some(window.spawn(cx, async move |cx| {
-            cx.background_executor()
-                .timer(deadline.saturating_duration_since(Instant::now()))
-                .await;
-            let _ = cx.update(|window, _| {
-                window.refresh();
-                // Both backends coalesce invalidations. Use the live handle only
-                // inside this update, never across an await or after popup close.
-                if let Ok(handle) = HasWindowHandle::window_handle(&*window) {
-                    let _ = crate::platform::refresh::invalidate(handle.as_raw());
-                }
-            });
-        }));
-    }
 }
 
 #[cfg(test)]
@@ -199,7 +196,7 @@ mod tests {
     fn slow_surface_creation_does_not_skip_the_entrance_or_stretch_later_frames() {
         for hz in [60., 120., 144., 240.] {
             let frame = interval(hz);
-            let cadence = Cadence(Rc::new(Cell::new(frame)));
+            let cadence = Cadence(frame);
             let first = Instant::now();
             let mut opening = Entrance::new(first);
             opening.begin_frame(first + frame / 10, &cadence);
@@ -216,11 +213,9 @@ mod tests {
 
     #[test]
     fn input_follows_the_live_screen_including_fractional_and_high_rates() {
-        let rate = Cadence(Rc::new(Cell::new(Duration::ZERO)));
-        let pointer = rate.clone();
         for hz in [59.94, 60., 90., 120., 144., 165., 240., 360.] {
             let frame = interval(hz);
-            rate.0.set(frame);
+            let pointer = Cadence(frame);
             assert!((pointer.pointer_interval() * 2).abs_diff(frame) <= Duration::from_nanos(1));
             assert!(!needs_driver(frame, frame));
         }
@@ -248,6 +243,34 @@ mod tests {
                 next_frame(Some(deadline), dt, deadline + dt * 6 + dt / 2),
                 deadline + dt * 7
             );
+        }
+    }
+
+    #[test]
+    fn pointer_polls_do_not_resample_motion_or_delay_a_new_selection() {
+        let start = Instant::now();
+        for hz in [59.94, 60., 120., 144., 165., 240.] {
+            let dt = interval(hz);
+            for timed in [true, false] {
+                let mut clock = FrameClock {
+                    sample: start,
+                    deadline: start + dt,
+                };
+                for n in 1..=20 {
+                    let tick = start + dt * n;
+                    let poll = tick - dt / 2;
+                    let previous = if n == 1 { start } else { tick - dt - dt / 50 };
+                    assert_eq!(clock.advance(poll, start, dt, timed), previous);
+                    assert_eq!(clock.deadline, tick);
+                    // A real key or sector edge must be visible right away.
+                    assert_eq!(clock.advance(poll, poll, dt, timed), poll);
+                    assert_eq!(clock.deadline, tick);
+                    let early = tick - dt / 50;
+                    assert_eq!(clock.advance(early, poll, dt, timed), early);
+                    assert_eq!(clock.advance(tick, poll, dt, timed), early);
+                    assert_eq!(clock.deadline, tick + dt);
+                }
+            }
         }
     }
 }

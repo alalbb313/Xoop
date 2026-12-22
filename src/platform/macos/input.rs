@@ -1,4 +1,4 @@
-//! An active session event tap, attached to GPUI's main run loop. Only the
+//! An active session event tap, attached to CPUI's main run loop. Only the
 //! physical codes of configured shortcut components are tracked until key-up.
 //! No Unicode, clipboard data or unrelated key history enters the queue.
 use super::*;
@@ -468,6 +468,18 @@ fn changed_side(key: &str, sided: bool, code: u16, flags: Flags) -> Option<bool>
     } else {
         (code == other || code == selected).then_some(flags.contains(mask))
     }
+}
+
+/// An AppKit flagsChanged event identifies the physical modifier even on
+/// keyboards where Fn never appears in the polled key state.
+pub fn recorded_modifier(code: u16, raw: u64) -> Option<(&'static str, bool)> {
+    let flags = Flags(raw);
+    if code == FN_CODE {
+        return Some(("fn", flags.contains(Flags::MaskSecondaryFn)));
+    }
+    crate::config::TRIGGERS
+        .iter()
+        .find_map(|&(key, _)| changed_side(key, true, code, flags).map(|down| (key, down)))
 }
 
 pub(super) fn polled_trigger(
@@ -1118,7 +1130,7 @@ impl State {
     fn release(&mut self, p: CGPoint, now: Instant) {
         self.open_if_due(now);
         if self.open() {
-            // Retain a fast pointer stroke between two GPUI timer ticks.
+            // Retain a fast pointer stroke between two CPUI timer ticks.
             self.emit(p);
             // The release belongs to the same target, even with settings active.
             self.active = false;

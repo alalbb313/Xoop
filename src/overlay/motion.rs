@@ -184,11 +184,13 @@ impl RingMotion {
         changed: Instant,
         now: Instant,
     ) -> (f32, f32, bool) {
-        let duration = match animation {
-            0..=2 => 0.2,
-            3 => 0.15,
-            _ => 0.1,
-        };
+        // Instant mode (including Reduce Motion) must also settle a pending
+        // center resize, even when the selection itself has not changed.
+        if animation >= 4 {
+            *self = Self::new(target, now);
+            return (target.scale(), self.rotation.target, false);
+        }
+        let duration = if animation == 3 { 0.15 } else { 0.2 };
         let resize = |s| timing(s, duration, 0., 0., 0.58);
         if target.scale() != self.size.target {
             self.size = Transition {
@@ -199,24 +201,21 @@ impl RingMotion {
         }
 
         let rotate = |s| timing(s, 0.2, 0.22, 1., 0.36);
-        if let Selection::Direction(next) = target {
-            if animation >= 4 {
+        if let Selection::Direction(next) = target
+            && self.target != target
+        {
+            // Use consecutive destinations for the short arc decision. During
+            // a fast turn the visible angle can lag by several sectors.
+            let delta = (next - self.rotation.target + PI).rem_euclid(TAU) - PI;
+            if matches!(self.target, Selection::Direction(_)) && delta.abs() < 179_f32.to_radians()
+            {
+                self.rotation = Transition {
+                    start: self.rotation.sample(changed, rotate),
+                    target: self.rotation.target + delta,
+                    since: changed,
+                };
+            } else {
                 self.rotation = Transition::fixed(next, now);
-            } else if self.target != target {
-                // Use consecutive destinations for the short arc decision. During
-                // a fast turn the visible angle can lag by several sectors.
-                let delta = (next - self.rotation.target + PI).rem_euclid(TAU) - PI;
-                if matches!(self.target, Selection::Direction(_))
-                    && delta.abs() < 179_f32.to_radians()
-                {
-                    self.rotation = Transition {
-                        start: self.rotation.sample(changed, rotate),
-                        target: self.rotation.target + delta,
-                        since: changed,
-                    };
-                } else {
-                    self.rotation = Transition::fixed(next, now);
-                }
             }
         }
         self.target = target;
@@ -283,6 +282,15 @@ mod tests {
             motion.frame(Direction(0.), 4, at(2000), at(2000)),
             (1., 0., false)
         );
+    }
+
+    #[test]
+    fn instant_motion_cancels_pending_center_resize() {
+        let now = Instant::now();
+        let mut ring = RingMotion::new(Direction(0.), now);
+        assert!(ring.frame(Filled, 1, now, now).2);
+        assert_eq!(ring.frame(Filled, 4, now, now), (0.85, 0., false));
+        assert_eq!(ring.frame(Direction(PI), 4, now, now), (1., PI, false));
     }
 
     #[test]

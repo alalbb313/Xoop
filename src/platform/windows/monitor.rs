@@ -803,7 +803,7 @@ mod tests {
 
     #[test]
     fn only_settings_and_shell_surfaces_fall_back_to_preview() {
-        assert!(preview_surface(true, false, "GPUI"));
+        assert!(preview_surface(true, false, "CPUI"));
         assert!(preview_surface(false, true, ""));
         for shell in [
             "Progman",

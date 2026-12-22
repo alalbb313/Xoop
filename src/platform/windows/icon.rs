@@ -71,12 +71,12 @@ struct WindowIcons {
 }
 
 // WM_SETICON borrows both handles. Keep them on the settings window's thread,
-// independent of which page GPUI renders, until both slots have been replaced.
+// independent of which page CPUI renders, until both slots have been replaced.
 thread_local! {
     static CURRENT: RefCell<Option<WindowIcons>> = const { RefCell::new(None) };
 }
 
-pub fn set_app_icon(window: &gpui::Window, index: usize) -> Result<()> {
+pub fn set_app_icon(window: &impl HasWindowHandle, index: usize) -> Result<()> {
     let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .as_raw()

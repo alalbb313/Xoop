@@ -1,7 +1,7 @@
 //! X11 passive grabs for the configured command keys. The server decides
 //! whether a modifier matches; the client checks its side and the foreground
 //! application before accepting. A separate connection immediately replays
-//! unrelated combinations, independent of GPUI's rendering thread.
+//! unrelated combinations, independent of CPUI's rendering thread.
 use super::*;
 use crate::config::{Config, MODIFIERS, trigger_side_matters};
 use crate::platform::shortcuts::{self, Taps};

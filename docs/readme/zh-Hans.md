@@ -38,4 +38,4 @@ Linux 需要 X11。使用单文件版前请运行 `chmod +x xoop-linux-x86_64`�
 
 [更新日志](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [反馈](https://github.com/alalbb313/Xoop/issues/new) · [使用与构建指南](../guide.md) · [GPL-3.0](../../LICENSE)
 
-基于 Rust 和 GPUI 的非官方 [Loop](https://github.com/mrkai77/Loop) 跨平台移植版。
+基于 Rust 和 CPUI 的非官方 [Loop](https://github.com/mrkai77/Loop) 跨平台移植版。

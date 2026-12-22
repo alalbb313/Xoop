@@ -38,4 +38,4 @@ Linux requires X11. For the portable file, run `chmod +x xoop-linux-x86_64`.
 
 [Release notes](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [Feedback](https://github.com/alalbb313/Xoop/issues/new) · [Guide (Chinese)](docs/guide.md) · [GPL-3.0](LICENSE)
 
-An unofficial cross-platform port of [Loop](https://github.com/mrkai77/Loop), built with Rust and GPUI.
+An unofficial cross-platform port of [Loop](https://github.com/mrkai77/Loop), built with Rust and CPUI.

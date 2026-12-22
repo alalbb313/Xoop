@@ -38,4 +38,4 @@ W systemie Linux wymagany jest X11. Dla pliku wersji przenośnej wykonaj polecen
 
 [Informacje o wydaniu](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [Opinie](https://github.com/alalbb313/Xoop/issues/new) · [GPL-3.0](../../LICENSE)
 
-Nieoficjalny, wieloplatformowy port [Loop](https://github.com/mrkai77/Loop), stworzony z użyciem Rust i GPUI.
+Nieoficjalny, wieloplatformowy port [Loop](https://github.com/mrkai77/Loop), stworzony z użyciem Rust i CPUI.

@@ -1,5 +1,5 @@
 //! The saved preference is independent of the language currently used by
-//! GPUI and the platform menus. System preferences are read outside rendering.
+//! CPUI and the platform menus. System preferences are read outside rendering.
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{

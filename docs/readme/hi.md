@@ -38,4 +38,4 @@ Linux पर X11 ज़रूरी है। पोर्टेबल फ़ा
 
 [रिलीज़ नोट](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [फ़ीडबैक](https://github.com/alalbb313/Xoop/issues/new) · [GPL-3.0](../../LICENSE)
 
-Rust और GPUI की मदद से कई प्लैटफ़ॉर्म के लिए बनाया गया [Loop](https://github.com/mrkai77/Loop) का अनौपचारिक पोर्ट।
+Rust और CPUI की मदद से कई प्लैटफ़ॉर्म के लिए बनाया गया [Loop](https://github.com/mrkai77/Loop) का अनौपचारिक पोर्ट।

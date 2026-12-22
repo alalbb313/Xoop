@@ -1,17 +1,9 @@
 use crate::layout::Rect;
-use raw_window_handle::RawWindowHandle;
 use std::time::Duration;
-use x11rb::{
-    connection::Connection,
-    protocol::{
-        randr::{ConnectionExt as _, GetCrtcInfoReply, ModeFlag, ModeInfo, SetConfig},
-        xproto::{ConnectionExt as _, EXPOSE_EVENT, EventMask, ExposeEvent},
-    },
-};
+use x11rb::protocol::randr::{ConnectionExt as _, GetCrtcInfoReply, ModeFlag, ModeInfo, SetConfig};
 
-/// Query once when placing a popup. X11 exposes one GPUI display for all
-/// monitors on the same X screen, so Window::refresh_interval returns None.
-pub(crate) fn intervals(bounds: Rect) -> Option<(Duration, Duration)> {
+/// Query the actual output under the popup, including fractional modes.
+pub(crate) fn interval(bounds: Rect) -> Option<Duration> {
     super::display(|x| {
         let screen = x.conn.randr_get_screen_resources_current(x.root)?.reply()?;
         // Pipeline the requests while preserving RandR's CRTC order.
@@ -23,29 +15,26 @@ pub(crate) fn intervals(bounds: Rect) -> Option<(Duration, Duration)> {
         let crtcs = requests
             .into_iter()
             .filter_map(|request| request.reply().ok());
-        Ok(select_intervals(bounds, &screen.modes, crtcs))
+        Ok(select_interval(bounds, &screen.modes, crtcs))
     })
     .ok()
     .flatten()
 }
 
-fn select_intervals(
+fn select_interval(
     bounds: Rect,
     modes: &[ModeInfo],
     crtcs: impl IntoIterator<Item = GetCrtcInfoReply>,
-) -> Option<(Duration, Duration)> {
-    let mut first = None;
+) -> Option<Duration> {
     let mut target = None;
     let mut largest = 0.;
     for crtc in crtcs {
         if crtc.status != SetConfig::SUCCESS || crtc.mode == 0 {
             continue;
         }
-        let Some((interval, timer)) = modes.iter().find(|m| m.id == crtc.mode).and_then(periods)
-        else {
+        let Some(interval) = modes.iter().find(|m| m.id == crtc.mode).and_then(period) else {
             continue;
         };
-        first.get_or_insert(timer);
         // CRTC dimensions already include rotation. Mirror ties use the first.
         let x = f32::from(crtc.x);
         let y = f32::from(crtc.y);
@@ -57,15 +46,11 @@ fn select_intervals(
             target = Some(interval);
         }
     }
-    target.zip(first)
+    target
 }
 
-fn periods(mode: &ModeInfo) -> Option<(Duration, Duration)> {
+fn period(mode: &ModeInfo) -> Option<Duration> {
     let total = u64::from(mode.htotal) * u64::from(mode.vtotal);
-    // Match gpui_platform_linux 0.3's mode_refresh_rate for its timer. It
-    // truncates to millihertz and then microseconds, ignoring scan flags.
-    let millihertz = (u64::from(mode.dot_clock) * 1_000).checked_div(total)?;
-    let timer = Duration::from_micros(1_000_000_000_u64.checked_div(millihertz)?);
     let mut hz = f64::from(mode.dot_clock) / total as f64;
     if mode.mode_flags.contains(ModeFlag::INTERLACE) {
         hz *= 2.;
@@ -73,27 +58,9 @@ fn periods(mode: &ModeInfo) -> Option<(Duration, Duration)> {
     if mode.mode_flags.contains(ModeFlag::DOUBLE_SCAN) {
         hz *= 0.5;
     }
-    let interval = gpui::refresh_interval_from_hz(hz)?;
-    (!interval.is_zero() && !timer.is_zero()).then_some((interval, timer))
-}
-
-pub(crate) fn invalidate(handle: RawWindowHandle) -> anyhow::Result<()> {
-    let window = super::xid(handle)?;
-    super::display(|x| {
-        // GPUI coalesces Expose by window and redraws the entire scene.
-        let event = ExposeEvent {
-            response_type: EXPOSE_EVENT,
-            window,
-            width: 1,
-            height: 1,
-            ..Default::default()
-        };
-        // The popup can disappear in flight. Don't wait for a server round trip.
-        x.conn
-            .send_event(false, window, EventMask::EXPOSURE, event)?
-            .ignore_error();
-        Ok(x.conn.flush()?)
-    })
+    (1.0..=1000.0)
+        .contains(&hz)
+        .then(|| Duration::from_secs_f64(1. / hz))
 }
 
 #[cfg(test)]
@@ -111,20 +78,19 @@ mod tests {
     }
 
     #[test]
-    fn fractional_rates_and_scan_flags_preserve_the_gpui_timer() {
+    fn fractional_rates_include_scan_flags() {
         let mut m = mode(1, 119_880_000);
-        let timer = Duration::from_micros(16_683);
         for (flags, hz) in [
             (ModeFlag::default(), 59.94),
             (ModeFlag::INTERLACE, 119.88),
             (ModeFlag::DOUBLE_SCAN, 29.97),
         ] {
             m.mode_flags = flags;
-            assert_eq!(periods(&m), Some((Duration::from_secs_f64(1. / hz), timer)));
+            assert_eq!(period(&m), Some(Duration::from_secs_f64(1. / hz)));
         }
-        assert_eq!(periods(&mode(1, 0)), None);
+        assert_eq!(period(&mode(1, 0)), None);
         m.htotal = 0;
-        assert_eq!(periods(&m), None);
+        assert_eq!(period(&m), None);
     }
 
     #[test]
@@ -142,13 +108,10 @@ mod tests {
         };
         let bounds = Rect::new(-200., 0., 1920., 1080.);
         assert_eq!(
-            select_intervals(bounds, &modes, outputs()),
-            Some((
-                Duration::from_secs_f64(1. / 144.),
-                Duration::from_micros(16_666)
-            ))
+            select_interval(bounds, &modes, outputs()),
+            Some(Duration::from_secs_f64(1. / 144.))
         );
         let outside = Rect::new(1920., 0., 100., 100.);
-        assert_eq!(select_intervals(outside, &modes, outputs()), None);
+        assert_eq!(select_interval(outside, &modes, outputs()), None);
     }
 }

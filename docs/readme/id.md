@@ -38,4 +38,4 @@ Linux memerlukan X11. Untuk versi portabel, jalankan `chmod +x xoop-linux-x86_64
 
 [Catatan rilis](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [Masukan](https://github.com/alalbb313/Xoop/issues/new) · [GPL-3.0](../../LICENSE)
 
-Port lintas platform tidak resmi dari [Loop](https://github.com/mrkai77/Loop), dibuat dengan Rust dan GPUI.
+Port lintas platform tidak resmi dari [Loop](https://github.com/mrkai77/Loop), dibuat dengan Rust dan CPUI.

@@ -689,7 +689,7 @@ impl Filter {
         {
             push(Sample::Fallback(delta));
         }
-        // Raw contacts and AX titlebar approval may reach the next GPUI
+        // Raw contacts and AX titlebar approval may reach the next CPUI
         // tick slightly after the first scroll. Only hold possible matches.
         let eligible = self.stroke.is_some()
             || QUEUE.try_lock().is_ok_and(|queue| {

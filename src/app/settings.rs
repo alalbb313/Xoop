@@ -13,7 +13,7 @@ mod language;
 mod popup;
 mod recorder;
 mod symbols;
-pub(crate) use symbols::symbol;
+pub(crate) use symbols::{Symbol, symbol};
 mod pages;
 mod sheets;
 mod theming;
@@ -27,6 +27,14 @@ const NAV: f32 = 240. + 1.;
 const PANE: f32 = 390. + 1.;
 pub(super) const RAIL: f32 = NAV + PANE;
 pub(super) const WIDTH: f32 = RAIL + 520.;
+#[cfg(target_os = "macos")]
+pub(super) fn inspector_toggle_x() -> f32 {
+    if crate::i18n::is_rtl() {
+        NAV + 12.
+    } else {
+        RAIL - 1. - 12. - 26.
+    }
+}
 // Windows draws its caption outside the client area. Align the first
 // sidebar heading with the pane title instead of reserving traffic lights.
 const NAV_TOP: f32 = if cfg!(target_os = "windows") {
@@ -39,7 +47,7 @@ const HEADER_HEIGHT: f32 = if cfg!(target_os = "windows") {
 } else {
     51.
 };
-type Cx<'a> = Context<'a, Settings>;
+type Cx = App;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
@@ -91,7 +99,7 @@ enum Sheet {
 pub(super) struct Ui {
     recorder: recorder::Recorder,
     #[cfg(any(target_os = "windows", target_os = "linux"))]
-    window_icon: Option<usize>,
+    pub(super) window_icon: Option<usize>,
     key_screen: Rect,
     selected: Option<usize>,
     sheet: Option<Sheet>,
@@ -214,19 +222,28 @@ impl Page {
             Extra => "slider.horizontal.3",
         };
         div()
+            .relative()
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
             .size(px(22.))
             .rounded(px(6.))
-            .border_1()
-            .border_color(white().alpha(0.17))
             .bg(linear_gradient(
                 180.,
                 linear_color_stop(rgb(color).blend(rgb(0xffffff).alpha(0.3)), 0.),
                 linear_color_stop(rgb(color), 0.75),
             ))
+            // CPUI insets a gradient by its border width. The translucent
+            // stroke here must instead blend over the whole colored tile.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(white().alpha(0.17)),
+            )
             .child(symbol(
                 name,
                 path,
@@ -240,16 +257,6 @@ impl Page {
     }
 }
 
-fn glyph(path: &str, color: u32, d: f32) -> Img {
-    let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="#{color:06x}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
-    );
-    img(Arc::new(Image::from_bytes(
-        ImageFormat::Svg,
-        svg.into_bytes(),
-    )))
-    .size(px(d))
-}
 fn column() -> Div {
     div().flex().flex_col().gap(px(15.)).w_full().flex_none()
 }
@@ -432,7 +439,7 @@ impl Settings {
     pub(super) fn preview_clock(cx: &mut Cx) {
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
+                async_io::Timer::after(Duration::from_secs(1)).await;
                 if this
                     .update(cx, |s, cx| {
                         if !s.active
@@ -509,8 +516,9 @@ impl Settings {
             .flex_1()
             .h_full()
             .overflow_hidden()
-            // Acrylic can be disabled by Windows. Keep the preview legible
-            // even if the compositor supplies a completely clear surface.
+            // The Windows composition target blends this tint over Acrylic.
+            // The regular opaque presenter still supplies a legible base if
+            // composition is unavailable. AppKit supplies its own material.
             .when(cfg!(target_os = "windows"), |stage| {
                 stage.bg(self.material().alpha(0.7))
             })
@@ -542,7 +550,7 @@ impl Settings {
                     .display(cx)
                     .map(|d| d.bounds().size)
                     .unwrap_or_else(|| size(px(w), px(h)));
-                let screen = Rect::new(0., 0., display.width.into(), display.height.into());
+                let screen = Rect::new(0., 0., display.width, display.height);
                 options.preview_frame(area.inset(c.padding()), screen)
             } else if a == Action::Custom {
                 self.custom_rect(area.inset(c.padding()))
@@ -560,15 +568,24 @@ impl Settings {
                 .get_or_insert_with(|| motion::Motion::new(frame));
             let (display, animate) = motion.frame(frame, c.animation, now, now);
             moving |= animate;
-            stage = stage.child(overlay::preview(c, display));
+            let cfg = c.clone();
+            stage = stage.child(
+                paint(move |p, _| overlay::preview(p, &cfg, display))
+                    .absolute()
+                    .inset_0(),
+            );
         } else {
             self.ui.motion = None;
         }
         let center = (w / 2., h / 2.);
         if c.radial && self.page != Preview {
-            let (ring, turning) = overlay::ring(c, choice, center, &mut self.ui.ring_motion, now);
+            let (ring, turning) = overlay::ring(c, choice, &mut self.ui.ring_motion, now);
             moving |= turning;
-            stage = stage.child(ring);
+            stage = stage.child(
+                widget(move |ui, _| ring.show(ui, center))
+                    .absolute()
+                    .inset_0(),
+            );
         } else {
             self.ui.ring_motion = None;
         }
@@ -617,9 +634,8 @@ impl Settings {
                 );
             }
         }
-        let locate = move |p: Point<Pixels>, c: &Config| {
-            c.hit(f32::from(p.x) - RAIL - center.0, f32::from(p.y) - center.1)
-        };
+        let locate =
+            move |p: Point<Pixels>, c: &Config| c.hit(p.x - RAIL - center.0, p.y - center.1);
         stage
             .id("desktop")
             .on_hover(cx.listener(|s, hover, _, _| s.ui.hovering = *hover))
@@ -682,30 +698,34 @@ impl Settings {
             self.save(cx)
         }
     }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(super) fn finish_window_input(&mut self, cx: &mut Cx) {
+        self.ui.hovering = false;
+        self.ui.language_menu = None;
+        if self.ui.picker.is_some() {
+            self.close_picker();
+        }
+        self.cancel_recording();
+        self.held.clear();
+        if self.drag.take().is_some() {
+            self.save(cx);
+        }
+    }
 }
 
-impl Render for Settings {
-    fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+impl Settings {
+    pub(super) fn render(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
         if !w.is_window_active() && !self.demo {
             self.ui.language_menu = None;
-        }
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
-        if self.ui.window_icon != Some(self.cfg.icon) {
-            match platform::set_app_icon(w, self.cfg.icon) {
-                Ok(()) => self.ui.window_icon = Some(self.cfg.icon),
-                Err(e) => eprintln!("无法设置窗口图标 • {e:#}"),
-            }
         }
         if self.page == Keys
             && let Some(display) = w.display(cx)
         {
             let size = display.bounds().size;
-            self.ui.key_screen = Rect::new(0., 0., size.width.into(), size.height.into());
+            self.ui.key_screen = Rect::new(0., 0., size.width, size.height);
         }
-        self.cfg.dark = matches!(
-            w.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
+        self.cfg.dark = matches!(w.appearance(), WindowAppearance::Dark);
         if self
             .ui
             .picker
@@ -717,8 +737,8 @@ impl Render for Settings {
             self.close_picker();
         }
         let size = w.viewport_size();
-        let width = f32::from(size.width) - RAIL;
-        let height = f32::from(size.height);
+        let width = size.width - RAIL;
+        let height = size.height;
         self.ui.view_height = height;
         let mut pane = stack()
             .w(px(PANE))
@@ -775,18 +795,18 @@ impl Render for Settings {
             .font_weight(FontWeight::MEDIUM)
             .line_height(px(16.))
             .text_color(self.tone(0x202026, 0xe7e7e8))
-            .track_focus(&self.focus)
-            .on_action(|_: &Minimize, w, _| w.minimize_window())
             .on_key_down(cx.listener(|s, e, w, cx| {
                 if !s.language_key(e, cx) {
                     s.key_down(e, w, cx);
                 }
             }))
             .on_key_up(cx.listener(Self::key_up))
-            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
+            .when(self.ui.sheet == Some(Sheet::Trigger), |d| {
+                d.on_modifiers_changed(cx.listener(Self::modifiers_changed))
+            })
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
                 if let Some(t) = s.drag {
-                    t.change(&mut s.cfg, e.position.x.into(), w);
+                    t.change(&mut s.cfg, e.position.x, w);
                     cx.notify()
                 }
             }))
@@ -821,6 +841,40 @@ pub(super) fn badge(index: usize) -> Img {
 #[cfg(test)]
 mod reference {
     use super::{HEADER_HEIGHT, NAV, NAV_TOP, PANE, RAIL, UNLOCKS, WIDTH};
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn hiding_settings_without_a_final_frame_cancels_pending_input() {
+        use super::{App, Config, Settings, Sheet, Target};
+        use async_executor::LocalExecutor;
+        use std::{cell::RefCell, rc::Rc};
+
+        let owner = Rc::new(RefCell::new(Settings::new(Config::default(), true)));
+        let executor = Rc::new(LocalExecutor::new());
+        let mut cx = App::new(&owner, &executor);
+        let mut s = owner.borrow_mut();
+        let initial = serde_json::to_value(&s.cfg).unwrap();
+        s.recording = Some(0);
+        s.held.push("a".into());
+        s.finish_window_input(&mut cx);
+        assert!(s.recording.is_none() && s.held.is_empty());
+
+        s.open(Sheet::Trigger);
+        s.ui.query.push_str("left-alt");
+        s.finish_window_input(&mut cx);
+        assert!(s.ui.sheet.is_none() && s.ui.query.is_empty());
+
+        s.ui.hovering = true;
+        s.ui.language_menu = Some(0);
+        s.finish_window_input(&mut cx);
+        assert!(!s.ui.hovering && s.ui.language_menu.is_none());
+
+        s.open_picker(Target::Binding(0), None);
+        s.ui.field.text.push_str("left");
+        s.finish_window_input(&mut cx);
+        assert!(s.ui.picker.is_none() && s.ui.field.text.is_empty());
+        assert_eq!(serde_json::to_value(&s.cfg).unwrap(), initial);
+    }
+
     #[test]
     fn sidebar_and_title_respect_the_platform_caption() {
         if cfg!(target_os = "windows") {

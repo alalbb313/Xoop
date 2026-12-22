@@ -1,4 +1,4 @@
-//! Requests are parsed and applied on the GPUI thread that owns the windows.
+//! Requests are parsed and applied on the CPUI thread that owns the windows.
 //! The IO thread only transports command arguments and a single response.
 use crate::transport;
 use anyhow::{Result, ensure};
@@ -14,6 +14,7 @@ pub struct Job {
     reply: Option<mpsc::Sender<Answer>>,
 }
 impl Job {
+    #[cfg(target_os = "macos")]
     pub fn url(url: String) -> Self {
         Self {
             args: vec![url],

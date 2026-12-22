@@ -38,4 +38,4 @@ Linux cần có X11. Với bản chạy trực tiếp, hãy chạy `chmod +x xoo
 
 [Ghi chú phát hành](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [Phản hồi](https://github.com/alalbb313/Xoop/issues/new) · [GPL-3.0](../../LICENSE)
 
-Bản chuyển thể đa nền tảng không chính thức của [Loop](https://github.com/mrkai77/Loop), được phát triển bằng Rust và GPUI.
+Bản chuyển thể đa nền tảng không chính thức của [Loop](https://github.com/mrkai77/Loop), được phát triển bằng Rust và CPUI.

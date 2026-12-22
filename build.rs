@@ -8,7 +8,7 @@ fn main() {
 
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
 
-    // Explorer and the default GPUI class icon are resolved before WM_SETICON.
+    // Explorer and the default window class icon are resolved before WM_SETICON.
     // Keep every PNG in group #1 so Windows can select the closest DPI.
     const SIZES: [u32; 13] = [16, 20, 24, 32, 40, 48, 60, 64, 72, 80, 96, 128, 256];
     let mut ico = vec![0, 0, 1, 0]; // ICONDIR
@@ -33,7 +33,7 @@ fn main() {
     ico.extend(payload);
     fs::write(out.join("xoop.ico"), ico).unwrap();
 
-    // GPUI loads the application class icon from resource 1 at startup.
+    // Keep the application icon in resource 1 for Explorer and the taskbar.
     let rc = out.join("xoop.rc");
     let version = env!("CARGO_PKG_VERSION");
     let numeric = concat!(

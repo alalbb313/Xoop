@@ -3,23 +3,27 @@
 [[ $PWD == "$root"/.local/macos-probe/run-* && ! -e fixture ]] || exit 1
 mkdir -p fixture/src/platform/macos
 cp "$root/Cargo.lock" fixture/
-sed -e 's/xoop-gpui/xoop-contact-probe/g' -e 's/"xoop"/"contact-probe"/g' -e '/^gpui/d' \
+sed -e 's/xoop-cpui/xoop-contact-probe/g' -e 's/"xoop"/"contact-probe"/g' \
+    -e '/^cpui =/d' -e '/^embed-resource =/d' \
     "$root/Cargo.toml" > fixture/Cargo.toml
 echo 'objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["objc2-core-foundation"] }' >> fixture/Cargo.toml
 {
     echo '#![allow(dead_code, unused_imports)]'
-    for name in automation config custom engine gesture layout material platform snap spaces touch wallpaper workspace; do
+    for name in automation config custom engine gesture i18n layout material platform snap spaces touch wallpaper workspace; do
         if [[ $name != platform ]]; then cp "$root/src/$name.rs" fixture/src/; fi
         echo "mod $name;"
     done
     echo 'fn main() -> anyhow::Result<()> { platform::exercise() }'
 } > fixture/src/main.rs
-cp "$root/src/platform/mod.rs" fixture/src/platform/
+cp -R "$root/src/i18n" fixture/src/
+cp "$root/src/platform/"{mod,status}.rs fixture/src/platform/
+mkdir -p fixture/assets
+cp "$root/assets/"status*.png fixture/assets/
 cp "$root/src/platform/macos/"{input,windows}.rs fixture/src/platform/macos/
 # Replace just the physical input providers. Still use AX for hit testing and sizing.
-sed '/^fn under_cursor(/,/^}/s/let cursor = cursor()?/let cursor = touch::test_position()?/' \
+sed 's/under_pointer.then(cursor)/under_pointer.then(touch::test_position)/' \
     "$root/src/platform/macos.rs" > fixture/src/platform/macos.rs
-grep -Fq 'let cursor = touch::test_position()?' fixture/src/platform/macos.rs
+grep -Fq 'under_pointer.then(touch::test_position)' fixture/src/platform/macos.rs
 echo 'pub use touch::{exercise, verify_owned};' >> fixture/src/platform/macos.rs
 sed -e 's/Sample::Raw(frame) if self.devices.is_some()/Sample::Raw(frame)/' -e '/^                _ => {}$/d' \
     "$root/src/platform/macos/touch.rs" > fixture/src/platform/macos/touch.rs

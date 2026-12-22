@@ -38,4 +38,4 @@
 
 [ملاحظات الإصدار](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [ملاحظات واقتراحات](https://github.com/alalbb313/Xoop/issues/new) · [GPL-3.0](../../LICENSE)
 
-نسخة غير رسمية من [Loop](https://github.com/mrkai77/Loop) نُقلت إلى منصات متعددة باستخدام Rust وGPUI.
+نسخة غير رسمية من [Loop](https://github.com/mrkai77/Loop) نُقلت إلى منصات متعددة باستخدام Rust وCPUI.

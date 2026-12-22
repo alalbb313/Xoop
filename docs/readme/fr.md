@@ -38,4 +38,4 @@ Linux nécessite X11. Pour la version portable, exécutez `chmod +x xoop-linux-x
 
 [Notes de version](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [Votre avis](https://github.com/alalbb313/Xoop/issues/new) · [GPL-3.0](../../LICENSE)
 
-Portage multiplateforme non officiel de [Loop](https://github.com/mrkai77/Loop), développé avec Rust et GPUI.
+Portage multiplateforme non officiel de [Loop](https://github.com/mrkai77/Loop), développé avec Rust et CPUI.

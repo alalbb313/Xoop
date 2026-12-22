@@ -38,4 +38,4 @@ Linux erfordert X11. Führe für die portable Datei `chmod +x xoop-linux-x86_64`
 
 [Versionshinweise](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [Feedback](https://github.com/alalbb313/Xoop/issues/new) · [GPL-3.0](../../LICENSE)
 
-Eine inoffizielle, plattformübergreifende Portierung von [Loop](https://github.com/mrkai77/Loop), entwickelt mit Rust und GPUI.
+Eine inoffizielle, plattformübergreifende Portierung von [Loop](https://github.com/mrkai77/Loop), entwickelt mit Rust und CPUI.

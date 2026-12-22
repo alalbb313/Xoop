@@ -51,8 +51,15 @@ fn main() -> Result<()> {
     }
     match args.as_slice() {
         ["--version" | "-V"] => println!("Xoop {}", env!("CARGO_PKG_VERSION")),
+        // Keep the modified renderer's notices accessible in single-file builds, too.
+        ["--licenses"] => print!(
+            "{}\n{}\n{}",
+            include_str!("../LICENSE"),
+            include_str!("../vendor/cpui-render/NOTICE"),
+            include_str!("../vendor/cpui-render/LICENSE")
+        ),
         ["--help" | "help" | "-h"] => println!(
-            "Xoop • Rust + GPUI\n  xoop                       设置与窗口管理\n  xoop --demo                试用，不控制窗口或保存设置\n  xoop --preview             显示三秒透明预览\n  xoop list actions|keybinds|radial-menu|screens|windows|gestures|apps|excluded-apps\n  xoop run <action> [--window-id N | --bundle-id APP] [--screen-id N] [--dry-run]\n  xoop xoop://list/actions\n  xoop --standalone list|run ...   跳过常驻进程\n  xoop doctor\n  xoop --version"
+            "Xoop • Rust + CPUI\n  xoop                       设置与窗口管理\n  xoop --demo                试用，不控制窗口或保存设置\n  xoop --preview             显示三秒透明预览\n  xoop list actions|keybinds|radial-menu|screens|windows|gestures|apps|excluded-apps\n  xoop run <action> [--window-id N | --bundle-id APP] [--screen-id N] [--dry-run]\n  xoop xoop://list/actions\n  xoop --standalone list|run ...   跳过常驻进程\n  xoop doctor\n  xoop --licenses\n  xoop --version"
         ),
         ["list" | "run", ..] | ["--standalone", ..] => cli(&args)?,
         [url] if url.starts_with("xoop://") || url.starts_with("loop://") => cli(&args)?,

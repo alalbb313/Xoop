@@ -5,7 +5,7 @@ use super::*;
 mod input;
 mod touch;
 mod windows;
-pub use input::Monitor;
+pub use input::{Monitor, recorded_modifier};
 pub use windows::{
     apps, current_frame, focus, haptic, hide, is_fullscreen, move_pointer,
     system_window_animations, system_window_manager_available, system_window_padding,
@@ -16,7 +16,7 @@ use anyhow::{Context, bail, ensure};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSPopUpMenuWindowLevel, NSScreen, NSView, NSWindowAnimationBehavior,
-    NSWindowCollectionBehavior as Behavior, NSWindowStyleMask,
+    NSWindowCollectionBehavior as Behavior, NSWorkspace,
 };
 use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{
@@ -346,22 +346,53 @@ pub fn screens() -> Result<Vec<Screen>> {
         .collect())
 }
 
-/// GPUI uses NSScreenNumber as its display ID and positions new windows
-/// relative to that screen. Match the same global bounds as `screens` above.
-pub(crate) fn overlay_display(bounds: Rect) -> Option<gpui::DisplayId> {
-    use objc2_foundation::{NSNumber, ns_string};
+/// Only the standalone `--preview` process has no interactive window at
+/// launch. Winit asks AppKit to activate the process on launch even when
+/// its first window is unfocused. Ignore that request in this process only.
+pub(crate) fn prepare_preview() -> Result<()> {
+    use objc2::{ClassType, MainThreadOnly, define_class, msg_send, rc::Retained};
+    use objc2_app_kit::NSApplication;
 
+    define_class!(
+        // SAFETY: this is an NSApplication with no extra state. Its selector
+        // has AppKit's BOOL argument and is invoked on the main thread.
+        #[unsafe(super = NSApplication)]
+        #[thread_kind=MainThreadOnly]
+        struct XoopPreview;
+        impl XoopPreview {
+            #[unsafe(method(activateIgnoringOtherApps:))]
+            fn activate_ignoring_other_apps(&self, _ignore: bool) {}
+        }
+    );
+    MainThreadMarker::new().context("预览需要在主线程启动")?;
+    // SAFETY: create the application singleton on the main thread, before
+    // CPUI starts its event loop. AppKit retains it for the process lifetime.
+    let _: Retained<NSApplication> = unsafe { msg_send![XoopPreview::class(), sharedApplication] };
+    Ok(())
+}
+
+/// Window display links track the actual display. Also read its
+/// preferred period for pointer sampling and the opening animation.
+pub(crate) fn overlay_interval(bounds: Rect) -> Option<std::time::Duration> {
     let screens = NSScreen::screens(MainThreadMarker::new()?);
     let height = screens.firstObject()?.frame().size.height;
     let screen = (0..screens.count())
         .map(|i| screens.objectAtIndex(i))
         .find(|screen| from_appkit(screen.frame(), height) == bounds)?;
-    let number = screen
-        .deviceDescription()
-        .objectForKey(ns_string!("NSScreenNumber"))?
-        .downcast::<NSNumber>()
-        .ok()?;
-    Some(gpui::DisplayId::new(u64::from(number.unsignedIntValue())))
+    let period = screen.minimumRefreshInterval();
+    if (0.001..=1.).contains(&period) {
+        return Some(std::time::Duration::from_secs_f64(period));
+    }
+    let hz = screen.maximumFramesPerSecond();
+    (1..=1000)
+        .contains(&hz)
+        .then(|| std::time::Duration::from_secs_f64(1. / hz as f64))
+}
+
+pub(crate) fn reduce_motion() -> bool {
+    let workspace = NSWorkspace::sharedWorkspace();
+    // SAFETY: this public NSWorkspace getter returns BOOL and takes no arguments.
+    unsafe { objc2::msg_send![&*workspace, accessibilityDisplayShouldReduceMotion] }
 }
 
 pub fn overlay(handle: RawWindowHandle, bounds: Rect) -> Result<()> {
@@ -375,20 +406,13 @@ pub fn overlay(handle: RawWindowHandle, bounds: Rect) -> Result<()> {
         .frame()
         .size
         .height;
-    // SAFETY: Only called with the live GPUI PopUp's NSView on its main thread.
+    // SAFETY: Only called with the live CPUI overlay's NSView on its main thread.
     let view = unsafe { raw.ns_view.cast::<NSView>().as_ref() };
     let window = view.window().context("预览窗口尚未挂载")?;
-    // GPUI must have initialized the panel as nonactivating. Changing this
-    // style bit after NSPanel creation alone does not prevent activation.
-    ensure!(
-        window
-            .styleMask()
-            .contains(NSWindowStyleMask::NonactivatingPanel),
-        "预览必须使用不抢焦点的弹出窗口"
-    );
+    // CPUI displays an unfocused macOS window with orderFront:, without
+    // activating it. Keep the pointer transparent for its whole lifetime.
     window.setIgnoresMouseEvents(true);
     window.setAnimationBehavior(NSWindowAnimationBehavior::None);
-    window.setStyleMask(NSWindowStyleMask::NonactivatingPanel);
     window.setHasShadow(false);
     window.setOpaque(false);
     window.setHidesOnDeactivate(false);
@@ -400,8 +424,7 @@ pub fn overlay(handle: RawWindowHandle, bounds: Rect) -> Result<()> {
             | Behavior::IgnoresCycle,
     );
     window.setLevel(NSPopUpMenuWindowLevel);
-    window.setFrame_display(to_appkit(bounds, height), true);
-    window.orderFrontRegardless();
+    window.setFrame_display(to_appkit(bounds, height), false);
     Ok(())
 }
 
@@ -470,6 +493,20 @@ fn binding_down(key: &str, function: bool, down: impl Fn(u16) -> bool) -> bool {
 
 fn has_modifier(trigger: &str, key: &str) -> bool {
     trigger.split('+').any(|part| part == key)
+}
+
+/// One flags snapshot per recording frame. Checking a key here must not
+/// allocate a cursor event or sample mouse buttons for each modifier.
+pub(crate) fn recording_keys() -> impl Fn(&str) -> bool {
+    const SOURCE: CGEventSourceStateID = CGEventSourceStateID::CombinedSessionState;
+    let flags = CGEventSource::flags_state(SOURCE).0;
+    move |key| {
+        let down = |code| CGEventSource::key_state(SOURCE, code);
+        if crate::config::trigger_modifier(key).is_some() {
+            return input::polled_trigger(key, flags, false, down).unwrap_or(false);
+        }
+        binding_down(key, false, down)
+    }
 }
 
 pub fn poll(trigger: &str, keys: &[String]) -> Result<Input> {

@@ -1,5 +1,5 @@
 // Compiled only inside the disposable contact-probe crate, in the same module
-// as the production callback. No event tap, device registration or GPUI process.
+// as the production callback. No event tap, device registration or UI process.
 use crate::{
     config::{GestureBinding, GestureKind},
     engine::Engine,

@@ -38,4 +38,4 @@ Linux’ta X11 gerekir. Taşınabilir dosya için `chmod +x xoop-linux-x86_64` k
 
 [Sürüm notları](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [Geri bildirim](https://github.com/alalbb313/Xoop/issues/new) · [GPL-3.0](../../LICENSE)
 
-Rust ve GPUI ile geliştirilen, [Loop](https://github.com/mrkai77/Loop) projesinin resmî olmayan çok platformlu uyarlaması.
+Rust ve CPUI ile geliştirilen, [Loop](https://github.com/mrkai77/Loop) projesinin resmî olmayan çok platformlu uyarlaması.

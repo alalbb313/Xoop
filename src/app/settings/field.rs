@@ -1,399 +1,371 @@
-//! Single-line editor shared by the picker and action sheets. Offsets in the
-//! model are UTF-8 bytes. Native text services exchange UTF-16 ranges.
+//! Native CPUI input owns the caret, clipboard, and IME composition. Only
+//! committed text is shared with the action editor and search filter.
 use super::*;
-use std::ops::Range;
+use cpui::{Key, KeyCode};
 
 #[derive(Default)]
 pub(super) struct TextField {
     pub(super) text: String,
-    anchor: usize,
-    caret: usize,
-    marked: Option<Range<usize>>,
-    layout: Option<(ShapedLine, Point<Pixels>)>,
-    dragging: bool,
+    generation: u64,
 }
 
-impl TextField {
-    fn range(&self) -> Range<usize> {
-        self.anchor.min(self.caret)..self.anchor.max(self.caret)
+// In the original single-line fields the primary modifier extends editing
+// to the start or end of the field. CPUI normally deletes one character and
+// moves Ctrl+Arrow by one word on Windows and Linux.
+fn take_field_command(ui: &mut cpui::Ui<'_>) -> Option<(Key, bool)> {
+    let input = ui.input();
+    if !input.preedit.is_empty() {
+        return None;
     }
-
-    fn from_units(text: &str, units: usize) -> usize {
-        let mut read = 0;
-        for (byte, ch) in text.char_indices() {
-            read += ch.len_utf16();
-            if read > units {
-                return byte;
-            }
-        }
-        text.len()
+    let shortcut = *input.shortcuts.last()?;
+    let primary = if cfg!(target_os = "macos") {
+        shortcut.mods.cmd
+    } else {
+        shortcut.mods.ctrl
+    };
+    if !primary {
+        return None;
     }
-
-    fn bytes(&self, range: Range<usize>) -> Range<usize> {
-        Self::from_units(&self.text, range.start)
-            ..Self::from_units(&self.text, range.end.max(range.start))
-    }
-
-    fn units(&self, range: Range<usize>) -> Range<usize> {
-        self.text[..range.start].encode_utf16().count()
-            ..self.text[..range.end].encode_utf16().count()
-    }
-
-    fn next(&self, forward: bool) -> usize {
-        if forward {
-            self.text[self.caret..]
-                .chars()
-                .next()
-                .map_or(self.caret, |ch| self.caret + ch.len_utf8())
-        } else {
-            self.text[..self.caret]
-                .char_indices()
-                .next_back()
-                .map_or(0, |(i, _)| i)
-        }
-    }
-
-    fn position(&self, x: Pixels) -> usize {
-        self.layout
-            .as_ref()
-            .filter(|(line, _)| line.text.as_ref() == self.text)
-            .map_or(self.text.len(), |(line, origin)| {
-                line.closest_index_for_x(x - origin.x)
-            })
-    }
-
-    fn replace(
-        &mut self,
-        range: Option<Range<usize>>,
-        insertion: &str,
-        mark: bool,
-        selection: Option<Range<usize>>,
-    ) {
-        let range = range
-            .map(|r| self.bytes(r))
-            .or_else(|| self.marked.clone())
-            .unwrap_or_else(|| self.range());
-        let start = range.start;
-        let insertion = insertion.replace(['\n', '\r'], "");
-        let end = start + insertion.len();
-        self.text.replace_range(range, &insertion);
-        self.marked = (mark && end > start).then_some(start..end);
-        if let Some(selected) = selection {
-            self.anchor = start + Self::from_units(&insertion, selected.start);
-            self.caret = start + Self::from_units(&insertion, selected.end);
-        } else {
-            self.anchor = end;
-            self.caret = end;
-        }
-    }
+    let KeyCode::Named(key) = shortcut.key else {
+        return None;
+    };
+    let editing = match key {
+        Key::Backspace | Key::Delete => key,
+        Key::Left if !cfg!(target_os = "macos") => Key::WordLeft,
+        Key::Right if !cfg!(target_os = "macos") => Key::WordRight,
+        _ => return None,
+    };
+    ui.take_key(editing).then_some((key, shortcut.mods.shift))
 }
 
 impl Settings {
-    pub(super) fn begin_field(&mut self, content: String) {
+    pub(super) fn begin_field(&mut self, text: String) {
         self.ui.field = TextField {
-            anchor: content.len(),
-            caret: content.len(),
-            text: content,
-            ..Default::default()
+            text,
+            generation: self.ui.field.generation.wrapping_add(1),
         };
     }
-
-    fn field_changed(&mut self, w: &mut Window, cx: &mut Cx) {
-        w.notify_text_input_changed(&self.focus);
+    fn field_changed(&mut self, cx: &mut Cx) {
         if let Some(picker) = &mut self.ui.picker {
             picker.cursor = None;
             picker.scroll.set_offset(Point::default());
-        } else if self.ui.editing_cycle_name && self.ui.field.marked.is_none() {
+        } else if self.ui.editing_cycle_name {
             self.cycle_name_changed(cx);
         } else if self.ui.sheet == Some(Sheet::Custom) && self.custom_name_focused() {
             self.custom_name_changed(cx);
         }
         cx.notify();
     }
-
-    pub(super) fn field_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) -> bool {
-        let key = e.keystroke.key.as_str();
-        let mods = e.keystroke.modifiers;
-        let command = mods.platform || (mods.control && !cfg!(target_os = "macos"));
-        let field = &mut self.ui.field;
-        if field.marked.is_some() {
-            return true;
-        }
-        match key {
-            "enter" | "escape" | "up" | "down" | "tab" => return false,
-            "a" if command => {
-                field.anchor = 0;
-                field.caret = field.text.len();
-            }
-            "c" | "x" if command => {
-                if !field.range().is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        field.text[field.range()].to_owned(),
-                    ));
-                    if key == "x" {
-                        field.replace(None, "", false, None);
-                        self.field_changed(w, cx);
-                    }
-                }
-            }
-            "v" if command => {
-                if let Some(content) = cx.read_from_clipboard().and_then(|v| v.text()) {
-                    field.replace(None, &content, false, None);
-                    self.field_changed(w, cx);
-                }
-            }
-            "left" | "right" | "home" | "end" => {
-                let forward = matches!(key, "right" | "end");
-                let selection = field.range();
-                field.caret = if command || matches!(key, "home" | "end") {
-                    if forward { field.text.len() } else { 0 }
-                } else if !mods.shift && !selection.is_empty() {
-                    if forward {
-                        selection.end
-                    } else {
-                        selection.start
-                    }
-                } else {
-                    field.next(forward)
-                };
-                if !mods.shift {
-                    field.anchor = field.caret;
-                }
-            }
-            "backspace" | "delete" => {
-                if field.range().is_empty() {
-                    field.anchor = if command {
-                        0
-                    } else {
-                        field.next(key == "delete")
-                    };
-                }
-                field.replace(None, "", false, None);
-                self.field_changed(w, cx);
-            }
-            // Printable keys and IME composition are delivered to EntityInputHandler.
-            _ => return true,
-        }
-        cx.stop_propagation();
-        w.notify_text_selection_changed(&self.focus);
-        cx.notify();
-        true
-    }
-
-    pub(super) fn field_view(&self, placeholder: &'static str, cx: &mut Cx) -> Div {
-        let owner = cx.entity();
-        let focus = self.focus.clone();
-        let field = &self.ui.field;
-        let text: SharedString = field.text.clone().into();
-        let hint = self.muted();
-        let accent = self.accent();
-        let selected = field.range();
-        let caret = field.caret;
-        let marked = field.marked.clone();
-        let input = canvas(
-            |_, _, _| (),
-            move |bounds, _, w, cx| {
-                w.handle_input(&focus, ElementInputHandler::new(bounds, owner.clone()), cx);
-                let style = w.text_style();
-                let display = if text.is_empty() {
-                    placeholder.into()
-                } else {
-                    text.clone()
-                };
-                let run = TextRun {
-                    len: display.len(),
-                    font: style.font(),
-                    color: if text.is_empty() {
-                        hint.into()
-                    } else {
-                        style.color
-                    },
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let line = w.text_system().shape_line(display, px(13.), &[run], None);
-                let x = line.x_for_index(caret);
-                let origin = point(
-                    bounds.left() - (x - bounds.size.width + px(2.)).max(px(0.)),
-                    bounds.top(),
-                );
-                let segment = |range: Range<usize>, top: Pixels, height: Pixels| {
-                    let start = line.x_for_index(range.start);
-                    let width = line.x_for_index(range.end) - start;
-                    Bounds::new(point(origin.x + start, top), size(width, height))
-                };
-                if !selected.is_empty() {
-                    w.paint_quad(fill(
-                        segment(selected.clone(), origin.y, px(16.)),
-                        accent.alpha(0.45),
-                    ));
-                }
-                let _ = line.paint(origin, px(16.), TextAlign::Left, None, w, cx);
-                if let Some(mark) = &marked {
-                    w.paint_quad(fill(
-                        segment(mark.clone(), origin.y + px(15.), px(1.)),
-                        accent,
-                    ));
-                }
-                if selected.is_empty() && focus.is_focused(w) {
-                    w.paint_quad(fill(
-                        Bounds::new(point(origin.x + x, origin.y), size(px(1.5), px(16.))),
-                        accent,
-                    ));
-                }
-                owner.update(cx, |s, _| s.ui.field.layout = Some((line, origin)));
-            },
+    pub(super) fn field_key(&mut self, e: &KeyDownEvent, _: &mut Window, _: &mut Cx) -> bool {
+        !matches!(
+            e.keystroke.key.as_str(),
+            "enter" | "escape" | "up" | "down" | "tab"
         )
-        .size_full();
-        div()
-            .flex_1()
-            .min_w_0()
-            .h(px(16.))
-            .overflow_hidden()
-            .cursor_text()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, e: &MouseDownEvent, w, cx| {
-                    let f = &mut s.ui.field;
-                    f.dragging = true;
-                    f.caret = f.position(e.position.x);
-                    if e.click_count >= 2 {
-                        f.anchor = 0;
-                        f.caret = f.text.len();
-                    } else if !e.modifiers.shift {
-                        f.anchor = f.caret;
+    }
+    pub(super) fn field_view(&self, placeholder: &'static str, cx: &mut Cx) -> Div {
+        let owner = cx.weak_entity();
+        let mut cx = cx.clone();
+        let mut text = self.ui.field.text.clone();
+        let generation = self.ui.field.generation;
+        let accent = self.accent();
+        let hint = self.muted();
+        let ink = self.tone(0x202026, 0xe7e7e8);
+        widget(move |ui, _| {
+            // The enclosing row already provides its own background, focus
+            // border and insets. Keep text aligned when the label becomes editable.
+            let mut theme = ui.theme().with_font_size(13.);
+            theme.foreground = ink;
+            theme.muted_foreground = hint;
+            theme.accent = accent;
+            theme.selection = accent.alpha(0.45);
+            let command = take_field_command(ui);
+            let field = ui.with_theme(theme, |ui| {
+                ui.key(("editor", generation), |ui| {
+                    ui.text_input(&mut text)
+                        .placeholder(placeholder)
+                        .w_fill()
+                        .unframed()
+                        .response()
+                })
+            });
+            // Search and rename have always selected the entire field on a
+            // double click. CPUI's default selection stops at a word boundary.
+            if field.double_clicked() {
+                ui.select_text(&field, 0..text.len());
+            } else if let Some((key, shift)) = command
+                && let Some(selection) = ui.text_selection(&field)
+            {
+                if matches!(key, Key::Left | Key::Right) {
+                    let end = if key == Key::Left { 0 } else { text.len() };
+                    let anchor = if shift { selection.anchor } else { end };
+                    ui.select_text(&field, anchor..end);
+                } else {
+                    let range = selection.range();
+                    let range = if range.is_empty() {
+                        0..selection.caret
+                    } else {
+                        range
+                    };
+                    if !range.is_empty() {
+                        ui.replace_text(&field, range, "");
                     }
-                    w.notify_text_selection_changed(&s.focus);
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
-                let f = &mut s.ui.field;
-                if f.dragging && e.pressed_button == Some(MouseButton::Left) {
-                    f.caret = f.position(e.position.x);
-                    w.notify_text_selection_changed(&s.focus);
-                    cx.notify();
                 }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|s, _, _, _| s.ui.field.dragging = false),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|s, _, _, _| s.ui.field.dragging = false),
-            )
-            .child(input)
-    }
-}
-
-impl EntityInputHandler for Settings {
-    fn text_for_range(
-        &mut self,
-        range: Range<usize>,
-        actual: &mut Option<Range<usize>>,
-        _: &mut Window,
-        _: &mut Cx,
-    ) -> Option<String> {
-        let f = &self.ui.field;
-        let bytes = f.bytes(range);
-        *actual = Some(f.units(bytes.clone()));
-        Some(f.text[bytes].to_owned())
-    }
-    fn selected_text_range(
-        &mut self,
-        _: bool,
-        _: &mut Window,
-        _: &mut Cx,
-    ) -> Option<UTF16Selection> {
-        let f = &self.ui.field;
-        Some(UTF16Selection {
-            range: f.units(f.range()),
-            reversed: f.caret < f.anchor,
+            }
+            let _ = owner.update(&mut cx, |s, cx| {
+                // A pointer event may already have swapped editors.
+                if generation != s.ui.field.generation {
+                    return;
+                }
+                // Only one editor is active at a time. CPUI clears its focus
+                // on a click in blank space, but search and rename remain
+                // active until the enclosing picker or editor closes.
+                if !field.focused() {
+                    ui.focus(&field);
+                }
+                if s.ui.field.text != text {
+                    s.ui.field.text = text;
+                    s.field_changed(cx);
+                }
+            });
         })
-    }
-    fn set_selected_text_range(&mut self, range: Range<usize>, w: &mut Window, cx: &mut Cx) {
-        let f = &mut self.ui.field;
-        let bytes = f.bytes(range);
-        f.anchor = bytes.start;
-        f.caret = bytes.end;
-        w.notify_text_selection_changed(&self.focus);
-        cx.notify();
-    }
-    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Cx) -> Option<usize> {
-        Some(self.ui.field.text.encode_utf16().count())
-    }
-    fn marked_text_range(&self, _: &mut Window, _: &mut Cx) -> Option<Range<usize>> {
-        let f = &self.ui.field;
-        f.marked.clone().map(|r| f.units(r))
-    }
-    fn unmark_text(&mut self, w: &mut Window, cx: &mut Cx) {
-        self.ui.field.marked = None;
-        self.field_changed(w, cx);
-    }
-    fn replace_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        w: &mut Window,
-        cx: &mut Cx,
-    ) {
-        self.ui.field.replace(range, text, false, None);
-        self.field_changed(w, cx);
-    }
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        selection: Option<Range<usize>>,
-        w: &mut Window,
-        cx: &mut Cx,
-    ) {
-        self.ui.field.replace(range, text, true, selection);
-        self.field_changed(w, cx);
-    }
-    fn bounds_for_range(
-        &mut self,
-        range: Range<usize>,
-        bounds: Bounds<Pixels>,
-        _: &mut Window,
-        _: &mut Cx,
-    ) -> Option<Bounds<Pixels>> {
-        let f = &self.ui.field;
-        let (line, origin) = f.layout.as_ref()?;
-        let range = f.bytes(range);
-        Some(Bounds::from_corners(
-            point(origin.x + line.x_for_index(range.start), bounds.top()),
-            point(origin.x + line.x_for_index(range.end), bounds.bottom()),
-        ))
-    }
-    fn character_index_for_point(
-        &mut self,
-        point: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Cx,
-    ) -> Option<usize> {
-        let f = &self.ui.field;
-        let i = f.position(point.x);
-        Some(f.units(i..i).start)
+        .flex_1()
+        .min_w_0()
+        .h(px(16.))
+        .cursor_text()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::TextField;
+    use super::*;
+    use crate::app::visual_tests::TestView;
+    use async_executor::LocalExecutor;
+    use cpui::{Context, Offscreen, Theme};
+    use std::{cell::RefCell, rc::Rc};
+
+    struct Editor {
+        owner: Rc<RefCell<Settings>>,
+        cx: App,
+        view: Surface,
+    }
+
+    impl cpui::App for Editor {
+        fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+            let mut window = Window::new(ui);
+            let field = self.owner.borrow().field_view("Search", &mut self.cx);
+            let root = div()
+                .flex()
+                .size_full()
+                .on_key_down(self.cx.listener(Settings::key_down))
+                .child(field);
+            surface(root, ui, &mut self.view, &mut window, &mut self.cx);
+        }
+    }
+
+    fn picker() -> (Rc<RefCell<Settings>>, Editor, Context, Offscreen) {
+        let owner = Rc::new(RefCell::new(Settings::new(Config::default(), true)));
+        owner.borrow_mut().open_picker(Target::Binding(0), None);
+        let executor = Rc::new(LocalExecutor::new());
+        let mut editor = Editor {
+            owner: owner.clone(),
+            cx: App::new(&owner, &executor),
+            view: Surface::default(),
+        };
+        let mut ctx = Context::new(Theme::light());
+        let mut output = Offscreen::new(280., 40., 1.).unwrap();
+        ctx.frame(&mut output, &mut editor);
+        (owner, editor, ctx, output)
+    }
+
+    fn exclusions() -> (Rc<RefCell<Settings>>, TestView, Context, Offscreen) {
+        let owner = Rc::new(RefCell::new(Settings::new(Config::default(), true)));
+        owner.borrow_mut().page = Page::Exclusions;
+        owner.borrow_mut().open(Sheet::Apps);
+        let executor = Rc::new(LocalExecutor::new());
+        let mut editor = TestView {
+            owner: owner.clone(),
+            cx: App::new(&owner, &executor),
+            view: Surface::default(),
+        };
+        let mut ctx = Context::new(Theme::light());
+        let mut output = Offscreen::new(632., 652., 1.).unwrap();
+        ctx.frame(&mut output, &mut editor);
+        (owner, editor, ctx, output)
+    }
+
     #[test]
-    fn marked_input_replaces_the_composition_and_respects_utf16() {
-        let mut f = TextField::default();
-        f.replace(None, "🚀最大化", false, None);
-        f.replace(Some(2..4), "ju", true, Some(2..2));
-        assert_eq!(f.text, "🚀ju化");
-        f.replace(None, "居中", false, None);
-        assert_eq!(f.text, "🚀居中化");
-        assert_eq!(f.units(f.range()), 4..4);
-        f.anchor = f.next(false);
-        f.replace(None, "", false, None);
-        assert_eq!(f.text, "🚀居化");
+    fn picker_retains_text_focus_after_clicking_in_empty_space() {
+        let (owner, mut editor, mut ctx, mut output) = picker();
+        ctx.input.text = "a".into();
+        ctx.frame(&mut output, &mut editor);
+        ctx.input.pointer = Some((100., 38.));
+        ctx.input.pressed = true;
+        ctx.input.released = true;
+        ctx.frame(&mut output, &mut editor);
+        ctx.input.text = "b".into();
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.field.text, "ab");
+    }
+
+    #[test]
+    fn double_click_selects_the_whole_search_not_just_one_word() {
+        let (owner, mut editor, mut ctx, mut output) = picker();
+        ctx.input.text = "Move to 左上角".into();
+        ctx.frame(&mut output, &mut editor);
+        ctx.input.pointer = Some((10., 8.));
+        let start = std::time::Instant::now();
+        for ms in [0, 100] {
+            ctx.input.time = Some(start + Duration::from_millis(ms));
+            ctx.input.pressed = true;
+            ctx.input.released = true;
+            ctx.frame(&mut output, &mut editor);
+        }
+        ctx.input.text = "Center".into();
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.field.text, "Center");
+    }
+
+    #[test]
+    fn picker_navigation_follows_search_input_from_the_same_frame() {
+        let (owner, mut editor, mut ctx, mut output) = picker();
+        ctx.input.push_shortcut(cpui::Shortcut::new('a'));
+        ctx.input.text.push('a');
+        ctx.input
+            .push_shortcut(cpui::Shortcut::new(cpui::Key::Down));
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.field.text, "a");
+        assert_eq!(owner.borrow().ui.picker.as_ref().unwrap().cursor, Some(0));
+    }
+
+    #[test]
+    fn rename_places_caret_at_end_then_command_arrows_reach_field_edges() {
+        use cpui::Shortcut;
+        let (owner, mut editor, mut ctx, mut output) = picker();
+        owner.borrow_mut().begin_field("Left half".into());
+        ctx.frame(&mut output, &mut editor);
+        ctx.input.text = " 1".into();
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.field.text, "Left half 1");
+        ctx.input.push_shortcut(Shortcut::command(Key::Left));
+        ctx.frame(&mut output, &mut editor);
+        ctx.input.shift = true;
+        ctx.input
+            .push_shortcut(Shortcut::command(Key::Right).shift());
+        ctx.frame(&mut output, &mut editor);
+        ctx.input.shift = false;
+        ctx.input.text = "Right half".into();
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.field.text, "Right half");
+    }
+
+    #[test]
+    fn cycle_name_includes_final_character_typed_in_the_enter_frame() {
+        let (owner, mut editor, mut ctx, mut output) = picker();
+        {
+            let mut s = owner.borrow_mut();
+            s.page = Page::Keys;
+            s.open(Sheet::Cycle);
+            s.ui.selected = Some(0);
+            s.ui.editing_cycle_name = true;
+            s.begin_field(String::new());
+        }
+        ctx.frame(&mut output, &mut editor);
+        ctx.input.text = "First".into();
+        ctx.input.push_shortcut(cpui::Shortcut::new(Key::Enter));
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(
+            owner.borrow().cfg.bindings[0].name.as_deref(),
+            Some("First")
+        );
+        assert!(!owner.borrow().ui.editing_cycle_name);
+    }
+
+    #[test]
+    fn command_delete_removes_prefix_or_selected_text() {
+        use cpui::Shortcut;
+        let (owner, mut editor, mut ctx, mut output) = picker();
+        ctx.input.text = "Move to 左上角".into();
+        ctx.frame(&mut output, &mut editor);
+        ctx.input.push_shortcut(Shortcut::new(Key::Left));
+        ctx.frame(&mut output, &mut editor);
+        ctx.input.push_shortcut(Shortcut::command(Key::Backspace));
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.field.text, "角");
+        ctx.input.push_shortcut(Shortcut::command('z'));
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.field.text, "Move to 左上角");
+        ctx.input.shift = true;
+        ctx.input.push_shortcut(Shortcut::new(Key::Left).shift());
+        ctx.frame(&mut output, &mut editor);
+        ctx.input.shift = false;
+        ctx.input.push_shortcut(Shortcut::command(Key::Delete));
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.field.text, "Move to 左角");
+    }
+
+    #[test]
+    fn editor_only_shares_committed_ime_text() {
+        let (owner, mut editor, mut ctx, mut output) = picker();
+        ctx.input.preedit = "shanghai".into();
+        ctx.input.push_key(cpui::Key::Down);
+        ctx.input.push_key(cpui::Key::Escape);
+        ctx.frame(&mut output, &mut editor);
+        assert!(owner.borrow().ui.field.text.is_empty());
+        assert!(owner.borrow().ui.picker.as_ref().unwrap().cursor.is_none());
+        ctx.input.preedit.clear();
+        ctx.input.text = "上海⌘".into();
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.field.text, "上海⌘");
+        for key in ['a', 'c'] {
+            ctx.input.push_shortcut(cpui::Shortcut::command(key));
+            let frame = ctx.frame(&mut output, &mut editor);
+            if key == 'c' {
+                assert_eq!(frame.clipboard.as_deref(), Some("上海⌘"));
+            }
+        }
+        ctx.input.push_shortcut(cpui::Shortcut::command('x'));
+        let cut = ctx.frame(&mut output, &mut editor);
+        assert!(owner.borrow().ui.field.text.is_empty());
+        ctx.input.push_shortcut(cpui::Shortcut::command('v'));
+        ctx.input.text = cut.clipboard.unwrap();
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.field.text, "上海⌘");
+        owner.borrow_mut().begin_field("新动作".into());
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.field.text, "新动作");
+    }
+
+    #[test]
+    fn exclusion_replacement_text_is_committed_once_after_backspace() {
+        let (owner, mut editor, mut ctx, mut output) = exclusions();
+        owner.borrow_mut().ui.query = "app1".into();
+        ctx.input.push_shortcut(cpui::Shortcut::new(Key::Backspace));
+        ctx.input.push_shortcut(cpui::Shortcut::new('2'));
+        ctx.input.text.push('2');
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.query, "app2");
+    }
+
+    #[test]
+    fn exclusion_commit_precedes_editing_key_in_the_same_frame() {
+        let (owner, mut editor, mut ctx, mut output) = exclusions();
+        ctx.input.text = "示例应用".into();
+        ctx.input.push_shortcut(cpui::Shortcut::new(Key::Backspace));
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.query, "示例应");
+        ctx.input.text = "用".into();
+        ctx.input.push_shortcut(cpui::Shortcut::new(Key::Space));
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.query, "示例应用 ");
+    }
+
+    #[test]
+    fn app_exclusion_pastes_the_text_of_the_shortcut_frame_once() {
+        let (owner, mut editor, mut ctx, mut output) = exclusions();
+        ctx.input.push_shortcut(cpui::Shortcut::command('v'));
+        ctx.input.text = " org.example.TestApp ".into();
+        ctx.frame(&mut output, &mut editor);
+        assert_eq!(owner.borrow().ui.query, "org.example.TestApp");
+        assert!(editor.cx.paste.is_none());
     }
 }

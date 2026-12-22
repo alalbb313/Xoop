@@ -109,7 +109,7 @@ impl Slider {
                 | Self::Width
                 | Self::Height
         ) {
-            f32::from(w.viewport_size().width) / 2.
+            w.viewport_size().width / 2.
         } else {
             NAV + (PANE - 1.) / 2.
         };
@@ -380,6 +380,36 @@ impl Settings {
     ) -> Stateful<Div> {
         self.window_button(id, label, cx, move |s, _, cx| f(s, cx))
     }
+
+    pub(super) fn primary_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Cx,
+        f: impl Fn(&mut Settings, &mut Cx) + 'static,
+    ) -> Div {
+        // The custom accent can be pure white. Keep the caption legible on
+        // both the resting button and its hover background.
+        let accent = self.accent();
+        let theme = if self.cfg.dark {
+            cpui::Theme::dark()
+        } else {
+            cpui::Theme::light()
+        }
+        .with_accent(accent);
+        self.button(id, label, cx, f)
+            .bg(accent)
+            .text_color(theme.accent_foreground)
+            .hover(|d| d.bg(theme.accent_hover))
+    }
+
+    /// Scale the illustration before sacrificing any of the editable fields
+    /// when the settings window is shorter than its default height.
+    pub(super) fn sheet_preview_height(&self, preferred: f32) -> f32 {
+        let shortage = (652. - self.ui.view_height).max(0.);
+        (preferred - shortage).max(60.)
+    }
+
     pub(super) fn window_button(
         &self,
         id: impl Into<ElementId>,
@@ -578,7 +608,7 @@ impl Settings {
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
                     s.ui.typing = None;
                     s.drag = Some(t);
-                    t.change(&mut s.cfg, e.position.x.into(), w);
+                    t.change(&mut s.cfg, e.position.x, w);
                     cx.notify();
                 }),
             );

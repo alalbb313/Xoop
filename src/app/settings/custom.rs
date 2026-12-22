@@ -92,8 +92,8 @@ impl Editor {
     }
 
     fn drag(&mut self, n: Number, x: Pixels, w: &Window) {
-        let mid = f32::from(w.viewport_size().width) / 2.;
-        let fraction = ((f32::from(x) - mid) / (TRACK - 20.) + 0.5).clamp(0., 1.);
+        let mid = w.viewport_size().width / 2.;
+        let fraction = ((x - mid) / (TRACK - 20.) + 0.5).clamp(0., 1.);
         let value = self.limit(n) * f64::from(fraction);
         n.set(&mut self.draft, value);
     }
@@ -242,7 +242,7 @@ impl Settings {
             }
             "a" if mods.platform || mods.control => editor.text.clear(),
             "v" if mods.platform || mods.control => {
-                if let Some(paste) = cx.read_from_clipboard().and_then(|v| v.text()) {
+                if let Some(paste) = cx.paste.clone() {
                     editor.text = paste
                         .trim()
                         .trim_end_matches(tr("像素"))
@@ -529,13 +529,14 @@ impl Settings {
     }
 
     fn editor_monitor(&self, e: &Editor) -> Div {
-        let height = if e.stash || e.size_tab && e.draft.size_mode != 0 {
-            250.
-        } else if e.size_tab {
-            190.
-        } else {
-            225.
-        };
+        let height =
+            self.sheet_preview_height(if e.stash || e.size_tab && e.draft.size_mode != 0 {
+                250.
+            } else if e.size_tab {
+                190.
+            } else {
+                225.
+            });
         let area = Rect::new(0., 0., 388., height - 12.);
         let frame = e.draft.preview_frame(area, e.screen.bounds);
         div()

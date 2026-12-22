@@ -1,7 +1,8 @@
-//! Keep the GPUI settings window and its global input monitor alive in the tray.
+//! Keep the CPUI settings window and its global input monitor alive in the tray.
 use super::*;
 use crate::i18n::tr;
 use raw_window_handle::HasWindowHandle;
+use std::cell::{Cell, RefCell};
 #[cfg(test)]
 use tests::notify;
 #[cfg(not(test))]
@@ -30,36 +31,103 @@ pub struct Tray {
     hwnd: HWND,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayEvent {
+    Show,
+    Hide,
+    Quit,
+}
+
+// The settings HWND and CPUI's update run on the same thread. Keep only the
+// final visibility transition and never let a later message overwrite Quit.
+thread_local! {
+    static PENDING: Cell<Option<TrayEvent>> = const { Cell::new(None) };
+    static WAKE: RefCell<Option<cpui::Waker>> = const { RefCell::new(None) };
+    static LOGIN_OWNER: Cell<HWND> = const { Cell::new(null_mut()) };
+}
+
+fn emit(event: TrayEvent) {
+    if PENDING.get() == Some(TrayEvent::Quit) || PENDING.get() == Some(event) {
+        return;
+    }
+    PENDING.set(Some(event));
+    if let Some(waker) = WAKE.with_borrow(Clone::clone) {
+        waker.wake();
+    }
+}
+
 impl Tray {
-    pub fn install(window: &gpui::Window) -> Result<Self> {
-        let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)
+    /// CPUI does not run the first UI frame of an initially hidden window.
+    /// Own the tray from an invisible top-level window until settings opens.
+    /// A message-only HWND would miss Explorer's TaskbarCreated broadcast.
+    pub fn login(wake: cpui::Waker) -> Result<Self> {
+        // SAFETY: STATIC is a predefined class. No pointer is retained by it.
+        // The helper has no WS_VISIBLE and is destroyed on this same thread.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        };
+        if hwnd.is_null() {
+            return Err(std::io::Error::last_os_error()).context("CreateWindowExW");
+        }
+        LOGIN_OWNER.set(hwnd);
+        match Self::attach(hwnd, wake) {
+            Ok(tray) => Ok(tray),
+            Err(error) => {
+                LOGIN_OWNER.set(null_mut());
+                unsafe { DestroyWindow(hwnd) };
+                Err(error)
+            }
+        }
+    }
+
+    pub fn install(ui: &cpui::Ui<'_>) -> Result<Self> {
+        let RawWindowHandle::Win32(handle) = ui
+            .window_handle()
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .as_raw()
         else {
             bail!(tr("需要 Win32 窗口"));
         };
-        Self::attach(handle.hwnd.get() as HWND)
+        Self::attach(handle.hwnd.get() as HWND, ui.waker())
     }
 
-    fn attach(hwnd: HWND) -> Result<Self> {
+    pub fn take_event() -> Option<TrayEvent> {
+        PENDING.take()
+    }
+
+    fn attach(hwnd: HWND, wake: cpui::Waker) -> Result<Self> {
         // The subclass runs on the window thread and holds only a message ID.
-        // No borrow of GPUI state can survive a reentrant native callback.
+        // No borrow of CPUI state can survive a reentrant native callback.
         let created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         ensure!(created != 0, tr("无法注册任务栏重建通知"));
         checked(unsafe { SetWindowSubclass(hwnd, Some(subclass), ID as usize, created as usize) })
             .context("SetWindowSubclass")?;
-        // If Explorer is still starting, retry on TaskbarCreated or before hiding.
-        ensure_icon(hwnd);
+        WAKE.set(Some(wake));
+        // A visible settings window can retry on TaskbarCreated. At login
+        // there must already be a way back in, or CPUI must show settings.
+        if !ensure_icon(hwnd) && LOGIN_OWNER.get() == hwnd {
+            remove(hwnd);
+            bail!("Shell_NotifyIconW");
+        }
         Ok(Self { hwnd })
     }
 
     pub fn show(&self) -> Result<()> {
-        // Activation can call back into GPUI. Defer it until IPC dispatch ends.
+        // Activation can call back into CPUI. Defer it until IPC dispatch ends.
         checked(unsafe { PostMessageW(self.hwnd, REOPEN, 0, 0) })
-    }
-
-    pub fn is_available(&self) -> bool {
-        ensure_icon(self.hwnd)
     }
 
     pub fn report_reopen_failure() {
@@ -78,6 +146,11 @@ impl Tray {
 impl Drop for Tray {
     fn drop(&mut self) {
         remove(self.hwnd);
+        if LOGIN_OWNER.get() == self.hwnd {
+            LOGIN_OWNER.set(null_mut());
+            // SAFETY: only the temporary window belongs to Tray.
+            unsafe { DestroyWindow(self.hwnd) };
+        }
     }
 }
 
@@ -93,6 +166,12 @@ fn data(hwnd: HWND) -> NOTIFYICONDATAW {
 fn remove(hwnd: HWND) {
     unsafe {
         if RemoveWindowSubclass(hwnd, Some(subclass), ID as usize) != 0 {
+            WAKE.set(None);
+            // Opening settings replaces the login owner. A Quit received
+            // between the show request and that first frame still applies.
+            if LOGIN_OWNER.get() != hwnd || PENDING.get() != Some(TrayEvent::Quit) {
+                PENDING.set(None);
+            }
             notify(NIM_DELETE, &data(hwnd));
         }
     }
@@ -119,17 +198,25 @@ fn ensure_icon(hwnd: HWND) -> bool {
     }
 }
 
+fn hide(hwnd: HWND) {
+    if unsafe { IsWindowVisible(hwnd) } != 0 {
+        unsafe { ShowWindow(hwnd, SW_HIDE) };
+        emit(TrayEvent::Hide);
+    }
+}
+
 fn restore(hwnd: HWND) {
+    if LOGIN_OWNER.get() == hwnd {
+        emit(TrayEvent::Show);
+        return;
+    }
     unsafe {
         // SW_RESTORE on a maximized (but hidden) window would unmaximize it.
-        ShowWindow(
-            hwnd,
-            if IsIconic(hwnd) != 0 {
-                SW_RESTORE
-            } else {
-                SW_SHOW
-            },
-        );
+        let minimized = IsIconic(hwnd) != 0;
+        if minimized || IsWindowVisible(hwnd) == 0 {
+            ShowWindow(hwnd, if minimized { SW_RESTORE } else { SW_SHOW });
+            emit(TrayEvent::Show);
+        }
         SetForegroundWindow(hwnd);
     }
 }
@@ -164,9 +251,8 @@ fn menu(hwnd: HWND) {
 fn menu_command(hwnd: HWND, command: i32) {
     match command {
         1 => restore(hwnd),
-        // Same main-loop exit path as GPUI's Quit action. Its quit
-        // observers restore managed windows and uninstall the monitor.
-        2 => unsafe { PostQuitMessage(0) },
+        // winit owns the message loop. Ask CPUI to quit from its next update.
+        2 => emit(TrayEvent::Quit),
         _ => {}
     }
 }
@@ -180,24 +266,24 @@ unsafe extern "system" fn subclass(
     taskbar_created: usize,
 ) -> LRESULT {
     // SAFETY: this is a live settings HWND on its owner thread. Always leave
-    // normal size, activation, destruction and icon ownership to GPUI.
+    // normal size, activation, destruction and icon ownership to CPUI.
     unsafe {
         match msg {
             WM_CLOSE | WM_SYSCOMMAND if msg == WM_CLOSE || w as u32 & 0xfff0 == SC_MINIMIZE => {
                 // Never hide the only way back into Xoop if Explorer is absent.
                 if ensure_icon(hwnd) {
-                    ShowWindow(hwnd, SW_HIDE);
+                    hide(hwnd);
                     return 0;
                 }
             }
             WM_SIZE if w == SIZE_MINIMIZED as usize => {
                 // ShowWindowAsync(SW_MINIMIZE), e.g. Ctrl+M, bypasses SC_MINIMIZE.
-                // Let GPUI suspend its renderer before hiding the minimized HWND.
+                // Let CPUI suspend its renderer before hiding the minimized HWND.
                 PostMessageW(hwnd, HIDE_MINIMIZED, 0, 0);
             }
             HIDE_MINIMIZED => {
                 if IsIconic(hwnd) != 0 && ensure_icon(hwnd) {
-                    ShowWindow(hwnd, SW_HIDE);
+                    hide(hwnd);
                 }
                 return 0;
             }
@@ -214,7 +300,7 @@ unsafe extern "system" fn subclass(
                 return 0;
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE | WM_THEMECHANGED | WM_SETTINGCHANGE => {
-                // Let GPUI handle the suggested window bounds before reading its DPI.
+                // Let CPUI handle the suggested window bounds before reading its DPI.
                 let result = DefSubclassProc(hwnd, msg, w, l);
                 if msg == WM_DPICHANGED
                     && let Err(e) = icon::rescale(hwnd)
@@ -230,7 +316,12 @@ unsafe extern "system" fn subclass(
                 }
                 return 0;
             }
-            WM_NCDESTROY => remove(hwnd),
+            WM_NCDESTROY => {
+                if LOGIN_OWNER.get() == hwnd {
+                    LOGIN_OWNER.set(null_mut());
+                }
+                remove(hwnd);
+            }
             _ => {}
         }
         DefSubclassProc(hwnd, msg, w, l)
@@ -240,7 +331,10 @@ unsafe extern "system" fn subclass(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     // The Windows CI account may have no interactive Explorer session. Stub
     // only the shell IPC. Exercise a real HWND, subclass and message queue.
@@ -271,6 +365,48 @@ mod tests {
     }
 
     #[test]
+    fn login_owner_never_shows_and_falls_back_when_explorer_is_missing() {
+        let waker = cpui::Waker::new(|| {});
+        EXPLORER.set(None);
+        assert!(Tray::login(waker.clone()).is_err());
+        assert!(LOGIN_OWNER.get().is_null());
+        assert!(WAKE.with_borrow(Option::is_none));
+        EXPLORER.set(Some(false));
+        let tray = Tray::login(waker).unwrap();
+        let hwnd = tray.hwnd;
+        // SAFETY: this test owns a real helper HWND on the current thread.
+        unsafe {
+            assert_eq!(IsWindowVisible(hwnd), 0);
+            assert_eq!(EXPLORER.get(), Some(true));
+            let created = RegisterWindowMessageW(w!("TaskbarCreated"));
+            EXPLORER.set(Some(false));
+            SendMessageW(hwnd, created, 0, 0);
+            assert_eq!(EXPLORER.get(), Some(true));
+            assert_eq!(Tray::take_event(), None);
+            for (msg, w, l) in [
+                (REOPEN, 0, 0),
+                (TRAY_EVENT, ID as usize, WM_LBUTTONUP as LPARAM),
+            ] {
+                SendMessageW(hwnd, msg, w, l);
+                assert_eq!(Tray::take_event(), Some(TrayEvent::Show));
+                assert_eq!(IsWindowVisible(hwnd), 0);
+            }
+            EXPLORER.set(None);
+            SendMessageW(hwnd, created, 0, 0);
+            assert_eq!(Tray::take_event(), Some(TrayEvent::Show));
+            assert_eq!(IsWindowVisible(hwnd), 0);
+            EXPLORER.set(Some(true));
+            menu_command(hwnd, 2);
+            menu_command(hwnd, 1);
+            drop(tray);
+            assert_eq!(Tray::take_event(), Some(TrayEvent::Quit));
+            assert_eq!(IsWindow(hwnd), 0);
+            assert!(LOGIN_OWNER.get().is_null());
+            assert_eq!(EXPLORER.get(), Some(false));
+        }
+    }
+
+    #[test]
     fn hide_reopen_and_recover_after_explorer_restarts() {
         unsafe {
             let hwnd = CreateWindowExW(
@@ -298,7 +434,20 @@ mod tests {
             let classic = 0;
             let dpi = GetDpiForWindow(hwnd);
             icon::apply(hwnd, white, dpi).unwrap();
-            let tray = Tray::attach(hwnd).unwrap();
+            let wakes = Arc::new(AtomicUsize::new(0));
+            let signal = wakes.clone();
+            let tray = Tray::attach(
+                hwnd,
+                cpui::Waker::new(move || {
+                    signal.fetch_add(1, Ordering::Relaxed);
+                }),
+            )
+            .unwrap();
+            let expect = |event| {
+                assert_eq!(wakes.swap(0, Ordering::Relaxed), 1);
+                assert_eq!(Tray::take_event(), Some(event));
+                assert_eq!(Tray::take_event(), None);
+            };
             assert_eq!(EXPLORER.get(), Some(true));
             let updates = UPDATES.get();
             let initial = current_icons();
@@ -321,8 +470,7 @@ mod tests {
                 assert!(UPDATES.get() > before);
                 assert_eq!(current_icons(), original);
             }
-            // WM_QUIT may be synthesized only after previously posted messages
-            // have drained. Dispatch them as the application's event loop does.
+            // Dispatch deferred native window actions as the event loop does.
             let dispatch = |id| {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
                 loop {
@@ -331,10 +479,6 @@ mod tests {
                     if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                         continue;
-                    }
-                    if msg.message == WM_QUIT {
-                        assert_eq!(id, WM_QUIT);
-                        break;
                     }
                     DispatchMessageW(&msg);
                     if msg.message == id && msg.hwnd == hwnd {
@@ -347,32 +491,45 @@ mod tests {
                 SendMessageW(hwnd, msg, w as usize, 0);
                 assert_ne!(IsWindow(hwnd), 0);
                 assert_eq!(IsWindowVisible(hwnd), 0);
+                expect(TrayEvent::Hide);
                 SendMessageW(hwnd, TRAY_EVENT, ID as usize, WM_LBUTTONUP as LPARAM);
                 assert_ne!(IsWindowVisible(hwnd), 0);
+                expect(TrayEvent::Show);
+                // A double-click may also send another button-up.
+                SendMessageW(hwnd, TRAY_EVENT, ID as usize, WM_LBUTTONDBLCLK as LPARAM);
+                assert_eq!(Tray::take_event(), None);
                 assert_eq!(current_icons(), original);
             }
             ShowWindow(hwnd, SW_MINIMIZE);
             dispatch(HIDE_MINIMIZED);
             assert_eq!(IsWindowVisible(hwnd), 0);
+            expect(TrayEvent::Hide);
             tray.show().unwrap();
             dispatch(REOPEN);
+            expect(TrayEvent::Show);
             assert_ne!(IsWindowVisible(hwnd), 0);
             assert_eq!(IsIconic(hwnd), 0);
             assert_eq!(current_icons(), original);
 
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
+            expect(TrayEvent::Hide);
             let created = RegisterWindowMessageW(w!("TaskbarCreated"));
             EXPLORER.set(Some(false));
             SendMessageW(hwnd, created, 0, 0);
             assert_eq!(EXPLORER.get(), Some(true));
             assert_eq!(current_icons(), original);
             assert_eq!(IsWindowVisible(hwnd), 0);
+            assert_eq!(Tray::take_event(), None);
             EXPLORER.set(None);
             SendMessageW(hwnd, created, 0, 0);
             assert_ne!(IsWindowVisible(hwnd), 0);
+            expect(TrayEvent::Show);
             EXPLORER.set(Some(true));
             menu_command(hwnd, 2);
-            dispatch(WM_QUIT);
+            // Late visibility messages before the next update cannot cancel quit.
+            SendMessageW(hwnd, WM_CLOSE, 0, 0);
+            menu_command(hwnd, 1);
+            expect(TrayEvent::Quit);
             drop(tray);
             assert_eq!(EXPLORER.get(), Some(false));
             DestroyWindow(hwnd);

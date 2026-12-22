@@ -38,4 +38,4 @@ Linux では X11 が必要です。ポータブル版を使う場合は `chmod +
 
 [リリースノート](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [フィードバック](https://github.com/alalbb313/Xoop/issues/new) · [GPL-3.0](../../LICENSE)
 
-[Loop](https://github.com/mrkai77/Loop) を Rust と GPUI で複数のプラットフォームに移植した非公式版です。
+[Loop](https://github.com/mrkai77/Loop) を Rust と CPUI で複数のプラットフォームに移植した非公式版です。

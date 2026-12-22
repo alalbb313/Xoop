@@ -11,7 +11,7 @@ pub use fullscreen::{fullscreen, is_fullscreen, restore_fullscreen};
 pub use monitor::Monitor;
 use raw_window_handle::RawWindowHandle;
 use std::ptr::{null, null_mut};
-pub use tray::Tray;
+pub use tray::{Tray, TrayEvent};
 use windows_sys::Win32::{
     Foundation::{GetLastError, HWND, LPARAM, POINT, RECT, SetLastError},
     Graphics::{
@@ -21,7 +21,7 @@ use windows_sys::Win32::{
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-// Must run before creating a GPUI window. An application manifest may already set it.
+// Must run before creating a CPUI window. An application manifest may already set it.
 pub fn init_dpi() {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 }
@@ -109,7 +109,7 @@ fn pressed(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(key.into()) < 0 }
 }
 
-// Recording runs on GPUI's message thread. Use the state at the time of
+// Recording runs on CPUI's message thread. Use the state at the time of
 // the modifier message, even if a quick tap has already been released.
 pub fn recording_key_down(name: &str) -> bool {
     key_code(name).is_some_and(|key| unsafe { GetKeyState(key.into()) < 0 })
@@ -468,15 +468,10 @@ pub fn overlay(handle: RawWindowHandle, bounds: Rect) -> Result<()> {
         if SetWindowLongW(hwnd, GWL_EXSTYLE, style as i32) == 0 && GetLastError() != 0 {
             return Err(std::io::Error::last_os_error()).context("SetWindowLongW");
         }
-        checked(SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA))
-            .context("SetLayeredWindowAttributes")?;
+        // CPUI calls UpdateLayeredWindow with per-pixel alpha. Setting a
+        // window-wide alpha here would prevent those updates from working.
     }
-    position(
-        hwnd,
-        HWND_TOPMOST,
-        bounds,
-        SWP_FRAMECHANGED | SWP_SHOWWINDOW,
-    )
+    position(hwnd, HWND_TOPMOST, bounds, SWP_FRAMECHANGED)
 }
 
 #[cfg(test)]

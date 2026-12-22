@@ -1,9 +1,8 @@
 //! The settings view owns Xoop's listener. Order its native window out on
-//! close so the same GPUI view can be reopened from the Dock or status menu.
-use super::{CHECK_FOR_UPDATES, Settings};
+//! close so the same CPUI view can be reopened from the Dock or status menu.
+use super::CHECK_FOR_UPDATES;
 use crate::i18n::tr;
 use anyhow::{Context as _, Result};
-use gpui::{ActivationPolicy, App, Context, Window};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained, sel,
@@ -12,7 +11,8 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBitmapImageRep, NSImage, NSMenu, NSMenuItem,
     NSStatusBar, NSStatusItem, NSView, NSWindow, NSWorkspace, NSWorkspaceIconCreationOptions,
 };
-use objc2_core_foundation::CGSize;
+use objc2_core_foundation::{CGPoint, CGSize};
+use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager};
 use objc2_foundation::{
     NSBundle, NSData, NSDistributedNotificationCenter, NSNotification,
     NSNotificationSuspensionBehavior, NSObject, NSString,
@@ -23,13 +23,16 @@ use std::time::{Duration, Instant};
 struct SettingsHost {
     item: Retained<NSStatusItem>,
     target: Retained<XoopMenuTarget>,
-    settings: gpui::WeakEntity<Settings>,
+    show_dock: bool,
+    wake: cpui::Waker,
     icon: Option<usize>,
 }
 
 thread_local! {
-    // Defer GPUI work until AppKit has finished dispatching the menu event.
+    // Defer CPUI work until AppKit has finished dispatching the menu event.
     static CHECK_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static VISIBILITY: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static HIDE_DOCK_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static AX_CHANGED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     static HOST: std::cell::RefCell<Option<SettingsHost>> = const { std::cell::RefCell::new(None) };
 }
@@ -39,7 +42,23 @@ fn settings_window() -> Option<Retained<NSWindow>> {
     HOST.with_borrow(|host| host.as_ref().map(|h| h.target.ivars().clone()))
 }
 
+// AppKit and CPUI track visibility independently. Order the window in/out
+// immediately, then suspend or resume CPUI drawing on its next update.
+fn set_visibility(visible: bool) {
+    VISIBILITY.set(Some(visible));
+    HOST.with_borrow(|h| {
+        if let Some(host) = h {
+            host.wake.wake();
+        }
+    });
+}
+
+pub(super) fn take_visibility() -> Option<bool> {
+    VISIBILITY.take()
+}
+
 pub(super) fn show_settings() {
+    HIDE_DOCK_PENDING.set(false);
     let Some(window) = settings_window() else {
         return;
     };
@@ -62,9 +81,10 @@ pub(super) fn show_settings() {
         window.deminiaturize(None);
     }
     window.makeKeyAndOrderFront(None);
+    set_visibility(true);
 }
 
-pub(super) fn close_settings(cx: &mut App) {
+pub(super) fn close_settings(show_dock: bool) {
     let Some(window) = settings_window() else {
         return;
     };
@@ -73,15 +93,10 @@ pub(super) fn close_settings(cx: &mut App) {
     }
     let app = NSApplication::sharedApplication(window.mtm());
     window.orderOut(None);
-    // Launch Services can promote an accessory app on a Finder reopen.
-    // Once the settings window is gone, respect the user's Dock preference.
-    let settings = HOST.with_borrow(|host| host.as_ref()?.settings.upgrade());
-    if let Some(settings) = settings
-        && !settings.read(cx).cfg.show_dock
-        && app.activationPolicy() != NSApplicationActivationPolicy::Accessory
-    {
-        cx.set_activation_policy(ActivationPolicy::Accessory);
-    }
+    set_visibility(false);
+    // Let AppKit return focus to the previous app before removing the Dock
+    // tile. A windowless Accessory app can otherwise stay in the foreground.
+    HIDE_DOCK_PENDING.set(!show_dock);
     if app.isActive() && app.keyWindow().is_none() {
         app.hide(None);
     }
@@ -145,6 +160,10 @@ define_class!(
             AX_CHANGED.set(Some(Instant::now()));
         }
 
+        #[unsafe(method(closeXoopSettings:))]
+        fn close(&self,_sender:&NSObject){
+            close_settings(HOST.with_borrow(|h|h.as_ref().is_some_and(|host|host.show_dock)));
+        }
         #[unsafe(method(openXoopSettings:))]
         fn settings(&self,_sender:&NSMenuItem){
             show_settings();
@@ -157,13 +176,13 @@ define_class!(
     }
 );
 
-pub(super) fn install(w: &mut Window, cx: &mut Context<Settings>) -> Result<()> {
+pub(super) fn install(w: &cpui::Ui<'_>) -> Result<()> {
     let mtm = MainThreadMarker::new().context("状态栏需要在主线程创建")?;
-    let handle = HasWindowHandle::window_handle(&*w).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let handle = HasWindowHandle::window_handle(w).map_err(|e| anyhow::anyhow!("{e}"))?;
     let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
         anyhow::bail!("需要 AppKit")
     };
-    // SAFETY: GPUI owns a live NSView for the duration of this borrow.
+    // SAFETY: CPUI owns a live NSView for the duration of this borrow.
     let view = unsafe { raw.ns_view.cast::<NSView>().as_ref() };
     let window = view.window().context("未找到设置窗口")?;
     use objc2_app_kit::NSWindowButton;
@@ -194,7 +213,7 @@ pub(super) fn install(w: &mut Window, cx: &mut Context<Settings>) -> Result<()> 
     let button = item.button(mtm).context("未找到状态栏按钮")?;
     button.setImage(Some(&icon));
     button.setToolTip(Some(&NSString::from_str("Xoop")));
-    let this = XoopMenuTarget::alloc(mtm).set_ivars(window);
+    let this = XoopMenuTarget::alloc(mtm).set_ivars(window.clone());
     let delegate: Retained<XoopMenuTarget> = unsafe { msg_send![super(this), init] };
     let notifications = NSDistributedNotificationCenter::defaultCenter();
     let name = NSString::from_str(AX_NOTIFICATION);
@@ -209,46 +228,142 @@ pub(super) fn install(w: &mut Window, cx: &mut Context<Settings>) -> Result<()> 
             NSNotificationSuspensionBehavior::DeliverImmediately,
         );
     }
+    // Route the red close control to orderOut. CPUI calls close_requested
+    // for a whole-app Quit as well, so do not veto that callback.
+    unsafe {
+        if let Some(button) = window.standardWindowButton(NSWindowButton::CloseButton) {
+            button.setTarget(Some(&delegate));
+            button.setAction(Some(sel!(closeXoopSettings:)));
+        }
+    }
     HOST.with(|host| {
         host.replace(Some(SettingsHost {
             item,
             target: delegate,
-            settings: cx.weak_entity(),
+            show_dock: true,
+            wake: w.waker(),
             icon: None,
         }))
     });
     update_menu();
-    cx.on_release(move |_, _| {
-        if let Some(host) = HOST.with(|h| h.take()) {
-            // SAFETY: Same observer and notification as the registration above.
-            unsafe {
-                notifications.removeObserver_name_object(&host.target, Some(&name), None);
-            }
-            bar.removeStatusItem(&host.item);
-        }
-    })
-    .detach();
-    w.on_window_should_close(cx, |_, cx| {
-        close_settings(cx);
-        // Keep the GPUI settings entity and its background monitor alive.
-        false
-    });
     Ok(())
 }
 
-// GPUI's AppKit backend retains every action passed to set_menus. Keep its
-// original actions and keyboard equivalents when only the titles change.
-pub(super) fn relabel_app_menu(previous: [&str; 3]) -> Option<()> {
-    let app = NSApplication::sharedApplication(MainThreadMarker::new()?);
-    let menu = app
-        .mainMenu()?
-        .itemWithTitle(&NSString::from_str("Xoop"))?
-        .submenu()?;
-    for (old, new) in previous.into_iter().zip(super::app_menu_labels()) {
-        menu.itemWithTitle(&NSString::from_str(old))?
-            .setTitle(&NSString::from_str(new));
+const GET_URL: u32 = u32::from_be_bytes(*b"GURL");
+
+define_class!(
+    // SAFETY: AppKit sends the event and reply descriptors on the main thread.
+    #[unsafe(super=NSObject)]
+    #[thread_kind=MainThreadOnly]
+    #[ivars=std::sync::mpsc::Sender<crate::ipc::Job>]
+    struct XoopUrlTarget;
+    impl XoopUrlTarget {
+        #[unsafe(method(xoopOpenURL:withReplyEvent:))]
+        fn open_url(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
+            if let Some(url) = event.paramDescriptorForKeyword(u32::from_be_bytes(*b"----"))
+                .and_then(|d| d.stringValue())
+            {
+                let _ = self.ivars().send(crate::ipc::Job::url(url.to_string()));
+            }
+        }
     }
-    Some(())
+);
+
+/// A link that launches Xoop can arrive before CPUI draws the first frame.
+/// Register separately from the settings window and its status item.
+pub(super) struct UrlHandler {
+    _target: Retained<XoopUrlTarget>,
+}
+
+impl UrlHandler {
+    pub(super) fn new(tx: std::sync::mpsc::Sender<crate::ipc::Job>) -> Self {
+        let mtm = MainThreadMarker::new().expect("CPUI main thread");
+        let this = XoopUrlTarget::alloc(mtm).set_ivars(tx);
+        // SAFETY: NSObject init on our allocated target. The registration
+        // stays live until Drop unregisters this selector before releasing it.
+        unsafe {
+            let target: Retained<XoopUrlTarget> = msg_send![super(this), init];
+            NSAppleEventManager::sharedAppleEventManager()
+                .setEventHandler_andSelector_forEventClass_andEventID(
+                    &target,
+                    sel!(xoopOpenURL:withReplyEvent:),
+                    GET_URL,
+                    GET_URL,
+                );
+            Self { _target: target }
+        }
+    }
+}
+
+impl Drop for UrlHandler {
+    fn drop(&mut self) {
+        NSAppleEventManager::sharedAppleEventManager()
+            .removeEventHandlerForEventClass_andEventID(GET_URL, GET_URL);
+    }
+}
+
+/// Keep the traffic lights centered in the 50 pt settings header. AppKit
+/// resets their frames when resizing, changing the display or leaving zoom.
+pub(super) fn layout_title_bar(ui: &cpui::Ui<'_>) {
+    use objc2_app_kit::{NSWindowButton, NSWindowStyleMask};
+    let Ok(handle) = ui.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: CPUI supplies a live AppKit view on the main thread.
+    let Some(window) = (unsafe { raw.ns_view.cast::<NSView>().as_ref() }).window() else {
+        return;
+    };
+    if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+        return;
+    }
+    let [Some(close), Some(mini), Some(zoom)] = [
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
+    ]
+    .map(|kind| window.standardWindowButton(kind)) else {
+        return;
+    };
+    // SAFETY: These are retained superviews of this window's close button.
+    let Some(bar) = (unsafe { close.superview().and_then(|v| v.superview()) }) else {
+        return;
+    };
+    let first = close.frame();
+    let stride = mini.frame().origin.x - first.origin.x;
+    let mut frame = bar.frame();
+    let height = first.size.height + 36.;
+    let top = window.frame().size.height - height;
+    if frame.size.height == height
+        && frame.origin.y == top
+        && first.origin == CGPoint::new(19., 18.)
+    {
+        return;
+    }
+    frame.size.height = height;
+    frame.origin.y = top;
+    bar.setFrame(frame);
+    for (i, button) in [close, mini, zoom].iter().enumerate() {
+        button.setFrameOrigin(CGPoint::new(19. + stride * i as f64, 18.));
+        button.updateTrackingAreas();
+    }
+    bar.updateTrackingAreas();
+}
+
+pub(super) fn uninstall() {
+    if let Some(host) = HOST.with(|h| h.take()) {
+        let name = NSString::from_str(AX_NOTIFICATION);
+        unsafe {
+            NSDistributedNotificationCenter::defaultCenter().removeObserver_name_object(
+                &host.target,
+                Some(&name),
+                None,
+            );
+        }
+        NSStatusBar::systemStatusBar().removeStatusItem(&host.item);
+    }
 }
 
 // Replace only the localized menu. Keep the existing status item, window
@@ -263,7 +378,7 @@ pub(super) fn update_menu() {
     let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Xoop"));
     menu.setAutoenablesItems(false);
     // SAFETY: Each selector has one sender parameter. HOST retains the
-    // target until GPUI's release callback removes the status item.
+    // target until CPUI's release callback removes the status item.
     unsafe {
         let add = |name: &str, action, key: &str| {
             menu.addItemWithTitle_action_keyEquivalent(
@@ -281,9 +396,31 @@ pub(super) fn update_menu() {
             .setTarget(Some(&NSApplication::sharedApplication(mtm)));
     }
     item.setMenu(Some(&menu));
+    let app = NSApplication::sharedApplication(mtm);
+    let main = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Xoop"));
+    let root = NSMenuItem::new(mtm);
+    let submenu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Xoop"));
+    // The delegate and selectors are the same ones retained for the status item.
+    unsafe {
+        let add = |name: &str, action, key: &str| {
+            submenu.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str(name),
+                Some(action),
+                &NSString::from_str(key),
+            )
+        };
+        add(tr(CHECK_FOR_UPDATES), sel!(checkXoopUpdates:), "").setTarget(Some(&delegate));
+        submenu.addItem(&NSMenuItem::separatorItem(mtm));
+        add(tr("最小化"), sel!(performMiniaturize:), "m");
+        submenu.addItem(&NSMenuItem::separatorItem(mtm));
+        add(tr("退出 Xoop"), sel!(terminate:), "q").setTarget(Some(&app));
+    }
+    root.setSubmenu(Some(&submenu));
+    main.addItem(&root);
+    app.setMainMenu(Some(&main));
 }
 
-pub(super) fn appearance(cfg: &crate::config::Config, cx: &mut App) {
+pub(super) fn appearance(cfg: &crate::config::Config) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
@@ -293,7 +430,12 @@ pub(super) fn appearance(cfg: &crate::config::Config, cx: &mut App) {
     }
     // This is invoked at launch and when the user changes icon preferences
     // in the settings window. close_settings applies the background policy.
-    cx.set_activation_policy(ActivationPolicy::Regular);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    HOST.with_borrow_mut(|h| {
+        if let Some(host) = h {
+            host.show_dock = cfg.show_dock;
+        }
+    });
     let changed = HOST.with_borrow_mut(|host| {
         host.as_mut()
             .is_none_or(|h| h.icon.replace(cfg.icon) != Some(cfg.icon))
@@ -410,7 +552,7 @@ pub(super) fn present(message: &str) {
 }
 
 /// Switching the activation policy to Accessory during first launch can
-/// skip GPUI's first resign-key notification. Consult the actual AppKit
+/// skip CPUI's first resign-key notification. Consult the actual AppKit
 /// key window before deciding whether to suspend the global monitor.
 pub(super) fn settings_active() -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
@@ -418,15 +560,15 @@ pub(super) fn settings_active() -> bool {
     };
     let app = NSApplication::sharedApplication(mtm);
     if !app.isActive() {
+        if HIDE_DOCK_PENDING.replace(false) {
+            app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        }
         return false;
     }
     if app.keyWindow().is_some() {
         return true;
     }
-    // With an accessory app, minimizing the last window can leave Xoop
-    // frontmost with no key window. Hide to hand activation back to the
-    // previous application, but never when merely switching to a sheet.
-    if !app.isHidden() && app.windows().to_vec().iter().any(|w| w.isMiniaturized()) {
+    if !app.isHidden() && settings_window().is_some_and(|w| w.isMiniaturized()) {
         app.hide(None);
     }
     false

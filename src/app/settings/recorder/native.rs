@@ -25,14 +25,15 @@ impl Drop for LocalKeys {
 impl LocalKeys {
     pub(super) fn start(cx: &mut Cx) -> Option<Self> {
         let this = cx.weak_entity();
-        let app = cx.to_async();
+        let app = cx.clone();
         let handler = block2::RcBlock::new(move |raw: NonNull<NSEvent>| {
             // SAFETY: AppKit retains the event during the local monitor callback.
             let event = unsafe { raw.as_ref() };
-            let down = event.r#type() == NSEventType::KeyDown;
+            let kind = event.r#type();
+            let down = kind == NSEventType::KeyDown;
             let code = event.keyCode();
             let flags = event.modifierFlags();
-            let mods = Modifiers {
+            let mut mods = Modifiers {
                 platform: flags.contains(Flags::Command),
                 control: flags.contains(Flags::Control),
                 alt: flags.contains(Flags::Option),
@@ -41,7 +42,24 @@ impl LocalKeys {
             };
             let handled = this
                 .update(&mut app.clone(), |s, cx| {
-                    if s.recording.is_none() {
+                    // A quick chord may be pressed and released entirely
+                    // between CPUI frames. Preserve each local modifier edge
+                    // while leaving AppKit's own modifier state intact.
+                    if s.ui.sheet == Some(Sheet::Trigger) {
+                        if kind == NSEventType::FlagsChanged {
+                            if let Some((key, pressed)) =
+                                platform::recorded_modifier(code, flags.0 as u64)
+                            {
+                                s.record_modifier_edge(key, pressed, mods, cx);
+                            }
+                        } else if platform::key_name(code) == Some("fn") {
+                            mods.function = down;
+                            s.record_modifier_edge("fn", down, mods, cx);
+                            return true;
+                        }
+                        return false;
+                    }
+                    if kind == NSEventType::FlagsChanged || s.recording.is_none() {
                         return false;
                     }
                     if !down {
@@ -67,7 +85,7 @@ impl LocalKeys {
         // or null. It only runs on the main thread.
         unsafe {
             NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-                NSEventMask::KeyDown | NSEventMask::KeyUp,
+                NSEventMask::KeyDown | NSEventMask::KeyUp | NSEventMask::FlagsChanged,
                 &handler,
             )
         }
@@ -90,7 +108,7 @@ define_class!(
 
 pub(super) fn menu(i: usize, bypass: bool, cx: &mut Cx) {
     let point = NSEvent::mouseLocation();
-    // AppKit runs a nested loop for menus. Release GPUI's view borrow first.
+    // AppKit runs a nested loop for menus. Release CPUI's view borrow first.
     cx.spawn(async move |this, cx| {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
@@ -127,30 +145,7 @@ pub(super) fn menu(i: usize, bypass: bool, cx: &mut Cx) {
     .detach();
 }
 
-// Keep the persisted key physical even when the keyboard layout changes.
-// Cache the display legends only for the current layout, on the UI thread.
-pub(super) fn layout_character(code: u16, layout: &str) -> Option<String> {
-    use std::{cell::RefCell, collections::HashMap};
-    #[derive(Default)]
-    struct Legends {
-        layout: String,
-        names: HashMap<u16, Option<String>>,
-    }
-    thread_local! { static LEGENDS: RefCell<Legends> = RefCell::default(); }
-    LEGENDS.with_borrow_mut(|cache| {
-        if layout != cache.layout {
-            layout.clone_into(&mut cache.layout);
-            cache.names.clear();
-        }
-        cache
-            .names
-            .entry(code)
-            .or_insert_with(|| translate(code))
-            .clone()
-    })
-}
-
-fn translate(code: u16) -> Option<String> {
+pub(super) fn translate(code: u16) -> Option<String> {
     use std::ffi::c_void;
     type Ref = *const c_void;
     #[link(name = "Carbon", kind = "framework")]

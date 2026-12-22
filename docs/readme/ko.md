@@ -38,4 +38,4 @@ Linux에서는 X11이 필요합니다. 무설치 버전은 `chmod +x xoop-linux-
 
 [릴리스 노트](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [피드백](https://github.com/alalbb313/Xoop/issues/new) · [GPL-3.0](../../LICENSE)
 
-Rust와 GPUI로 [Loop](https://github.com/mrkai77/Loop)을 여러 플랫폼에 이식한 비공식 버전입니다.
+Rust와 CPUI로 [Loop](https://github.com/mrkai77/Loop)을 여러 플랫폼에 이식한 비공식 버전입니다.

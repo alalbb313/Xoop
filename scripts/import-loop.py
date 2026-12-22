@@ -217,7 +217,7 @@ def main():
         if cmd.strip() in (str(PORT), str(ROOT / "dist/Loop.app/Contents/MacOS/Loop"),
                            *(str(ROOT / "target" / profile / binary)
                              for profile in ("debug", "release") for binary in ("loop", "xoop"))):
-            raise SystemExit("Quit only the GPUI port before importing.")
+            raise SystemExit("Quit only the CPUI port before importing.")
     WORK.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=WORK) as tmp:
         stage = Path(tmp)

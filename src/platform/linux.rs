@@ -17,8 +17,9 @@ use x11rb::{
         randr::ConnectionExt as _,
         shape::{ConnectionExt as _, SK, SO},
         xproto::{
-            Atom, AtomEnum, ClientMessageEvent, ClipOrdering, ConfigureWindowAux,
-            ConnectionExt as _, EventMask, KeyButMask, MapState, StackMode, Window,
+            Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ClipOrdering,
+            ConfigureWindowAux, ConnectionExt as _, EventMask, KeyButMask, MapState, StackMode,
+            Window,
         },
     },
     rust_connection::RustConnection,
@@ -41,7 +42,7 @@ struct X11 {
     keysyms: [u32; 256],
 }
 
-// Reuse the connection and keyboard layout between polls. The GPUI display
+// Reuse the connection and keyboard layout between polls. The CPUI display
 // connection has its own queue and must never have events drained here.
 thread_local! {
     static DISPLAY: RefCell<Option<X11>> = const { RefCell::new(None) };
@@ -74,6 +75,15 @@ fn display<T>(f: impl FnOnce(&mut X11) -> Result<T>) -> Result<T> {
 }
 
 impl X11 {
+    fn refresh_keymap(&mut self) -> Result<()> {
+        while let Some(event) = self.conn.poll_for_event()? {
+            if matches!(event, Event::MappingNotify(_)) {
+                self.load_keymap()?;
+            }
+        }
+        Ok(())
+    }
+
     fn load_keymap(&mut self) -> Result<()> {
         let setup = self.conn.setup();
         let start = setup.min_keycode;
@@ -228,13 +238,28 @@ fn keysym(name: &str) -> Option<u32> {
     })
 }
 
+// A recording frame may need both sides of each modifier, key releases
+// and F13–F20. Resolve them from a single X11 snapshot without querying the pointer.
+pub(crate) fn recording_keys() -> impl Fn(&str) -> bool {
+    let symbols = display(|x| {
+        x.refresh_keymap()?;
+        let keys = x.conn.query_keymap()?.reply()?.keys;
+        Ok(x.keysyms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &sym)| (keys[i / 8] & (1 << (i % 8)) != 0).then_some(sym))
+            .collect::<Vec<_>>())
+    })
+    .unwrap_or_default();
+    move |name| {
+        keysym(name).is_some_and(|sym| symbols.contains(&sym))
+            || (name == "right-alt" && symbols.contains(&0xfe03))
+    }
+}
+
 pub fn poll(trigger: &str, keys: &[String]) -> Result<Input> {
     display(|x| {
-        while let Some(event) = x.conn.poll_for_event()? {
-            if matches!(event, Event::MappingNotify(_)) {
-                x.load_keymap()?;
-            }
-        }
+        x.refresh_keymap()?;
         let query = x.conn.query_pointer(x.root)?;
         let keyboard = x.conn.query_keymap()?.reply()?.keys;
         let pointer = query.reply()?;
@@ -601,8 +626,10 @@ fn xid(handle: RawWindowHandle) -> Result<Window> {
 pub fn overlay(handle: RawWindowHandle, bounds: Rect) -> Result<()> {
     let win = xid(handle)?;
     display(|x| {
-        // GPUI PopUp windows already use override_redirect. An empty input
-        // shape preserves clicks on the application behind the preview.
+        // The CPUI window is still unmapped on its first frame. Avoid WM
+        // placement/focus and leave the underlying application clickable.
+        let attributes = ChangeWindowAttributesAux::new().override_redirect(1u32);
+        x.conn.change_window_attributes(win, &attributes)?.check()?;
         x.conn
             .shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, win, 0, 0, &[])?
             .check()?;
@@ -613,7 +640,6 @@ pub fn overlay(handle: RawWindowHandle, bounds: Rect) -> Result<()> {
             .height(bounds.h.round() as u32)
             .stack_mode(StackMode::ABOVE);
         x.conn.configure_window(win, &config)?.check()?;
-        x.conn.map_window(win)?.check()?;
         Ok(())
     })
 }

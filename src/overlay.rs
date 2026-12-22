@@ -1,13 +1,15 @@
 pub(crate) mod motion;
 mod refresh;
+use crate::app::settings::Symbol;
 use crate::{config::Config, engine::Visual, gesture::Choice, layout::Rect, platform};
-use anyhow::Result;
-use gpui::{prelude::*, *};
+use cpui::{Color, ColorStop, FillRule, GradientShape, Painter, Path, Rect as BoxRect, Style, Ui};
 use motion::{Appearance, Motion, RingMotion};
 use raw_window_handle::HasWindowHandle;
-pub(crate) use refresh::Cadence;
 use refresh::{Entrance, Refresh};
-use std::{f32::consts::TAU, time::Instant};
+use std::{
+    f32::consts::TAU,
+    time::{Duration, Instant},
+};
 
 /// Intersect a ray with a rounded square. Tracing both contours lets the
 /// highlighted wedge follow the ring even when its inner corners become square.
@@ -29,51 +31,85 @@ fn contour(angle: f32, half: f32, r: f32) -> (f32, f32) {
     (x * distance, y * distance)
 }
 
-// The directional mask clips a single gradient covering the whole ring. GPUI
-// maps gradients to the bounds of each individual path, so use the extent of
-// the clipped segment to keep adjacent sectors on the same gradient.
+// CPUI accepts an explicit gradient box. Use the same one for the entire
+// ring and its highlighted sector to keep the colors fixed as it rotates.
 #[derive(Clone, Copy)]
 struct Accent {
-    start: Rgba,
-    end: Rgba,
+    start: Color,
+    end: Color,
 }
+
 impl Accent {
     fn new(cfg: &Config) -> Self {
-        let start = rgb(cfg.accent_rgb());
+        let start = Color::hex(cfg.accent_rgb());
         let end = if !cfg.gradient {
             start
         } else if cfg.system_accent {
-            start.blend(rgba(0x00000080))
+            start.mix(Color::hex(0), 0.5)
         } else {
-            rgb(cfg.gradient_rgb())
+            Color::hex(cfg.gradient_rgb())
         };
         Self { start, end }
     }
 
-    fn diagonal(self, size: (f32, f32), offset: f32, span: f32, alpha: f32) -> Background {
-        if self.start == self.end || alpha == 0. {
-            return self.start.alpha(self.start.a * alpha).into();
+    fn fill(self, painter: &mut Painter<'_>, path: &Path, bounds: BoxRect, alpha: f32) {
+        let start = self.start.alpha(self.start.a * alpha);
+        if self.start == self.end {
+            painter.fill_path(path, FillRule::EvenOdd, start);
+        } else {
+            // CPUI interpolates in linear light. Sample the original sRGB
+            // ramp, with closer stops near the ends where gamma matters most.
+            let stops: [ColorStop; 17] = std::array::from_fn(|i| {
+                let f = i.min(16 - i) as f32 / 8.;
+                let edge = 0.5 * f * f;
+                let t = if i <= 8 { edge } else { 1. - edge };
+                ColorStop::new(self.start.mix(self.end, t).alpha(alpha), t)
+            });
+            // The color axis follows the corner-to-corner diagonal, which
+            // is at 135 degrees only for a square.
+            let angle = 90. + bounds.h.atan2(bounds.w).to_degrees();
+            painter.fill_path_gradient(
+                path,
+                FillRule::EvenOdd,
+                GradientShape::Linear(angle),
+                &stops,
+                bounds,
+            );
         }
-        let length = size.0.hypot(size.1) / size.0.max(size.1);
-        let from = 0.5 - offset * length / span;
-        linear_gradient(
-            135.,
-            linear_color_stop(self.start.alpha(alpha), from),
-            linear_color_stop(self.end.alpha(alpha), from + length / span),
-        )
     }
 }
 
-struct Ring {
+fn inset(rect: BoxRect, d: f32) -> BoxRect {
+    BoxRect::new(rect.x + d, rect.y + d, rect.w - d * 2., rect.h - d * 2.)
+}
+
+// Two concentric paths preserve the transparent cutout, including when
+// the inner corner radius reaches zero.
+fn border(path: &mut Path, rect: BoxRect, radius: f32, width: f32) {
+    path.clear();
+    path.rounded_rect(rect, radius);
+    let inner = inset(rect, width);
+    if inner.w > 0. && inner.h > 0. {
+        path.rounded_rect(inner, (radius - width).max(0.));
+    }
+}
+
+pub(crate) struct Ring {
     half: f32,
     radius: f32,
     thickness: f32,
+    appearance: Appearance,
+    accent: Accent,
+    material: Color,
+    selection: Selection,
+    symbol: Option<Symbol>,
 }
 
 impl Ring {
     // A box shadow shades the transparent hole in the middle as well. Blur the
     // annulus instead, using the integrated Gaussian on both sides of its edge.
-    fn shadow(&self, window: &mut Window, bounds: Bounds<Pixels>, strength: f32) {
+    fn shadow(&self, p: &mut Painter<'_>, path: &mut Path, bounds: BoxRect) {
+        let strength = self.appearance.shadow * self.appearance.opacity;
         if strength <= 0. {
             return;
         }
@@ -85,12 +121,12 @@ impl Ring {
         for inner in [false, true] {
             for step in 0..(2.5 * sigma).ceil() as usize {
                 let d = step as f32 + 0.5;
-                let inset = if inner {
+                let d_inset = if inner {
                     self.thickness + d - 0.5
                 } else {
                     -d - 0.5
                 };
-                if inset >= self.half {
+                if d_inset >= self.half {
                     break;
                 }
                 let intensity = if inner { 0.22 } else { 0.185 };
@@ -98,65 +134,23 @@ impl Ring {
                 if opacity < 0.002 {
                     break;
                 }
-                window.paint_quad(quad(
-                    bounds.inset(px(inset)),
-                    px((self.radius - inset).max(0.)),
-                    transparent_black(),
-                    px(1.),
-                    rgb(0).alpha(opacity),
-                    BorderStyle::default(),
-                ));
+
+                border(
+                    path,
+                    inset(bounds, d_inset),
+                    (self.radius - d_inset).max(0.),
+                    1.,
+                );
+                p.fill_path(path, FillRule::EvenOdd, Color::hex(0).alpha(opacity));
             }
         }
     }
 
-    fn highlight(&self, window: &mut Window, bounds: Bounds<Pixels>) {
-        for (inset, alpha) in [(0., 0.19), (self.thickness - 1., 0.06)] {
-            window.paint_quad(quad(
-                bounds.inset(px(inset)),
-                px((self.radius - inset).max(0.)),
-                transparent_black(),
-                px(1.),
-                rgb(0xe4f4ff).alpha(alpha),
-                BorderStyle::default(),
-            ));
-        }
-    }
-
-    // Trace the two rounded rectangles in opposite directions. Curves keep
-    // subpixel coordinates while scaling, without sampling a 770-point strip.
-    fn paint_base(&self, window: &mut Window, origin: Point<Pixels>, color: Accent) {
-        let mut path = PathBuilder::fill();
-        for (inset, sign) in [(0., 1.), (self.thickness, -1.)] {
-            let h = self.half - inset;
-            let r = (self.radius - inset).max(0.);
-            let k = h - r;
-            let p = |x: f32, y| origin + point(px(sign * x), px(y));
-            path.move_to(p(-k, -h));
-            for (end, corner) in [
-                (p(k, -h), p(h, -k)),
-                (p(h, k), p(k, h)),
-                (p(-k, h), p(-h, k)),
-                (p(-h, -k), p(-k, -h)),
-            ] {
-                path.line_to(end);
-                if r > 0. {
-                    path.arc_to(point(px(r), px(r)), px(0.), false, sign > 0., corner);
-                }
-            }
-            path.close();
-        }
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color.diagonal((self.half, self.half), 0.5, 1., 1.));
-        }
-    }
-
-    fn paint_sector(&self, window: &mut Window, origin: Point<Pixels>, angle: f32, color: Accent) {
-        let mut path = PathBuilder::fill();
+    fn sector(&self, path: &mut Path, center: (f32, f32), angle: f32) {
+        path.clear();
         // A custom layout changes the angle between directions. The original
         // mask still covers exactly 45 degrees around each selected direction.
         let (first, count, arc) = (angle - TAU / 16., 48, TAU / 8.);
-        let (mut x0, mut y0, mut x1, mut y1) = (self.half, self.half, -self.half, -self.half);
         for n in 0..=(2 * count + 1) {
             let inside = n > count;
             let i = if inside { 2 * count + 1 - n } else { n };
@@ -166,30 +160,79 @@ impl Ring {
                 self.half - inset,
                 (self.radius - inset).max(0.),
             );
-            x0 = x0.min(x);
-            x1 = x1.max(x);
-            y0 = y0.min(y);
-            y1 = y1.max(y);
-            let p = origin + point(px(x), px(y));
+
             if n == 0 {
-                path.move_to(p)
+                path.move_to(center.0 + x, center.1 + y);
             } else {
-                path.line_to(p)
+                path.line_to(center.0 + x, center.1 + y);
             }
         }
         path.close();
-        if let Ok(p) = path.build() {
-            let size = (x1 - x0, y1 - y0);
-            let offset = 0.5 + (x0 + x1 + y0 + y1) / (8. * self.half);
-            let span = size.0.hypot(size.1) / (2. * self.half * std::f32::consts::SQRT_2);
-            window.paint_path(p, color.diagonal(size, offset, span, 1.));
+    }
+
+    pub(crate) fn show(&self, ui: &mut Ui<'_>, center: (f32, f32)) {
+        // Keep the damage region small when only the angle changes.
+        let rect = Rect::new(center.0 - 96., center.1 - 96., 192., 192.);
+        canvas(ui, rect, |p, local| self.paint(p, local.center()));
+        if let Some(symbol) = &self.symbol {
+            let size = symbol.size(self.symbol_size());
+            let bounds = BoxRect::new(center.0 - size / 2., center.1 - size / 2., size, size);
+            let style = Style::row()
+                .absolute()
+                .left(bounds.x)
+                .top(bounds.y)
+                .size(size, size)
+                .opacity(self.appearance.opacity);
+            ui.container(style).children(|ui| symbol.show(ui, bounds));
+        }
+    }
+
+    fn symbol_size(&self) -> f32 {
+        if self.selection == Selection::Filled {
+            17.
+        } else {
+            20.
+        }
+    }
+
+    fn paint(&self, p: &mut Painter<'_>, center: (f32, f32)) {
+        let bounds = BoxRect::new(
+            center.0 - self.half,
+            center.1 - self.half,
+            self.half * 2.,
+            self.half * 2.,
+        );
+        let opacity = self.appearance.opacity;
+        let mut path = Path::new();
+        self.shadow(p, &mut path, bounds);
+        border(&mut path, bounds, self.radius, self.thickness);
+        if self.selection == Selection::Filled {
+            self.accent.fill(p, &path, bounds, opacity);
+        } else {
+            p.fill_path(
+                &path,
+                FillRule::EvenOdd,
+                self.material.alpha(self.material.a * opacity),
+            );
+        }
+        if let Selection::Direction(angle) = self.selection {
+            self.sector(&mut path, center, angle);
+            self.accent.fill(p, &path, bounds, opacity);
+        }
+        for (d, alpha) in [(0., 0.19), (self.thickness - 1., 0.06)] {
+            border(&mut path, inset(bounds, d), (self.radius - d).max(0.), 1.);
+            p.fill_path(
+                &path,
+                FillRule::EvenOdd,
+                Color::hex(0xe4f4ff).alpha(alpha * opacity),
+            );
         }
     }
 }
 
 // Loop uses a symbol only when there is no useful frame to show, or when
 // the direction (e.g. grow vs shrink) would be ambiguous from the frame.
-pub(crate) fn action_symbol(action: crate::layout::Action, color: u32, size: f32) -> Option<Img> {
+pub(crate) fn action_symbol(action: crate::layout::Action) -> Option<(&'static str, &'static str)> {
     use crate::layout::Action::*;
     const EXPAND: &str = "M3 10V3h7M3 3l7 7M21 14v7h-7M21 21l-7-7";
     const SHRINK: &str = "M3 10h7V3M3 3l7 7M21 14h-7v7M21 21l-7-7";
@@ -236,7 +279,7 @@ pub(crate) fn action_symbol(action: crate::layout::Action, color: u32, size: f32
         FocusNextInStack => ("rectangle.stack", "M3 10h18v11H3ZM5 6h14M8 2h8"),
         _ => return None,
     };
-    Some(crate::app::settings::symbol(name, fallback, color, size))
+    Some((name, fallback))
 }
 
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -286,178 +329,91 @@ impl Selection {
     }
 }
 
-pub fn ring(
+pub(crate) fn ring(
     cfg: &Config,
     choice: Choice,
-    center: (f32, f32),
-    animation: &mut Option<RingMotion>,
+    motion: &mut Option<RingMotion>,
     now: Instant,
-) -> (Div, bool) {
-    draw_ring(cfg, choice, center, Appearance::SHOWN, animation, now, now)
+) -> (Ring, bool) {
+    draw_ring(cfg, choice, Appearance::SHOWN, motion, now, now)
 }
 
 fn draw_ring(
     cfg: &Config,
     choice: Choice,
-    center: (f32, f32),
     appearance: Appearance,
     motion: &mut Option<RingMotion>,
     changed: Instant,
     now: Instant,
-) -> (Div, bool) {
-    let accent = Accent::new(cfg);
+) -> (Ring, bool) {
     let selected = ring_selection(cfg, choice);
     let state = motion.get_or_insert_with(|| RingMotion::new(selected, now));
     let (scale, angle, moving) = state.frame(selected, cfg.animation, changed, now);
     let scale = scale * appearance.scale;
-    let filled = selected == Selection::Filled;
     let radius = if cfg.radius >= 48 {
         50.
     } else {
         cfg.radius as f32
     };
-    let thickness = cfg.thickness as f32;
-    let icon = choice
-        .action
-        .and_then(|a| action_symbol(a, cfg.accent_rgb(), if filled { 17. } else { 20. }));
-    let material = if cfg.dark {
-        rgba(0x46494cf5)
-    } else {
-        rgba(0xfafafade)
-    };
-    let view = div()
-        .absolute()
-        .left(px(center.0 - 50.))
-        .top(px(center.1 - 50.))
-        .size(px(100.))
-        .opacity(appearance.opacity)
-        .rounded(px(radius))
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    let ring = Ring {
-                        half: 50. * scale,
-                        radius: radius * scale,
-                        thickness: thickness * scale,
-                    };
-                    let bounds = bounds.inset(px(50. - ring.half));
-                    ring.shadow(window, bounds, appearance.shadow);
-                    let o = bounds.center();
-                    let base = if filled {
-                        accent
-                    } else {
-                        Accent {
-                            start: material,
-                            end: material,
-                        }
-                    };
-                    ring.paint_base(window, o, base);
-                    if matches!(selected, Selection::Direction(_)) {
-                        ring.paint_sector(window, o, angle, accent);
-                    }
-                    ring.highlight(window, bounds);
-                },
-            )
-            .size_full(),
-        )
-        .when_some(icon, |view, icon| {
-            view.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .justify_center()
-                    .items_center()
-                    .child(icon),
-            )
-        });
-    (view, moving)
+    (
+        Ring {
+            half: 50. * scale,
+            radius: radius * scale,
+            thickness: cfg.thickness as f32 * scale,
+            appearance,
+            accent: Accent::new(cfg),
+            material: if cfg.dark {
+                Color::hex(0x46494c).alpha(245. / 255.)
+            } else {
+                Color::hex(0xfafafa).alpha(222. / 255.)
+            },
+            selection: match selected {
+                Selection::Direction(_) => Selection::Direction(angle),
+                other => other,
+            },
+            symbol: choice
+                .action
+                .and_then(action_symbol)
+                .and_then(|(name, path)| Symbol::new(name, path, cfg.accent_rgb())),
+        },
+        moving,
+    )
 }
 
-pub fn preview(cfg: &Config, frame: Rect) -> Div {
-    preview_panel(cfg, frame, false)
+pub(crate) fn preview(p: &mut Painter<'_>, cfg: &Config, frame: Rect) {
+    preview_panel(p, cfg, frame, false)
 }
 
-fn preview_panel(cfg: &Config, frame: Rect, native_blur: bool) -> Div {
+fn preview_panel(p: &mut Painter<'_>, cfg: &Config, frame: Rect, native_blur: bool) {
     let r = frame.inset(cfg.inset as f32);
+    let bounds = BoxRect::new(r.x, r.y, r.w, r.h);
     let accent = Accent::new(cfg);
-    let gradient = move |alpha| accent.diagonal((r.w, r.h), 0.5, 1., alpha);
     let width = (cfg.border as f32).min(r.w.min(r.h) / 2.);
     let radius = (cfg.corner as f32 + width / 2.).min(r.w.min(r.h) / 2.);
-    // The full-screen overlay has an AppKit HUD material below it. In the
-    // inspector and on other platforms use its translucent neutral tint.
-    let material = if cfg.blur && !native_blur {
-        if cfg.dark {
-            rgba(0x110e0858)
+    // Use AppKit's HUD material on the live macOS overlay and a translucent
+    // tint in the inspector and on desktops without that backdrop.
+    if cfg.blur && !native_blur {
+        let material = if cfg.dark {
+            Color::hex(0x110e08).alpha(88. / 255.)
         } else {
-            rgba(0xffffff88)
-        }
-    } else {
-        rgba(0)
-    };
-    let mut panel = div()
-        .absolute()
-        .top(px(r.y))
-        .left(px(r.x))
-        .w(px(r.w))
-        .h(px(r.h))
-        .rounded(px(radius))
-        .bg(material)
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(radius))
-                .bg(gradient(cfg.opacity as f32 / 100.))
-                .border_1()
-                .border_color(rgba(if cfg.dark { 0xffffff0d } else { 0x0000000d })),
-        );
-    if width == 0. {
-        return panel;
+            Color::hex(0xffffff).alpha(136. / 255.)
+        };
+        p.rounded(bounds, radius, material);
     }
-    panel = panel.child(
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, w, _| {
-                let mut path = PathBuilder::fill();
-                for inset in [0., width] {
-                    let radius = (radius - inset)
-                        .max(0.)
-                        .min((r.w.min(r.h) / 2. - inset).max(0.));
-                    for step in 0..=4 * 17 {
-                        let index = if inset > 0. { 4 * 17 - step } else { step };
-                        let corner = (index / 17) % 4;
-                        let angle = (corner as f32 - 1. + (index % 17) as f32 / 16.)
-                            * std::f32::consts::FRAC_PI_2;
-                        let x = if corner <= 1 {
-                            r.w - inset - radius
-                        } else {
-                            inset + radius
-                        };
-                        let y = if corner == 0 || corner == 3 {
-                            inset + radius
-                        } else {
-                            r.h - inset - radius
-                        };
-                        let pos = bounds.origin
-                            + point(px(x + radius * angle.cos()), px(y + radius * angle.sin()));
-                        if step == 0 {
-                            path.move_to(pos)
-                        } else {
-                            path.line_to(pos)
-                        }
-                    }
-                    path.close();
-                }
-                if let Ok(p) = path.build() {
-                    w.paint_path(p, gradient(1.));
-                }
-            },
-        )
-        .size_full(),
-    );
-    panel
+    let mut path = Path::new();
+    if cfg.opacity > 0 {
+        path.rounded_rect(bounds, radius);
+        accent.fill(p, &path, bounds, cfg.opacity as f32 / 100.);
+    }
+    if width < 1. {
+        border(&mut path, bounds, radius, 1.);
+        let color = Color::hex(if cfg.dark { 0xffffff } else { 0 });
+        p.fill_path(&path, FillRule::EvenOdd, color.alpha(0.05));
+    }
+    if width > 0. {
+        border(&mut path, bounds, radius, width);
+        accent.fill(p, &path, bounds, 1.);
+    }
 }
 
 pub struct Overlay {
@@ -470,31 +426,99 @@ pub struct Overlay {
     #[cfg(target_os = "macos")]
     material: Option<crate::material::Material>,
     config: Config,
+    mounted: bool,
     pub error: Option<String>,
 }
 
 impl Overlay {
-    pub fn cadence(&self) -> Cadence {
-        self.refresh.cadence.clone()
-    }
-
-    pub fn set_visual(&mut self, visual: Visual, cx: &mut Context<Self>) {
-        // A sleeping display link can resume several milliseconds after input.
-        // Start both transitions at the input, so the first frame already moves.
-        self.changed = Instant::now();
-        self.visual = visual;
-        // A faster desktop clock must not insert extra paints between two
-        // deadlines of a slower output. Keep the latest input for that tick.
-        if !self.refresh.pending() {
-            cx.notify();
+    pub fn new(visual: Visual, config: Config) -> Self {
+        let now = Instant::now();
+        Self {
+            visual,
+            motion: None,
+            ring_motion: None,
+            refresh: Refresh::new(visual.screen),
+            entrance: Entrance::new(now),
+            changed: now,
+            #[cfg(target_os = "macos")]
+            material: None,
+            config,
+            mounted: false,
+            error: None,
         }
     }
-}
-impl Render for Overlay {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+
+    pub fn options(&self) -> cpui::Options {
+        let s = self.visual.screen;
+        #[cfg(target_os = "windows")]
+        let scale = platform::refresh::scale(s);
+        #[cfg(not(target_os = "windows"))]
+        let scale = 1.;
+        cpui::Options::new("Xoop")
+            .size(s.w / scale, s.h / scale)
+            .position(s.x, s.y)
+            .resizable(false)
+            .decorations(false)
+            .always_on_top(true)
+            .focused(false)
+            .transparent(true)
+            .skip_taskbar(true)
+            .click_through(true)
+    }
+
+    pub fn pointer_interval(&self) -> Duration {
+        self.refresh.cadence.pointer_interval()
+    }
+
+    pub fn set_visual(&mut self, visual: Visual) {
+        if self.visual != visual {
+            self.changed = Instant::now();
+            self.visual = visual;
+        }
+    }
+
+    fn mount(&mut self, ui: &Ui<'_>) -> anyhow::Result<()> {
+        let handle = ui.window_handle()?.as_raw();
+        platform::overlay(handle, self.visual.screen)?;
+        #[cfg(target_os = "macos")]
+        {
+            if ui.window() == cpui::Window::MAIN {
+                // Standalone --preview has no interactive window or Dock tile.
+                use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+                if let Some(mtm) = objc2::MainThreadMarker::new() {
+                    NSApplication::sharedApplication(mtm)
+                        .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+                }
+            }
+            if self.config.blur {
+                self.material = crate::material::Material::new(handle);
+                if self.config.opacity == 0
+                    && self.config.border == 0
+                    && let Some(material) = &self.material
+                {
+                    material.outline(self.config.dark);
+                }
+            }
+            if platform::reduce_motion() {
+                self.config.animation = 4;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui<'_>) {
+        if !self.mounted {
+            self.mounted = true;
+            if let Err(e) = self.mount(ui) {
+                self.error = Some(e.to_string());
+                ui.close_window();
+                return;
+            }
+        }
         // Opening, sector and preview use one timestamp and request at most
         // one follow-up frame, even when all three transitions are active.
-        let now = Instant::now();
+        let wake = Instant::now();
+        let now = self.refresh.frame_time(wake, self.changed);
         let opened = self.entrance.start;
         self.entrance.begin_frame(now, &self.refresh.cadence);
         if self.entrance.start != opened && self.changed == opened {
@@ -508,9 +532,8 @@ impl Render for Overlay {
         let scale = if cfg!(target_os = "macos") {
             1.
         } else {
-            window.scale_factor()
+            ui.scale_factor()
         };
-        let mut view = div().relative().size_full().overflow_hidden();
         let frame = v.frame.filter(|_| self.config.preview || !v.ring).map(|f| {
             let dest = Rect::new(
                 (f.x - v.screen.x) / scale,
@@ -540,126 +563,230 @@ impl Render for Overlay {
                 v.screen.h,
             );
         }
-        if let Some(frame) = frame {
-            #[cfg(target_os = "macos")]
-            let native_blur = self.material.is_some();
-            #[cfg(not(target_os = "macos"))]
-            let native_blur = false;
-            view = view.child(preview_panel(&self.config, frame, native_blur));
-        } else {
-            self.motion = None;
-        }
-        if self.config.radial && v.ring {
-            let at = (
-                (v.anchor.0 - v.screen.x) / scale,
-                (v.anchor.1 - v.screen.y) / scale,
-            );
-            let elapsed = now.duration_since(self.entrance.start);
-            let appearance = if self.config.animation < 4 && !cx.reduce_motion() {
-                let t = (elapsed + self.refresh.cadence.lead()).as_secs_f32();
-                moving |= t < 0.1;
-                Appearance::opening(t)
+
+        ui.row().fill().children(|ui| {
+            if let Some(frame) = frame {
+                #[cfg(target_os = "macos")]
+                let native_blur = self.material.is_some();
+                #[cfg(not(target_os = "macos"))]
+                let native_blur = false;
+                // With only the native blur and its hairline, the preview
+                // animates entirely in AppKit. Keep CPUI damage local to
+                // the 192 pt wheel even on a full-screen preview.
+                if !native_blur || self.config.opacity != 0 || self.config.border != 0 {
+                    canvas(ui, frame, |p, local| {
+                        preview_panel(p, &self.config, local, native_blur)
+                    });
+                }
             } else {
-                Appearance::SHOWN
-            };
-            let (ring, turning) = draw_ring(
-                &self.config,
-                v.choice,
-                at,
-                appearance,
-                &mut self.ring_motion,
-                self.changed,
-                now,
-            );
-            moving |= turning;
-            view = view.child(ring);
-        } else {
-            self.ring_motion = None;
-        }
-        self.refresh.request(moving, now, window, cx);
-        view
+                self.motion = None;
+            }
+            if self.config.radial && v.ring {
+                let x = (v.anchor.0 - v.screen.x) / scale;
+                let y = (v.anchor.1 - v.screen.y) / scale;
+                let elapsed = now.duration_since(self.entrance.start);
+                let appearance = if self.config.animation < 4 {
+                    let t = (elapsed + self.refresh.cadence.lead()).as_secs_f32();
+                    moving |= t < 0.1;
+                    Appearance::opening(t)
+                } else {
+                    Appearance::SHOWN
+                };
+                let (ring, turning) = draw_ring(
+                    &self.config,
+                    v.choice,
+                    appearance,
+                    &mut self.ring_motion,
+                    self.changed,
+                    now,
+                );
+                moving |= turning;
+                ring.show(ui, (x, y));
+            } else {
+                self.ring_motion = None;
+            }
+        });
+        self.refresh.request(moving, wake, ui);
     }
 }
 
-pub async fn show(visual: Visual, cfg: Config, cx: &mut AsyncApp) -> Result<WindowHandle<Overlay>> {
-    let s = visual.screen;
-    #[cfg(target_os = "macos")]
-    let display = platform::overlay_display(s).and_then(|id| cx.update(|cx| cx.find_display(id)));
-    #[cfg(target_os = "windows")]
-    let display =
-        platform::refresh::overlay_display(s).and_then(|id| cx.update(|cx| cx.find_display(id)));
-    #[cfg(target_os = "linux")]
-    let display: Option<std::rc::Rc<dyn PlatformDisplay>> = None;
-    // MacDisplay bounds are screen-relative, WindowsDisplay bounds are in
-    // target-DPI logical pixels. Native positioning below still uses global s.
-    let bounds = display
-        .as_ref()
-        .map(|display| display.bounds())
-        .unwrap_or_else(|| Bounds::new(point(px(s.x), px(s.y)), size(px(s.w), px(s.h))));
-    let options = WindowOptions {
-        display_id: display.map(|display| display.id()),
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: None,
-        focus: false,
-        // The global mouse listener bypasses GPUI's input rate detector.
-        // A non-activating popup would otherwise be paced at just 30 Hz.
-        inactive_frame_interval: None,
-        // Follow the system display clock during this short interaction,
-        // without imposing GPUI's additional 30/60 Hz policy on the popup.
-        low_power_frame_interval: None,
-        thermal_frame_interval: None,
-        show: true,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        kind: WindowKind::PopUp,
-        window_background: WindowBackgroundAppearance::Transparent,
-        ..Default::default()
-    };
-    let win = cx
-        .update(|cx| {
-            cx.open_window(options, move |w, cx| {
-                // The raw view is borrowed synchronously for the life of this GPUI window.
-                let error = HasWindowHandle::window_handle(&*w)
-                    .map_err(|e| anyhow::anyhow!("{e}"))
-                    .and_then(|h| platform::overlay(h.as_raw(), s))
-                    .err()
-                    .map(|e| e.to_string());
-                #[cfg(target_os = "macos")]
-                let material = if cfg.blur {
-                    HasWindowHandle::window_handle(&*w)
-                        .ok()
-                        .and_then(|h| crate::material::Material::new(h.as_raw()))
-                } else {
-                    None
-                };
-                let opened = Instant::now();
-                cx.new(|cx| Overlay {
-                    refresh: Refresh::new(s, w, cx),
-                    ring_motion: None,
-                    entrance: Entrance::new(opened),
-                    changed: opened,
-                    motion: None,
-                    #[cfg(target_os = "macos")]
-                    material,
-                    visual,
-                    config: cfg,
-                    error,
-                })
-            })
-        })
-        .await?;
-    if let Some(e) = win.read_with(cx, |v, _| v.error.clone())? {
-        win.update(cx, |_, w, _| w.remove_window())?;
-        anyhow::bail!(e);
-    }
-    Ok(win)
+// Use integer canvas bounds so the artwork inside keeps its fractional
+// screen position, including when the pointer lies at a monitor edge.
+fn canvas(ui: &mut Ui<'_>, frame: Rect, paint: impl FnOnce(&mut Painter<'_>, Rect)) {
+    let (x, y) = (frame.x.floor(), frame.y.floor());
+    let local = Rect::new(frame.x - x, frame.y - y, frame.w, frame.h);
+    let (w, h) = ((local.x + local.w).ceil(), (local.y + local.h).ceil());
+    let style = Style::row().absolute().left(x).top(y).size(w, h);
+    ui.container(style).children(|ui| {
+        ui.canvas(w, h)
+            .pointer_events_none()
+            .paint(|p| paint(p, local));
+    });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Accent, Choice, Config, Selection, contour, ring_selection};
+    use super::{
+        Accent, Choice, Config, Overlay, Rect, Selection, Visual, contour, ring_selection,
+    };
     use crate::layout::Action;
+
+    #[test]
+    fn preview_gradient_tracks_the_diagonal_in_srgb() {
+        struct TestPreview(Config);
+        impl cpui::App for TestPreview {
+            fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+                super::canvas(ui, Rect::new(0., 0., 200., 100.), |p, frame| {
+                    super::preview(p, &self.0, frame);
+                });
+            }
+        }
+        let mut app = TestPreview(Config {
+            blur: false,
+            inset: 0,
+            border: 0,
+            opacity: 100,
+            gradient: true,
+            system_accent: false,
+            custom_colors: [Some(0xff0000), Some(0x0000ff)],
+            ..Config::default()
+        });
+        let mut target = cpui::Offscreen::new_transparent(200., 100., 1.).unwrap();
+        let mut context = cpui::Context::new(cpui::Theme::dark());
+        context.frame(&mut target, &mut app);
+        // Pixel centers with the same projection on (200, 100) have equal color.
+        // A red-to-blue ramp is purple #800080 at the midpoint.
+        for (x, y, blue) in [
+            (100, 50, 128u8),
+            (115, 20, 128),
+            (85, 80, 128),
+            (50, 25, 64),
+        ] {
+            let pixel = target.snapshot().pixels[y * 200 + x];
+            assert!((pixel as u8).abs_diff(blue) <= 2, "{x},{y}: {pixel:08x}");
+            assert!(((pixel >> 16) as u8).abs_diff(255 - blue) <= 2);
+        }
+    }
+
+    #[test]
+    fn action_symbols_render_in_the_cutout_and_clear_on_switch() {
+        struct TestRing(super::Ring);
+        impl cpui::App for TestRing {
+            fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+                ui.row().fill().children(|ui| self.0.show(ui, (90., 100.)));
+            }
+        }
+
+        let cfg = Config {
+            animation: 4,
+            system_accent: false,
+            gradient: false,
+            custom_colors: [Some(0xff0000), None],
+            ..Config::default()
+        };
+        let ring = |action| {
+            let mut choice = Choice::default();
+            choice.keyboard(action, false);
+            super::ring(&cfg, choice, &mut None, std::time::Instant::now()).0
+        };
+        let mut app = TestRing(ring(Action::Next));
+        #[cfg(target_os = "macos")]
+        assert!(matches!(app.0.symbol, Some(super::Symbol::Native(_))));
+        #[cfg(not(target_os = "macos"))]
+        assert!(matches!(app.0.symbol, Some(super::Symbol::Vector(_))));
+        let mut target = cpui::Offscreen::new_transparent(200., 200., 2.).unwrap();
+        let mut ctx = cpui::Context::new(cpui::Theme::dark());
+        let marked = |target: &cpui::Offscreen| {
+            let frame = target.snapshot();
+            frame
+                .pixels
+                .chunks_exact(frame.width as usize)
+                .skip(176)
+                .take(48)
+                .flat_map(|row| &row[156..204])
+                .any(|&pixel| pixel >> 24 > 128 && (pixel >> 16) & 255 > 128)
+        };
+        ctx.frame(&mut target, &mut app);
+        assert!(marked(&target));
+        app.0 = ring(Action::Right);
+        ctx.frame(&mut target, &mut app);
+        assert!(!marked(&target));
+    }
+
+    #[test]
+    fn transparent_popup_paints_the_selected_wedge_and_inset_preview() {
+        struct TestOverlay(Overlay);
+        impl cpui::App for TestOverlay {
+            fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+                self.0.ui(ui);
+            }
+        }
+
+        // Model a screen to the left of the primary, with a different origin.
+        let cfg = Config {
+            animation: 4,
+            gradient: false,
+            system_accent: false,
+            custom_colors: [Some(0xff0000), None],
+            blur: false,
+            border: 3,
+            opacity: 25,
+            ..Config::default()
+        };
+        let mut visual = Visual {
+            screen: Rect::new(-320., 60., 320., 220.),
+            anchor: (-210., 170.),
+            choice: Choice::default(),
+            frame: Some(Rect::new(-120., 60., 120., 220.)),
+            ring: true,
+            corner: 10.,
+        };
+        visual.choice.keyboard(Action::Right, false);
+        let mut overlay = Overlay::new(visual, cfg);
+        let options = overlay.options();
+        assert!(options.click_through && options.transparent && options.always_on_top);
+        assert!(!options.focused && !options.decorations && options.skip_taskbar);
+        overlay.mounted = true; // Offscreen rendering has no OS window handle.
+        let mut app = TestOverlay(overlay);
+        let mut target = cpui::Offscreen::new_transparent(320., 220., 1.).unwrap();
+        let mut context = cpui::Context::new(cpui::Theme::dark());
+        context.frame(&mut target, &mut app);
+        let pixel = |x: usize, y: usize| target.snapshot().pixels[y * 320 + x];
+        assert_eq!(pixel(110, 110), 0);
+        assert_eq!(pixel(155, 110), 0xffff0000);
+        assert_ne!(pixel(65, 110), 0xffff0000);
+        assert_eq!(pixel(205, 110), 0);
+        assert_eq!(pixel(211, 110), 0xffff0000);
+        assert!((60..=65).contains(&(pixel(250, 110) >> 24)));
+        assert_eq!(context.frame(&mut target, &mut app).damaged, 0.);
+
+        visual.choice.keyboard(Action::Left, false);
+        visual.frame = None;
+        app.0.set_visual(visual);
+        context.frame(&mut target, &mut app);
+        assert_eq!(target.snapshot().pixels[110 * 320 + 65], 0xffff0000);
+        assert_eq!(target.snapshot().pixels[110 * 320 + 211], 0);
+
+        // Moving the anchor to a screen edge clips the wheel. The sector
+        // must still sample its original position in the whole-ring gradient.
+        app.0.config.gradient = true;
+        app.0.config.custom_colors = [Some(0xff0000), Some(0x0000ff)];
+        visual.anchor.0 = -4.;
+        app.0.set_visual(visual);
+        context.frame(&mut target, &mut app);
+        let left = target.snapshot().pixels[110 * 320 + 271];
+        assert_eq!(left >> 24, 255);
+        assert!((left >> 16) & 255 > left & 255);
+        visual.anchor.0 = -316.;
+        visual.choice.keyboard(Action::Right, false);
+        app.0.set_visual(visual);
+        context.frame(&mut target, &mut app);
+        let right = target.snapshot().pixels[110 * 320 + 49];
+        assert_eq!(right >> 24, 255);
+        assert!((right >> 16) & 255 < right & 255);
+        assert_eq!(target.snapshot().pixels[110 * 320 + 271], 0);
+    }
+
     #[test]
     fn a_center_action_fills_the_ring_but_an_explicit_sector_takes_priority() {
         let mut cfg = Config::default();
@@ -700,8 +827,8 @@ mod tests {
         assert!((system.end.b - system.start.b / 2.).abs() < 0.004);
         cfg.system_accent = false;
         let custom = Accent::new(&cfg);
-        assert_eq!(custom.start, gpui::rgb(0x102030));
-        assert_eq!(custom.end, gpui::rgb(0xabcdef));
+        assert_eq!(custom.start, cpui::Color::hex(0x102030));
+        assert_eq!(custom.end, cpui::Color::hex(0xabcdef));
         cfg.gradient = false;
         assert_eq!(Accent::new(&cfg).end, custom.start);
     }

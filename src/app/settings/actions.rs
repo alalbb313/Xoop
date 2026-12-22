@@ -5,20 +5,6 @@ use crate::i18n::tr;
 struct DraggedBinding {
     index: usize,
     cycle: bool,
-    label: String,
-}
-
-impl Render for DraggedBinding {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        center()
-            .h(px(32.))
-            .px(px(12.))
-            .rounded(px(9.))
-            .bg(rgba(0x505054d0))
-            .text_color(white())
-            .text_size(px(13.))
-            .child(self.label.clone())
-    }
 }
 
 fn remove_bindings(bindings: &mut Vec<Binding>, selected: &std::collections::BTreeSet<usize>) {
@@ -174,7 +160,7 @@ fn record_trigger(selection: &mut String, name: &str) -> bool {
     true
 }
 
-// GPUI reports a modifier family. The platform backend identifies its side.
+// CPUI reports a modifier family. The platform backend identifies its side.
 fn held_triggers(
     mods: Modifiers,
     down: impl Fn(&str) -> bool,
@@ -237,30 +223,6 @@ impl WindowsTrigger {
         keys.into_iter()
             .filter(|&key| !(key == "left-control" && self.altgr))
             .all(|key| record_trigger(selection, key))
-    }
-
-    // GPUI coalesces modifier changes within a family. While recording, also
-    // check for a second physical side of each already recorded modifier.
-    pub(super) fn record_other_sides(
-        &self,
-        selection: &mut String,
-        down: impl Fn(&str) -> bool,
-    ) -> bool {
-        for &(name, _) in TRIGGERS {
-            if name == "left-control" && self.altgr {
-                continue;
-            }
-            if let Some(family) = crate::config::trigger_modifier(name)
-                && selection
-                    .split('+')
-                    .any(|k| k != name && crate::config::trigger_modifier(k) == Some(family))
-                && down(name)
-                && !record_trigger(selection, name)
-            {
-                return false;
-            }
-        }
-        true
     }
 }
 
@@ -346,14 +308,10 @@ impl Settings {
         } else {
             Self::binding_label(&self.cfg.bindings[index])
         };
-        let drag = DraggedBinding {
-            index,
-            cycle,
-            label: label.to_owned(),
-        };
+        let drag = DraggedBinding { index, cycle };
         let highlight = self.accent().alpha(0.18);
-        row.on_drag(drag, |item, _, _, cx| cx.new(|_| item.clone()))
-            .drag_over::<DraggedBinding>(move |d, _, _, _| d.bg(highlight))
+        row.on_drag(drag, label)
+            .drag_over(highlight)
             .on_drop(cx.listener(move |s, item: &DraggedBinding, _, cx| {
                 if item.cycle != cycle {
                     return;
@@ -705,7 +663,6 @@ impl Settings {
         }
     }
     pub(super) fn close(&mut self) {
-        #[cfg(target_os = "windows")]
         if self.ui.sheet == Some(Sheet::Trigger) {
             self.ui.recorder = Default::default();
         }
@@ -867,6 +824,28 @@ impl Settings {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn record_modifier_edge(
+        &mut self,
+        key: &str,
+        down: bool,
+        mods: Modifiers,
+        cx: &mut Cx,
+    ) {
+        if self.ui.sheet != Some(Sheet::Trigger) {
+            return;
+        }
+        if down {
+            if !record_trigger(&mut self.ui.query, key) {
+                self.close();
+                self.open(Sheet::Message("触发键最多只能使用 5 个修饰键。"));
+            }
+            cx.notify();
+        } else if !mods.modified() {
+            self.commit_trigger(cx);
+        }
+    }
+
     pub(super) fn modifiers_changed(
         &mut self,
         event: &ModifiersChangedEvent,
@@ -883,23 +862,19 @@ impl Settings {
         }
         #[cfg(target_os = "windows")]
         {
-            // Read the same queued key state as GPUI. An asynchronous poll can
-            // already see key-up while we're still handling a short key-down.
             let time = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetMessageTime() };
-            if !self.ui.recorder.trigger.record(
-                &mut self.ui.query,
-                mods,
-                time,
-                platform::recording_key_down,
-            ) {
+            if !self
+                .ui
+                .recorder
+                .trigger
+                .record(&mut self.ui.query, mods, time, |name| event.pressed(name))
+            {
                 self.reject_trigger();
             }
             cx.notify();
         }
         #[cfg(not(target_os = "windows"))]
-        for name in held_triggers(mods, |name| {
-            platform::poll(name, &[]).is_ok_and(|state| state.trigger)
-        }) {
+        for name in held_triggers(mods, |name| event.pressed(name)) {
             if !record_trigger(&mut self.ui.query, name) {
                 self.open(Sheet::Message("触发键最多只能使用 5 个修饰键。"));
                 cx.notify();
@@ -912,6 +887,30 @@ impl Settings {
     pub(super) fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         if self.recorder_key(e, cx) {
             return;
+        }
+        let m = e.keystroke.modifiers;
+        let primary = if cfg!(target_os = "macos") {
+            m.platform && !m.control
+        } else {
+            m.control && !m.platform
+        };
+        if self.ui.sheet != Some(Sheet::Trigger) && !m.alt && !m.shift && primary {
+            match e.keystroke.key.as_str() {
+                "q" => {
+                    cx.quit();
+                    return;
+                }
+                "m" => {
+                    w.minimize_window();
+                    return;
+                }
+                #[cfg(target_os = "macos")]
+                "w" if !self.demo => {
+                    status::close_settings(self.cfg.show_dock);
+                    return;
+                }
+                _ => {}
+            }
         }
         if self.picker_key(e, w, cx) || self.cycle_key(e, w, cx) {
             return;
@@ -989,15 +988,16 @@ impl Settings {
                         self.ui.query.pop();
                     }
                     "v" if mods.platform || mods.control => {
-                        if let Some(value) = cx.read_from_clipboard().and_then(|v| v.text()) {
+                        if let Some(value) = cx.paste.clone() {
                             self.ui.query.extend(value.trim().chars().take(200));
                         }
                     }
+                    // A shortcut without committed text can be a dead key
+                    // or text CPUI is replaying after an edit. Never append
+                    // the physical key name as a second character.
                     _ if self.ui.query.len() < 200 => {
                         if let Some(text) = &e.keystroke.key_char {
                             self.ui.query.push_str(text)
-                        } else if k.len() == 1 {
-                            self.ui.query.push_str(k)
                         }
                     }
                     _ => {}
@@ -1110,7 +1110,7 @@ mod tests {
                     assert!(recorder.record(&mut selection, mods, time, |k| k == name));
                     assert_eq!(selection, name);
                 }
-                assert!(recorder.record_other_sides(&mut selection, |k| sides.contains(&k)));
+                assert!(recorder.record(&mut selection, mods, 25, |k| sides.contains(&k)));
                 assert_eq!(selection.split('+').count(), 2);
                 assert!(
                     sides
@@ -1148,7 +1148,10 @@ mod tests {
         );
         assert_eq!(selection.split('+').count(), 5);
         assert!(crate::config::valid_trigger(&selection));
-        assert!(!recorder.record_other_sides(&mut selection, |key| key == "right-control"));
+        assert!(
+            !recorder.record(&mut selection, Modifiers::control(), 45, |key| key
+                == "right-control")
+        );
         assert!(!recorder.record(&mut selection, all, 50, |_| true));
         assert_eq!(selection.split('+').count(), 5);
     }
@@ -1212,6 +1215,44 @@ mod tests {
             super::move_selection(0, &mut rows, &mut anchor, true, false, false),
             None
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn local_trigger_edges_between_frames_keep_sides_and_commit_only_on_release() {
+        use super::{App, Settings, Sheet};
+        use crate::platform::recorded_modifier;
+        use std::{cell::RefCell, rc::Rc};
+
+        let owner = Rc::new(RefCell::new(Settings::new(Config::default(), true)));
+        let executor = Rc::new(async_executor::LocalExecutor::new());
+        let mut cx = App::new(&owner, &executor);
+        let mut s = owner.borrow_mut();
+        let old = s.cfg.trigger.clone();
+        s.open(Sheet::Trigger);
+        let shift = Modifiers::shift();
+        let both = Modifiers {
+            platform: true,
+            ..shift
+        };
+        for (code, flags, mods) in [
+            (60, 0x20004, shift),
+            (55, 0x12000c, both),
+            (55, 0x20004, shift),
+        ] {
+            let (key, down) = recorded_modifier(code, flags).unwrap();
+            s.record_modifier_edge(key, down, mods, &mut cx);
+            assert_eq!(s.cfg.trigger, old);
+        }
+        assert_eq!(s.ui.query, "right-shift+left-command");
+        let (key, down) = recorded_modifier(60, 0).unwrap();
+        s.record_modifier_edge(key, down, Modifiers::default(), &mut cx);
+        assert_eq!(s.cfg.trigger, "right-shift+left-command");
+        assert!(s.ui.sheet.is_none());
+        // Navigation keys can carry Fn without any physical Fn press.
+        assert_eq!(recorded_modifier(123, 0x800000), None);
+        assert_eq!(recorded_modifier(63, 0x800000), Some(("fn", true)));
+        assert_eq!(recorded_modifier(63, 0), Some(("fn", false)));
     }
 
     #[cfg(target_os = "macos")]

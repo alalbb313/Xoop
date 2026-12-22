@@ -7,8 +7,14 @@ use crate::{
     overlay::{self, Overlay},
     platform,
 };
-use gpui::{prelude::*, *};
+mod runtime;
+mod view;
+#[cfg(test)]
+mod visual_tests;
+use async_executor::Task;
+use runtime::*;
 use std::{sync::Arc, time::Duration};
+use view::*;
 
 #[cfg(not(target_os = "macos"))]
 mod login;
@@ -20,10 +26,6 @@ mod status;
 use settings::{Page, Slider};
 #[cfg(target_os = "macos")]
 use status::login_item;
-
-actions!(xoop_app, [Quit, Minimize, CheckForUpdates]);
-#[cfg(target_os = "macos")]
-actions!(xoop_app, [CloseSettings]);
 
 // Keep the signed macOS application identity used by previous installations.
 #[cfg(target_os = "macos")]
@@ -43,21 +45,6 @@ pub enum Launch {
     Normal,
     Demo,
     Login,
-}
-
-fn app_menu_labels() -> [&'static str; 3] {
-    [tr(CHECK_FOR_UPDATES), tr("最小化"), tr("退出 Xoop")]
-}
-
-fn update_app_menu(cx: &App) {
-    let [check, minimize, quit] = app_menu_labels();
-    cx.set_menus([Menu::new("Xoop").items([
-        MenuItem::action(check, CheckForUpdates),
-        MenuItem::separator(),
-        MenuItem::action(minimize, Minimize),
-        MenuItem::separator(),
-        MenuItem::action(quit, Quit),
-    ])]);
 }
 
 pub fn launch(cfg: Config, launch: Launch) {
@@ -86,116 +73,11 @@ pub fn launch(cfg: Config, launch: Launch) {
         }
         eprintln!("常驻命令接口启动失败 • {e:#}");
     }
-    let app = gpui_platform::application();
-    if !demo {
-        #[cfg(target_os = "macos")]
-        app.on_reopen(|_| status::show_settings());
-        app.on_open_urls(move |urls| {
-            for url in urls {
-                let _ = tx.send(crate::ipc::Job::url(url));
-            }
-        });
-    }
-    app.with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx| {
-            cx.set_app_identity(APP_ID, "Xoop");
-            cx.on_action(|_: &Quit, cx| cx.quit());
-            #[cfg(target_os = "macos")]
-            if !demo {
-                cx.bind_keys([KeyBinding::new("cmd-w", CloseSettings, None)]);
-                cx.on_action(|_: &CloseSettings, cx| status::close_settings(cx));
-            }
-            cx.bind_keys([
-                KeyBinding::new(
-                    if cfg!(target_os = "macos") {
-                        "cmd-q"
-                    } else {
-                        "ctrl-q"
-                    },
-                    Quit,
-                    None,
-                ),
-                KeyBinding::new(
-                    if cfg!(target_os = "macos") {
-                        "cmd-m"
-                    } else {
-                        "ctrl-m"
-                    },
-                    Minimize,
-                    None,
-                ),
-            ]);
-            update_app_menu(cx);
-            let bounds = Bounds::centered(
-                None,
-                size(
-                    px(if cfg.inspector {
-                        settings::WIDTH
-                    } else {
-                        settings::RAIL
-                    }),
-                    px(652.),
-                ),
-                cx,
-            );
-            let options = WindowOptions {
-                focus: !login,
-                show: !(login && cfg!(target_os = "windows")),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Xoop".into()),
-                    appears_transparent: cfg!(target_os = "macos"),
-                    traffic_light_position: Some(point(px(19.), px(18.))),
-                }),
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(settings::RAIL), px(546.))),
-                // X11 supports transparency but GPUI cannot request a compositor blur there.
-                window_background: if cfg!(target_os = "linux") {
-                    WindowBackgroundAppearance::Opaque
-                } else {
-                    WindowBackgroundAppearance::Blurred
-                },
-                app_id: Some(APP_ID.into()),
-                ..Default::default()
-            };
-            let open = cx.open_window(options, move |w, cx| {
-                if !login {
-                    cx.activate(true);
-                }
-                let settings = cx.new(|cx| Settings::new(cfg, demo, jobs, w, cx));
-                #[cfg(target_os = "windows")]
-                if login
-                    && settings
-                        .read(cx)
-                        .tray
-                        .as_ref()
-                        .is_none_or(|t| !t.is_available())
-                {
-                    // Keep the settings window accessible when Explorer isn't ready.
-                    w.activate_window();
-                }
-                #[cfg(target_os = "linux")]
-                if login {
-                    w.minimize_window();
-                }
-                let view = settings.downgrade();
-                cx.on_action(move |_: &CheckForUpdates, cx| {
-                    let _ = view.update(cx, |s, cx| s.check_updates(cx));
-                });
-                settings
-            });
-            cx.spawn(async move |cx| {
-                if let Err(e) = open.await {
-                    eprintln!("Xoop 启动失败 • {e:#}");
-                    cx.update(|cx| cx.quit());
-                }
-            })
-            .detach();
-        });
+    runtime::run(cfg, launch, jobs, tx);
 }
 
 struct Settings {
     cfg: Config,
-    focus: FocusHandle,
     active: bool,
     demo: bool,
     engine: Engine,
@@ -219,21 +101,12 @@ struct Settings {
 }
 
 impl Settings {
-    fn sync_language(&self, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
-        let previous = app_menu_labels();
+    fn sync_language(&self, cx: &mut App) {
         if !crate::i18n::apply(self.cfg.language) {
             return;
         }
-        #[cfg(not(target_os = "macos"))]
-        update_app_menu(cx);
         #[cfg(target_os = "macos")]
-        {
-            if status::relabel_app_menu(previous).is_none() {
-                update_app_menu(cx);
-            }
-            status::update_menu();
-        }
+        status::update_menu();
         #[cfg(target_os = "linux")]
         if let Some(tx) = &self.tray_events {
             let _ = tx.try_send(platform::TrayEvent::Language);
@@ -242,7 +115,7 @@ impl Settings {
         cx.notify();
     }
 
-    fn refresh_permission(&mut self, cx: &mut Context<Self>) {
+    fn refresh_permission(&mut self, cx: &mut App) {
         let ready = self.demo || platform::status().is_ok();
         if self.ready != ready {
             self.ready = ready;
@@ -253,91 +126,21 @@ impl Settings {
         }
     }
 
-    fn new(
-        cfg: Config,
-        demo: bool,
-        jobs: std::sync::mpsc::Receiver<crate::ipc::Job>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let cfg = {
-            let mut cfg = cfg;
-            if !demo {
-                cfg.launch_at_login = login_item(None).unwrap_or(false);
-            }
-            cfg
-        };
-        let focus = cx.focus_handle();
-        focus.focus(w, cx);
-        cx.observe_window_activation(w, |s, w, cx| {
-            s.active = w.is_window_active();
-            s.held.clear();
-            s.cancel_recording();
-            if s.active {
-                s.refresh_permission(cx);
-                if s.cfg.language.is_system() {
-                    s.sync_language(cx);
-                }
-                #[cfg(not(target_os = "windows"))]
-                {
-                    s.monitor = None;
-                }
-                // Windows decides whether to preview at key-down. Keep both
-                // hooks installed across focus changes so the first press lands.
-                #[cfg(target_os = "windows")]
-                if let Some(m) = s.monitor.as_mut() {
-                    m.cancel();
-                }
-                s.engine.suspend();
-            }
-            cx.notify();
-        })
-        .detach();
-        cx.on_app_quit(|s, _| {
-            s.monitor = None;
-            s.engine.restore_all();
-            #[cfg(target_os = "windows")]
-            {
-                s.tray = None;
-                platform::restore_fullscreen();
-            }
-            async {}
-        })
-        .detach();
-        #[cfg(target_os = "linux")]
-        let tray_events = (!demo).then(|| Self::install_tray(w, cx));
+    fn new(mut cfg: Config, demo: bool) -> Self {
         if !demo {
-            #[cfg(target_os = "macos")]
-            if let Err(e) = status::install(w, cx) {
-                eprintln!("菜单栏不可用 • {e}");
-            }
-            #[cfg(target_os = "macos")]
-            status::appearance(&cfg, cx);
-            Self::listen(jobs, cx);
+            cfg.launch_at_login = login_item(None).unwrap_or(false);
         }
         let mut choice = Choice::default();
-        Self::preview_clock(cx);
         choice.pointer(Some(0), false, false, &cfg);
         let ready = demo || platform::status().is_ok();
-        #[cfg(target_os = "windows")]
-        if let Err(e) = platform::set_app_icon(w, cfg.icon) {
-            eprintln!("无法设置窗口图标 • {e:#}");
-        }
         Self {
-            focus,
-            active: w.is_window_active(),
+            active: false,
             engine: Engine::default(),
             monitor: None,
             #[cfg(target_os = "linux")]
-            tray_events,
+            tray_events: None,
             #[cfg(target_os = "windows")]
-            tray: if demo {
-                None
-            } else {
-                platform::Tray::install(w)
-                    .inspect_err(|e| eprintln!("系统托盘不可用 • {e:#}"))
-                    .ok()
-            },
+            tray: None,
             login_enabled: cfg.launch_at_login,
             #[cfg(target_os = "macos")]
             appearance: (cfg.show_dock, cfg.icon, cfg.hide_menu_bar_icon),
@@ -355,32 +158,37 @@ impl Settings {
         }
     }
 
+    fn activation(&mut self, active: bool, cx: &mut App) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        self.held.clear();
+        self.cancel_recording();
+        if active {
+            self.refresh_permission(cx);
+            if self.cfg.language.is_system() {
+                self.sync_language(cx);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                self.monitor = None;
+            }
+            #[cfg(target_os = "windows")]
+            if let Some(m) = self.monitor.as_mut() {
+                m.cancel();
+            }
+            self.engine.suspend();
+        }
+        cx.notify();
+    }
+
     #[cfg(target_os = "linux")]
-    fn install_tray(
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> async_channel::Sender<platform::TrayEvent> {
+    fn install_tray(initial: bool, cx: &mut App) -> async_channel::Sender<platform::TrayEvent> {
         use platform::TrayEvent;
-        let dark = |w: &Window| {
-            matches!(
-                w.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            )
-        };
-        let initial = dark(w);
         let (events, rx) = async_channel::unbounded();
         let tx = events.clone();
-        let theme = events.clone();
-        cx.observe_window_appearance(w, move |_, w, _| {
-            let _ = theme.try_send(TrayEvent::Appearance(dark(w)));
-        })
-        .detach();
-        let app_events = events.clone();
-        cx.on_release(move |_, _| {
-            app_events.close();
-        })
-        .detach();
-        cx.spawn_in(w, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let tray = match platform::Tray::install(events, initial).await {
                 Ok(tray) => tray,
                 Err(e) => {
@@ -400,11 +208,11 @@ impl Settings {
                     continue;
                 }
                 if this
-                    .update_in(cx, |s, w, cx| {
+                    .update(cx, |s, cx| {
                         if event == TrayEvent::Quit {
                             cx.quit();
                         } else {
-                            w.activate_window();
+                            cx.show_settings();
                             if event == TrayEvent::CheckUpdates {
                                 s.check_updates(cx);
                             }
@@ -461,7 +269,7 @@ impl Settings {
         ))
     }
 
-    fn save_completions(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
+    fn save_completions(&mut self, cx: &mut App) -> anyhow::Result<()> {
         if self.engine.completed > 0 {
             let old = self.cfg.times_looped;
             self.cfg.times_looped = old.saturating_add(std::mem::take(&mut self.engine.completed));
@@ -478,12 +286,10 @@ impl Settings {
         Ok(())
     }
 
-    fn listen(jobs: std::sync::mpsc::Receiver<crate::ipc::Job>, cx: &mut Context<Self>) {
+    fn listen(jobs: std::sync::mpsc::Receiver<crate::ipc::Job>, cx: &mut App) {
         cx.spawn(async move |this, cx| {
-            let mut overlay: Option<WindowHandle<Overlay>> = None;
             let mut last: Option<Visual> = None;
             let mut delay = 30;
-            let mut cadence: Option<overlay::Cadence> = None;
             // Only wakeups coalesce. The native queues retain every input edge.
             let (wake, events) = async_channel::bounded(1);
             #[cfg(target_os = "macos")]
@@ -495,11 +301,14 @@ impl Settings {
                 std::time::Instant,
             )> = None;
             loop {
-                let timeout = cadence.as_ref().map_or_else(
-                    || Duration::from_millis(delay),
-                    overlay::Cadence::pointer_interval,
-                );
-                let timer = cx.background_executor().timer(timeout);
+                let timeout = cx
+                    .commands
+                    .interval
+                    .get()
+                    .unwrap_or_else(|| Duration::from_millis(delay));
+                let timer = async {
+                    async_io::Timer::after(timeout).await;
+                };
                 futures_lite::future::or(
                     async {
                         let _ = events.recv().await;
@@ -518,14 +327,7 @@ impl Settings {
                             checked_permission = now;
                             s.refresh_permission(cx);
                         }
-                        let active = status::settings_active();
-                        if s.active != active {
-                            s.active = active;
-                            if active {
-                                s.engine.suspend();
-                            }
-                            cx.notify();
-                        }
+                        s.activation(status::settings_active(), cx);
                     }
                     #[cfg(target_os = "macos")]
                     let next_job = match pending.take() {
@@ -598,7 +400,10 @@ impl Settings {
                         {
                             return (Some(v), 16);
                         }
-                        return (None, 50);
+                        // No input monitor is installed here. Keep the hidden
+                        // client responsive to IPC and changes in AX permission
+                        // without redrawing the entire settings tree at 20 Hz.
+                        return (None, if !s.cfg.enabled || !s.ready { 200 } else { 50 });
                     }
                     let result = (|| -> anyhow::Result<Option<Visual>> {
                         #[cfg(target_os = "macos")]
@@ -680,103 +485,61 @@ impl Settings {
                 if visual == last {
                     continue;
                 }
-                if last.map(|v| v.screen) != visual.map(|v| v.screen)
-                    && let Some(h) = overlay.take()
-                {
-                    cadence = None;
-                    let _ = h.update(cx, |_, w, _| w.remove_window());
-                }
                 last = visual;
-                let Some(v) = visual else { continue };
-                if let Some(h) = overlay {
-                    if h.update(cx, |o, _, cx| o.set_visual(v, cx)).is_ok() {
-                        continue;
-                    }
-                    overlay = None;
-                    cadence = None;
-                }
-                let Ok(cfg) = this.update(cx, |s, _| s.cfg.clone()) else {
-                    break;
-                };
-                match overlay::show(v, cfg, cx).await {
-                    Ok(h) => {
-                        cadence = h.read_with(cx, |view, _| view.cadence()).ok();
-                        overlay = Some(h);
-                    }
-                    Err(e) => {
-                        let _ = this.update(cx, |s, cx| {
-                            s.engine.cancel();
-                            if let Some(m) = s.monitor.as_mut() {
-                                m.cancel();
-                            }
-                            s.error = Some(e.to_string());
-                            cx.notify();
-                        });
-                    }
-                }
+                cx.commands.visual.set(Some(visual));
             }
-            if let Some(h) = overlay {
-                let _ = h.update(cx, |_, w, _| w.remove_window());
-            }
-        })
-        .detach();
-    }
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    fn pick_apps(&mut self, cx: &mut Context<Self>) {
-        let response = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(tr("添加").into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = response.await else {
-                return;
-            };
-            let _ = this.update(cx, |s, cx| {
-                for path in paths {
-                    #[cfg(target_os = "macos")]
-                    let id = path
-                        .to_str()
-                        .filter(|_| path.extension().is_some_and(|ext| ext == "app"))
-                        .and_then(|p| {
-                            use objc2_foundation::{NSBundle, NSString};
-                            NSBundle::bundleWithPath(&NSString::from_str(p))?
-                                .bundleIdentifier()
-                                .map(|id| id.to_string())
-                        });
-                    #[cfg(target_os = "windows")]
-                    let id = path
-                        .file_name()
-                        .and_then(|p| p.to_str())
-                        .filter(|p| p.to_ascii_lowercase().ends_with(".exe"))
-                        .map(str::to_string);
-                    if let Some(id) = id {
-                        s.add_exclusion(id, cx);
-                    } else {
-                        s.error = Some(tr("所选文件不是可识别的应用").into());
-                        cx.notify();
-                    }
-                }
-            });
         })
         .detach();
     }
 
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn pick_apps(&mut self, cx: &mut App) {
+        cx.commands.pick_files.set(true);
+        cx.notify();
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn selected_apps(&mut self, paths: &[std::path::PathBuf], cx: &mut App) {
+        for path in paths {
+            #[cfg(target_os = "macos")]
+            let id = path
+                .to_str()
+                .filter(|_| path.extension().is_some_and(|ext| ext == "app"))
+                .and_then(|p| {
+                    use objc2_foundation::{NSBundle, NSString};
+                    NSBundle::bundleWithPath(&NSString::from_str(p))?
+                        .bundleIdentifier()
+                        .map(|id| id.to_string())
+                });
+            #[cfg(target_os = "windows")]
+            let id = path
+                .file_name()
+                .and_then(|p| p.to_str())
+                .filter(|p| p.to_ascii_lowercase().ends_with(".exe"))
+                .map(str::to_string);
+            if let Some(id) = id {
+                self.add_exclusion(id, cx);
+            } else {
+                self.error = Some(tr("所选文件不是可识别的应用").into());
+                cx.notify();
+            }
+        }
+    }
+
     #[cfg(target_os = "macos")]
-    fn sync_appearance(&mut self, cx: &mut App) {
+    fn sync_appearance(&mut self) {
         let appearance = (
             self.cfg.show_dock,
             self.cfg.icon,
             self.cfg.hide_menu_bar_icon,
         );
         if self.appearance != appearance {
-            status::appearance(&self.cfg, cx);
+            status::appearance(&self.cfg);
             self.appearance = appearance;
         }
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    fn save(&mut self, cx: &mut App) {
         self.sync_language(cx);
         self.monitor = None;
         if !self.cfg.enabled {
@@ -785,7 +548,7 @@ impl Settings {
         }
         if !self.demo {
             #[cfg(target_os = "macos")]
-            self.sync_appearance(cx);
+            self.sync_appearance();
             if self.login_enabled != self.cfg.launch_at_login {
                 match login_item(Some(self.cfg.launch_at_login)) {
                     Ok(value) => {
@@ -812,6 +575,8 @@ impl Settings {
 
 /// A short, noninteractive native overlay check. This path never captures or changes a target window.
 pub fn preview_only(cfg: Config) -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    platform::prepare_preview()?;
     let screen = platform::screens()?
         .into_iter()
         .next()
@@ -826,82 +591,34 @@ pub fn preview_only(cfg: Config) -> anyhow::Result<()> {
         choice,
         frame: Some(Action::Left.frame(screen.work, Rect::default(), cfg.padding(), 0.)),
     };
-    gpui_platform::application().run(move |cx| {
-        cx.spawn(async move |cx| {
-            match overlay::show(visual, cfg, cx).await {
-                Err(e) => eprintln!("无法打开预览 • {e:#}"),
-                Ok(h) => {
-                    cx.background_executor().timer(Duration::from_secs(3)).await;
-                    let _ = h.update(cx, |_, w, _| w.remove_window());
-                }
-            }
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
-    });
-    Ok(())
+    runtime::preview(Overlay::new(visual, cfg))
 }
 
-struct Unlock(usize);
-impl Render for Unlock {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .p(px(12.))
-            .gap(px(14.))
-            .rounded(px(18.))
-            .bg(rgba(0x171820ed))
-            .child(settings::badge(self.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .text_color(white())
-                    .text_size(px(15.))
-                    .child(tr("已解锁新图标"))
-                    .child(
-                        div().text_size(px(12.)).text_color(rgba(0xffffffbd)).child(
-                            tr("已使用 Xoop {} 次")
-                                .replace("{}", &settings::UNLOCKS[self.0].to_string()),
-                        ),
-                    ),
-            )
-    }
+fn unlock_view(index: usize) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .p(px(12.))
+        .gap(px(14.))
+        .rounded(px(18.))
+        .bg(rgba(0x171820ed))
+        .child(settings::badge(index))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .text_color(white())
+                .text_size(px(15.))
+                .child(tr("已解锁新图标"))
+                .child(div().text_size(px(12.)).text_color(rgba(0xffffffbd)).child(
+                    tr("已使用 Xoop {} 次").replace("{}", &settings::UNLOCKS[index].to_string()),
+                )),
+        )
 }
-fn announce(index: usize, cx: &mut Context<Settings>) {
-    let Some(display) = cx.primary_display() else {
-        return;
-    };
-    let frame = display.bounds();
-    let bounds = Bounds::new(
-        point(frame.right() - px(302.), frame.top() + px(52.)),
-        size(px(280.), px(86.)),
-    );
-    cx.spawn(async move |_, cx| {
-        let opened = cx
-            .update(|cx| {
-                cx.open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        titlebar: None,
-                        focus: false,
-                        kind: WindowKind::PopUp,
-                        is_resizable: false,
-                        is_minimizable: false,
-                        window_background: WindowBackgroundAppearance::Transparent,
-                        ..Default::default()
-                    },
-                    move |_, cx| cx.new(|_| Unlock(index)),
-                )
-            })
-            .await;
-        if let Ok(handle) = opened {
-            cx.background_executor().timer(Duration::from_secs(3)).await;
-            let _ = handle.update(cx, |_, w, _| w.remove_window());
-        }
-    })
-    .detach();
+
+fn announce(index: usize, cx: &mut App) {
+    cx.commands.unlock.set(Some(index));
+    cx.notify();
 }

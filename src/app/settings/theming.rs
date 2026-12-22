@@ -6,35 +6,42 @@ use crate::icons::icon;
 
 pub(super) fn app_image(index: usize, points: f32) -> Img {
     use std::{cell::RefCell, collections::HashMap};
-    type Cache = HashMap<(usize, u32, u8), Arc<RenderImage>>;
+    type Cache = HashMap<(usize, u32, bool), Arc<Image>>;
     thread_local! { static ICON_CACHE: RefCell<Cache> = RefCell::default(); }
-
-    // The image source runs on the window thread, including when a window is
-    // moved between displays. Resolve the appropriate AppKit representation
-    // once per size and appearance, outside the cache borrow.
-    img(move |w: &mut Window, cx: &mut App| {
-        let pixels = (points * w.scale_factor()).round().max(1.) as u32;
-        let appearance = w.appearance();
-        let key = (index, pixels, appearance as u8);
-        if let Some(rendered) = ICON_CACHE.with_borrow(|icons| icons.get(&key).cloned()) {
-            return Some(Ok(rendered));
-        }
-
+    widget(move |ui, _| {
+        let pixels = (points * ui.scale_factor()).round().max(1.) as u32;
         #[cfg(target_os = "macos")]
-        let catalog = catalog_icon(index, pixels, appearance);
+        let dark = ui.theme().is_dark();
         #[cfg(not(target_os = "macos"))]
-        let catalog: Option<Image> = None;
-        let tile = catalog.or_else(|| {
-            let png = icon(index).png(pixels).ok()?;
-            Some(Image::from_bytes(ImageFormat::Png, png.into_owned()))
-        })?;
-        let rendered = tile
-            .to_image_data(cx.svg_renderer())
-            .map_err(ImageCacheError::from);
-        if let Ok(image) = &rendered {
-            ICON_CACHE.with_borrow_mut(|icons| icons.insert(key, image.clone()));
+        let dark = false;
+        let key = (index, pixels, dark);
+        let tile = ICON_CACHE.with_borrow_mut(|cache| {
+            if cache.len() > 128 {
+                cache.clear();
+            }
+            cache
+                .entry(key)
+                .or_insert_with(|| {
+                    #[cfg(target_os = "macos")]
+                    if let Some(image) = catalog_icon(
+                        index,
+                        pixels,
+                        if dark {
+                            WindowAppearance::Dark
+                        } else {
+                            WindowAppearance::Light
+                        },
+                    ) {
+                        return Arc::new(image);
+                    }
+                    let png = icon(index).png(pixels).unwrap_or_default();
+                    Arc::new(Image::from_bytes(ImageFormat::Png, png.into_owned()))
+                })
+                .clone()
+        });
+        if let Some(bitmap) = &tile.0 {
+            ui.image(bitmap).size(points, points);
         }
-        Some(rendered)
     })
     .size(px(points))
 }
@@ -44,21 +51,18 @@ fn catalog_icon(index: usize, pixels: u32, appearance: WindowAppearance) -> Opti
     use block2::StackBlock;
     use objc2::AnyThread;
     use objc2_app_kit::{
-        NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAppearanceNameVibrantDark,
-        NSAppearanceNameVibrantLight, NSBitmapImageFileType, NSBitmapImageRep,
-        NSCompositingOperation, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
-        NSImageInterpolation,
+        NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBitmapImageFileType,
+        NSBitmapImageRep, NSCompositingOperation, NSDeviceRGBColorSpace, NSGraphicsContext,
+        NSImage, NSImageInterpolation,
     };
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_foundation::{NSDictionary, NSString};
 
-    // SAFETY: These four immutable AppKit constants exist on macOS 13+.
+    // SAFETY: These two immutable AppKit constants exist on macOS 13+.
     let name = unsafe {
         match appearance {
             WindowAppearance::Light => NSAppearanceNameAqua,
             WindowAppearance::Dark => NSAppearanceNameDarkAqua,
-            WindowAppearance::VibrantLight => NSAppearanceNameVibrantLight,
-            WindowAppearance::VibrantDark => NSAppearanceNameVibrantDark,
         }
     };
     let appearance = NSAppearance::appearanceNamed(name)?;
@@ -150,33 +154,16 @@ fn locked_message() -> usize {
     })
 }
 
-struct ThemeHint(&'static str, bool);
-impl Render for ThemeHint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .bg(rgb(if self.1 { 0x38393d } else { 0xffffff }))
-            .text_color(rgb(if self.1 { 0xe7e7e8 } else { 0x202026 }))
-            .border_1()
-            .border_color(rgba(0xffffff1a))
-            .rounded(px(9.))
-            .text_size(px(13.))
-            .p(px(8.))
-            .shadow_md()
-            .child(self.0)
-    }
-}
-
 const EYEDROPPER: &str = "M3 21l1-5L15 5l4 4L8 20Zm8-15 7 7M15 5l2-2q3-3 5 1l-4 5";
 
 impl Settings {
     fn help_dot(&self, message: &'static str) -> Div {
-        let dark = self.cfg.dark;
         div().flex_none().size(px(12.)).child(
             center()
                 .id(message)
                 .size_full()
                 .child(div().size(px(4.)).rounded_full().bg(self.accent()))
-                .tooltip(move |_, cx| cx.new(|_| ThemeHint(message, dark)).into()),
+                .tooltip(message),
         )
     }
 
@@ -189,7 +176,7 @@ impl Settings {
             .when(top_left, |d| d.rounded_tl(px(8.)))
             .when(top_right, |d| d.rounded_tr(px(8.)))
             .border_1()
-            // GPUI snaps border widths to whole device pixels. Layer the half
+            // CPUI snaps border widths to whole device pixels. Layer the half
             // pixel highlight over the inside edge to match the picker stroke.
             .when(active, |d| {
                 d.child(
@@ -375,9 +362,7 @@ impl Settings {
                     }
                     s.ui.wallpaper_synced = true;
                     cx.spawn(async move |this, cx| {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_secs(2))
-                            .await;
+                        async_io::Timer::after(std::time::Duration::from_secs(2)).await;
                         let _ = this.update(cx, |s, cx| {
                             s.ui.wallpaper_synced = false;
                             cx.notify();
@@ -571,9 +556,13 @@ pub(super) struct ColorEdit {
     hue: f32,
     saturation: f32,
     brightness: f32,
+    plane: std::cell::OnceCell<cpui::Bitmap>,
 }
 
 impl ColorEdit {
+    const WIDTH: u32 = 250;
+    const HEIGHT: u32 = 128;
+
     fn new(slot: usize, color: u32, original: Option<u32>, picker: bool) -> Self {
         let c = rgb(color);
         let brightness = c.r.max(c.g).max(c.b);
@@ -591,16 +580,45 @@ impl ColorEdit {
             hue: Hsla::from(c).h,
             saturation,
             brightness,
+            plane: Default::default(),
         }
     }
 
     fn rgb(&self) -> u32 {
-        let pure = Rgba::from(hsla(self.hue, 1., 0.5, 1.));
+        Self::sample(Self::pure(self.hue), self.saturation, self.brightness)
+    }
+
+    fn pure(hue: f32) -> Rgba {
+        hsla(hue, 1., 0.5, 1.).into()
+    }
+
+    fn sample(pure: Rgba, saturation: f32, brightness: f32) -> u32 {
         let component = |v| {
-            let v: f32 = self.brightness * (1. - self.saturation * (1. - v));
+            let v: f32 = brightness * (1. - saturation * (1. - v));
             (v * 255.).round() as u32
         };
         component(pure.r) << 16 | component(pure.g) << 8 | component(pure.b)
+    }
+
+    // CPUI interpolates gradients in linear light. The picker edits sRGB
+    // components, so draw each point with the same conversion as a click.
+    fn palette(hue: Option<f32>) -> cpui::Bitmap {
+        let height = if hue.is_some() { Self::HEIGHT } else { 1 };
+        let mut pixels = Vec::with_capacity((Self::WIDTH * height * 4) as usize);
+        let pure = hue.map(Self::pure);
+        for row in 0..height {
+            let brightness = 1. - (row as f32 + 0.5) / height as f32;
+            for col in 0..Self::WIDTH {
+                let x = (col as f32 + 0.5) / Self::WIDTH as f32;
+                let color = match pure {
+                    Some(color) => Self::sample(color, x, brightness),
+                    None => Self::sample(Self::pure(x), 1., 1.),
+                };
+                let [_, r, g, b] = color.to_be_bytes();
+                pixels.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        cpui::Bitmap::from_rgba(Self::WIDTH, height, pixels).expect("fixed-size color picker")
     }
 
     fn value(&self) -> Option<u32> {
@@ -672,10 +690,10 @@ impl Settings {
                 } else {
                     format!("#{:06x}", edit.rgb())
                 };
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                cx.copy = Some(text);
             }
             "v" if shortcut => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|v| v.text()) {
+                if let Some(text) = cx.paste.clone() {
                     let text = text.trim().trim_start_matches('#');
                     if text.len() <= limit && text.chars().all(valid) {
                         edit.draft = text.to_ascii_lowercase();
@@ -812,7 +830,8 @@ impl Settings {
         stack()
             .absolute()
             .top(px(40.))
-            .right(px(0.))
+            .when(crate::i18n::is_rtl(), |d| d.left(px(0.)))
+            .when(!crate::i18n::is_rtl(), |d| d.right(px(0.)))
             .w(px(276.))
             .p(px(8.))
             .rounded(px(20.))
@@ -847,37 +866,21 @@ impl Settings {
 
     fn color_track(&self, edit: &ColorEdit, hue: bool, cx: &mut Cx) -> Div {
         use std::{cell::Cell, rc::Rc};
-        const WIDTH: f32 = 250.;
-        let height = if hue { 16. } else { 128. };
-        let mut track = div()
-            .relative()
+        const WIDTH: f32 = ColorEdit::WIDTH as f32;
+        let height = if hue { 16. } else { ColorEdit::HEIGHT as f32 };
+        let bitmap = if hue {
+            thread_local! { static HUE: cpui::Bitmap = ColorEdit::palette(None); }
+            HUE.with(Clone::clone)
+        } else {
+            edit.plane
+                .get_or_init(|| ColorEdit::palette(Some(edit.hue)))
+                .clone()
+        };
+        let track = img(Arc::new(Image(Some(bitmap))))
             .w(px(WIDTH))
             .h(px(height))
             .rounded(px(6.))
             .overflow_hidden();
-        let pure = |h| hsla(h, 1., 0.5, 1.);
-        if hue {
-            track = track.flex();
-            for i in 0..6 {
-                track = track.child(div().flex_1().h_full().bg(linear_gradient(
-                    90.,
-                    linear_color_stop(pure(i as f32 / 6.), 0.),
-                    linear_color_stop(pure((i + 1) as f32 / 6.), 1.),
-                )));
-            }
-        } else {
-            track = track
-                .bg(linear_gradient(
-                    90.,
-                    linear_color_stop(white(), 0.),
-                    linear_color_stop(pure(edit.hue), 1.),
-                ))
-                .child(div().absolute().inset_0().bg(linear_gradient(
-                    180.,
-                    linear_color_stop(rgba(0), 0.),
-                    linear_color_stop(black(), 1.),
-                )));
-        }
         let (x, y) = if hue {
             (edit.hue, 0.5)
         } else {
@@ -919,7 +922,10 @@ impl Settings {
             let x = ((p.x - b.origin.x) / b.size.width).clamp(0., 1.);
             let y = ((p.y - b.origin.y) / b.size.height).clamp(0., 1.);
             if hue {
-                edit.hue = x;
+                if edit.hue != x {
+                    edit.hue = x;
+                    edit.plane.take();
+                }
             } else {
                 edit.saturation = x;
                 edit.brightness = 1. - y;
@@ -935,7 +941,7 @@ impl Settings {
     fn sample_color(&self, cx: &mut Cx) {
         use objc2_app_kit::{NSColor, NSColorSampler, NSColorSpace};
         let this = cx.weak_entity();
-        let app = cx.to_async();
+        let app = cx.clone();
         let callback = block2::RcBlock::new(move |value: *mut NSColor| {
             // AppKit passes a borrowed color on the main thread, or nil on cancel.
             let Some(color) = (unsafe { value.as_ref() })

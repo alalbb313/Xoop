@@ -1,6 +1,6 @@
 # Xoop 使用与构建指南
 
-Xoop 是 [Loop](https://github.com/mrkai77/Loop) 的非官方跨平台移植版。按住触发键、移动光标或按方向键，松开时应用窗口布局。桌面界面和覆盖层使用 GPUI 0.3.0。窗口管理可离线使用。
+Xoop 是 [Loop](https://github.com/mrkai77/Loop) 的非官方跨平台移植版。按住触发键、移动光标或按方向键，松开时应用窗口布局。桌面界面和覆盖层使用 CPUI 0.4.2。窗口管理可离线使用。
 
 ![Xoop 图标设置](xoop-icons.png)
 
@@ -15,7 +15,7 @@ Mac 用户请在「关于本机」查看芯片，Apple Silicon 下载 arm64，In
 | 系统 | 本地构建 | 默认触发键 | 运行条件 |
 | --- | --- | --- | --- |
 | macOS 13+，Apple Silicon 或 Intel | `dist/Xoop.app` | 左 Shift + 左 ⌘ | 在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Xoop，若全局事件接口仍不可用请检查输入监控权限。终端启动和 Finder 启动的授权可能不同。 |
-| Windows x64 | `dist/xoop-windows-x86_64.exe` | 左 Shift + 左 Win | D3D11。目标应用与 Xoop 应处于同一权限级别。当前源码构建为单个图形界面 EXE，双击启动无控制台，仍支持命令行和重定向。 |
+| Windows x64 | `dist/xoop-windows-x86_64.exe` | 左 Shift + 左 Win | 目标应用与 Xoop 应处于同一权限级别。当前源码构建为单个图形界面 EXE，双击启动无控制台，仍支持命令行和重定向。 |
 | Linux x86-64 | `dist/xoop-linux-x86_64` | 左 Shift + 左 Super（Win） | glibc 2.35+、X11、EWMH 窗口管理器、XShape 和合成器。中文界面需要中文字体。 |
 
 第一枚 Classic 默认可用，White 位于第六格，完成 400 次操作后解锁。全部 12 枚额外图标按原版的 25、50、100、200、400、500、1000、1500、2000、2500、3000、5000 次门槛依次解锁。用触发键、中键或触控板完成一次有效的轮盘操作计一次，取消、预览、切换焦点、拖动吸附和命令行操作都不计数。Xoop 从 `.loop-data` 读取自己的图标、进度和快捷键。导入原版偏好时保留本机 Xoop 的图标及次数。
@@ -26,7 +26,7 @@ Windows 的可执行文件和 Linux 桌面入口使用 Classic。两个平台的
 
 从 0.0.3 或 0.0.4 升级时，原来显示 White 且使用不足 400 次的用户会切回 Classic。已经达到解锁条件的用户保留原图标。Linux 的应用内更新仅替换可执行文件，要更新之前手动安装的桌面入口图标，可使用新版 tar.gz 中的图标文件。
 
-1. 运行 `--demo` 可试用设置和布局，无全局监听，不保存设置。三个平台的右侧预览都不加载背景图。macOS 和 Windows 使用系统模糊，Linux X11 使用随明暗外观变化的纯色底。
+1. 运行 `--demo` 可试用设置和布局，无全局监听，不保存设置。三个平台的右侧预览都不加载背景图。macOS 使用系统模糊。Windows 保留原生标题栏，右侧使用 Acrylic 模糊和半透明主题色。系统不支持或图形设备无法合成时，会回到不透明绘制。Linux X11 使用随明暗外观变化的纯色底。
 2. 打开常驻应用。先将光标放在目标窗口上，再按住触发键。开启「调整光标下的窗口大小」后，即使 Xoop 设置在前台，也能操作光标下的另一个应用。录入快捷键或打开编辑面板时暂停监听。在 macOS 和 Windows 上，光标指向 Xoop 自身或桌面时可预览轮盘，松开不会移动窗口。使用默认设置时，移动不超过 10 点不选中，超过 10 点到 40 点选择中心，更远时选择外圈。按 Esc 或移回起点取消。
 3. 同一方向键连按可在半屏、三分之一和三分之二之间切换。按两个垂直方向键选择对应的四分之一。按住触发键时，按空格将窗口移到屏幕中心，按回车最大化。选中轮盘方向后左击可前进，若触发键中没有 Shift，可用 Shift 反向循环。
 4. macOS 点击红色关闭按钮或按 ⌘W 会收起设置窗口，Xoop 继续在后台运行。点击程序坞中的 Xoop 图标、选择菜单栏的「设置…」或重新打开应用可恢复窗口。按 ⌘Q 退出 Xoop。设置打开时显示程序坞图标，关闭后按「图标 → 在程序坞中显示」决定是否保留，在应用包的「行为」中申请登录启动。Windows 点击最小化或关闭会收起到系统托盘，点击托盘图标或重新运行 EXE 打开设置。右键托盘图标选择「退出 Xoop」或在设置中按 Ctrl+Q 退出。Linux 可通过托盘打开设置、检查更新或退出。最小化保留进程，关闭窗口会退出。
@@ -168,7 +168,7 @@ macOS 包声明了 `xoop://`，并兼容旧的 `loop://`。可用 `xoop://run/ri
 
 ## 构建和检查
 
-本地使用 Rust 1.100.1，依赖见 Cargo.lock。源码包解压后需准备 Rust 工具链。`.local-env` 将工具链、依赖和临时文件目录指定在项目内，若使用 rustup，可在载入该文件后执行 `rustup toolchain install 1.100.1 --profile minimal --no-self-update` 并设置 `export RUSTUP_TOOLCHAIN=1.100.1`。macOS 使用 Xcode Command Line Tools 和运行时 Metal 着色器。Windows 原生构建需要带有 `fxc.exe` 的 Windows SDK。Linux 需要 C/C++ 工具、pkg-config、fontconfig、FreeType、xcb、xkbcommon 和 xkbcommon-x11 开发包。
+本地使用 Rust 1.100.1，依赖见 Cargo.lock。源码包解压后需准备 Rust 工具链。`.local-env` 将工具链、依赖和临时文件目录指定在项目内，若使用 rustup，可在载入该文件后执行 `rustup toolchain install 1.100.1 --profile minimal --no-self-update` 并设置 `export RUSTUP_TOOLCHAIN=1.100.1`。macOS 使用 Xcode Command Line Tools。Windows 原生构建需要 MSVC 工具链和 Windows SDK 的资源编译器。Linux 需要 C/C++ 工具、pkg-config、fontconfig、FreeType、xcb、xkbcommon 和 xkbcommon-x11 开发包。
 
 ```sh
 source .local-env
@@ -184,6 +184,6 @@ macOS 运行 `./scripts/package-macos.sh` 生成本机架构的 `dist/Xoop.app`�
 
 ## 对照范围
 
-本版尚未达到逐像素和全功能一致。GPUI 重绘控件，部分图标、模糊、动画和主题与 SwiftUI 有差异。macOS 从系统提供的本地墙纸图像取色，无法读取时保留上次有效颜色或使用内置配色。Windows 和 Linux 使用内置配色。快捷键和循环子项可保存各自的自定义窗口和收纳参数。轮盘引用在导入时解析为静态动作。macOS 上的快捷键动作选择器可越过设置窗口边界，Windows 和 Linux 在主窗口内弹出。未提供 iCloud 同步。命令行使用本项目的本地协议和顺序显示器编号，未完全兼容原版的输出格式及历史链接。macOS Spaces 和目标圆角使用可选系统接口，随系统版本变化。Windows 全屏采用可恢复的无边框方式，无法按编号把其他应用移到虚拟桌面。Windows、Linux 未提供通用触觉反馈。原生 Wayland 暂不支持。
+本版尚未达到逐像素和全功能一致。CPUI 重绘控件，部分图标、模糊、动画和主题与 SwiftUI 有差异。macOS 从系统提供的本地墙纸图像取色，无法读取时保留上次有效颜色或使用内置配色。Windows 和 Linux 使用内置配色。快捷键和循环子项可保存各自的自定义窗口和收纳参数。轮盘引用在导入时解析为静态动作。macOS 上的快捷键动作选择器可越过设置窗口边界，Windows 和 Linux 在主窗口内弹出。未提供 iCloud 同步。命令行使用本项目的本地协议和顺序显示器编号，未完全兼容原版的输出格式及历史链接。macOS Spaces 和目标圆角使用可选系统接口，随系统版本变化。Windows 全屏采用可恢复的无边框方式，无法按编号把其他应用移到虚拟桌面。Windows、Linux 未提供通用触觉反馈。原生 Wayland 暂不支持。
 
 项目按 [GPL-3.0](../LICENSE) 分发。[macOS 图标及来源](../assets/macos/README.md)对应原版 Loop 1.4.2。macOS 符号通过 AppKit 在运行时绘制。窗口行为及应用图标、菜单栏图标、解锁图标和关于页素材来自 [Kai Azim 与 Loop 贡献者的原始仓库](https://github.com/mrkai77/Loop/tree/5d72ca42940dc2a36e1d0af57ac63abe244b1c49)。

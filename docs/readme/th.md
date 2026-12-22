@@ -38,4 +38,4 @@ Linux ต้องใช้ X11 หากใช้รุ่นพกพา ใ�
 
 [บันทึกประจำรุ่น](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [ข้อเสนอแนะ](https://github.com/alalbb313/Xoop/issues/new) · [GPL-3.0](../../LICENSE)
 
-รุ่นดัดแปลงอย่างไม่เป็นทางการของ [Loop](https://github.com/mrkai77/Loop) ที่รองรับหลายแพลตฟอร์ม พัฒนาด้วย Rust และ GPUI
+รุ่นดัดแปลงอย่างไม่เป็นทางการของ [Loop](https://github.com/mrkai77/Loop) ที่รองรับหลายแพลตฟอร์ม พัฒนาด้วย Rust และ CPUI

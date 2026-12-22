@@ -38,4 +38,4 @@
 
 [Примечания к выпуску](https://github.com/alalbb313/Xoop/releases/latest) · [SHA256SUMS](https://github.com/alalbb313/Xoop/releases/latest/download/SHA256SUMS) · [Обратная связь](https://github.com/alalbb313/Xoop/issues/new) · [GPL-3.0](../../LICENSE)
 
-Неофициальный кроссплатформенный порт [Loop](https://github.com/mrkai77/Loop), созданный с помощью Rust и GPUI.
+Неофициальный кроссплатформенный порт [Loop](https://github.com/mrkai77/Loop), созданный с помощью Rust и CPUI.
