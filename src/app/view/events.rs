@@ -821,7 +821,6 @@ mod tests {
     use super::*;
     use crate::app::Settings;
     use cpui::Shortcut;
-    use std::cell::RefCell;
 
     struct List {
         app: App,
@@ -872,7 +871,7 @@ mod tests {
 
     #[test]
     fn cpui_routes_coalesced_clicks_and_drag_drops_to_the_topmost_row() {
-        let owner = Rc::new(RefCell::new(Settings::new(Default::default(), true)));
+        let owner = Settings::test_window(Default::default());
         let executor = Rc::new(async_executor::LocalExecutor::new());
         let mut list = List {
             app: App::new(&owner, &executor),
@@ -924,7 +923,7 @@ mod tests {
     #[test]
     fn focus_loss_ends_slider_drag_without_a_mouse_release() {
         use crate::app::{Page, Slider, visual_tests::TestView};
-        let owner = Rc::new(RefCell::new(Settings::new(Default::default(), true)));
+        let owner = Settings::test_window(Default::default());
         owner.borrow_mut().page = Page::Keys;
         let executor = Rc::new(async_executor::LocalExecutor::new());
         let mut settings = TestView {
@@ -975,7 +974,7 @@ mod tests {
                 surface(root, ui, &mut self.surface, &mut window, &mut self.app);
             }
         }
-        let owner = Rc::new(RefCell::new(Settings::new(Default::default(), true)));
+        let owner = Settings::test_window(Default::default());
         let executor = Rc::new(async_executor::LocalExecutor::new());
         let mut tip = Tip {
             app: App::new(&owner, &executor),

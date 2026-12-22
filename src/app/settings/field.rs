@@ -163,7 +163,7 @@ mod tests {
     }
 
     fn picker() -> (Rc<RefCell<Settings>>, Editor, Context, Offscreen) {
-        let owner = Rc::new(RefCell::new(Settings::new(Config::default(), true)));
+        let owner = Settings::test_window(Config::default());
         owner.borrow_mut().open_picker(Target::Binding(0), None);
         let executor = Rc::new(LocalExecutor::new());
         let mut editor = Editor {
@@ -178,7 +178,7 @@ mod tests {
     }
 
     fn exclusions() -> (Rc<RefCell<Settings>>, TestView, Context, Offscreen) {
-        let owner = Rc::new(RefCell::new(Settings::new(Config::default(), true)));
+        let owner = Settings::test_window(Config::default());
         owner.borrow_mut().page = Page::Exclusions;
         owner.borrow_mut().open(Sheet::Apps);
         let executor = Rc::new(LocalExecutor::new());

@@ -1222,9 +1222,9 @@ mod tests {
     fn local_trigger_edges_between_frames_keep_sides_and_commit_only_on_release() {
         use super::{App, Settings, Sheet};
         use crate::platform::recorded_modifier;
-        use std::{cell::RefCell, rc::Rc};
+        use std::rc::Rc;
 
-        let owner = Rc::new(RefCell::new(Settings::new(Config::default(), true)));
+        let owner = Settings::test_window(Config::default());
         let executor = Rc::new(async_executor::LocalExecutor::new());
         let mut cx = App::new(&owner, &executor);
         let mut s = owner.borrow_mut();

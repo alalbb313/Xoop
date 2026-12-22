@@ -1253,7 +1253,7 @@ mod tests {
         use crate::app::visual_tests::{TestView, click};
         use async_executor::LocalExecutor;
         use cpui::{Context, Offscreen, Theme};
-        use std::{cell::RefCell, rc::Rc};
+        use std::rc::Rc;
 
         let config = Config {
             inspector: false,
@@ -1263,10 +1263,9 @@ mod tests {
             gradient: true,
             outer_padding: Some([16; 4]),
             enable_padding: true,
-            language: crate::i18n::Language::Simplified,
             ..Config::default()
         };
-        let owner = Rc::new(RefCell::new(Settings::new(config, true)));
+        let owner = Settings::test_window(config);
         let executor = Rc::new(LocalExecutor::new());
         let mut client = TestView {
             owner: owner.clone(),

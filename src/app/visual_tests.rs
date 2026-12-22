@@ -10,6 +10,16 @@ use std::{
     rc::Rc,
 };
 
+impl Settings {
+    // Saving a control also syncs the process-wide language used by the
+    // tray, picker and action labels. Use the same source language in each
+    // parallel UI test, independent of the host's locale.
+    pub(super) fn test_window(mut config: Config) -> Rc<RefCell<Self>> {
+        config.language = crate::i18n::Language::Simplified;
+        Rc::new(RefCell::new(Self::new(config, true)))
+    }
+}
+
 pub(super) struct TestView {
     pub(super) owner: Rc<RefCell<Settings>>,
     pub(super) cx: App,
@@ -99,14 +109,10 @@ fn settings_pages_respond_to_sidebar_and_render_distinct_content() {
     for (mode, theme) in [("light", Theme::light()), ("dark", Theme::dark())] {
         let mut ctx = Context::new(theme);
         let mut output = Offscreen::new(settings::WIDTH, 652., 1.).unwrap();
-        let owner = Rc::new(RefCell::new(Settings::new(
-            Config {
-                inspector: true,
-                language: crate::i18n::Language::Simplified,
-                ..Default::default()
-            },
-            true,
-        )));
+        let owner = Settings::test_window(Config {
+            inspector: true,
+            ..Default::default()
+        });
         let executor = Rc::new(LocalExecutor::new());
         let cx = App::new(&owner, &executor);
         let mut client = TestView {
@@ -191,16 +197,13 @@ fn only_the_inspector_exposes_the_native_backdrop() {
     // On Windows CPUI paints the old 70% tint into the composition surface.
     // The fallback target and the two settings columns stay fully opaque.
     for scale in [1., 1.25, 1.5, 2.] {
-        let owner = Rc::new(RefCell::new(Settings::new(
-            Config {
-                inspector: true,
-                preview: false,
-                window_snapping: false,
-                radial: false,
-                ..Default::default()
-            },
-            true,
-        )));
+        let owner = Settings::test_window(Config {
+            inspector: true,
+            preview: false,
+            window_snapping: false,
+            radial: false,
+            ..Default::default()
+        });
         let executor = Rc::new(LocalExecutor::new());
         let cx = App::new(&owner, &executor);
         let mut client = TestView {

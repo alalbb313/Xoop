@@ -846,9 +846,9 @@ mod reference {
     fn hiding_settings_without_a_final_frame_cancels_pending_input() {
         use super::{App, Config, Settings, Sheet, Target};
         use async_executor::LocalExecutor;
-        use std::{cell::RefCell, rc::Rc};
+        use std::rc::Rc;
 
-        let owner = Rc::new(RefCell::new(Settings::new(Config::default(), true)));
+        let owner = Settings::test_window(Config::default());
         let executor = Rc::new(LocalExecutor::new());
         let mut cx = App::new(&owner, &executor);
         let mut s = owner.borrow_mut();
