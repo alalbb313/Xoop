@@ -16,7 +16,7 @@ else {
 let appURL = host.appendingPathComponent("TestXoop.app", isDirectory: true)
 let bin = appURL.appendingPathComponent("Contents/MacOS/Xoop")
 func owned(_ app: NSRunningApplication) -> Bool {
-  app.bundleIdentifier == "app.loop.gpui.windowtest"
+  app.bundleIdentifier == "app.xoop.windowtest"
     && app.executableURL?.standardizedFileURL == bin.standardizedFileURL
 }
 func wait(_ t: Double) { RunLoop.current.run(until: Date(timeIntervalSinceNow: t)) }

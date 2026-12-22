@@ -21,4 +21,4 @@
 - `flags` 与 `defaults` 还包括手势、吸附、修饰键、标题栏范围和手势步长。来源包括 GestureBinding、MultitouchTrigger、WindowDirection+Snapping 和 Defaults+Extensions。
 - `settings_widths` 和 `icon_thresholds` 对照了 230 / 390 / 520 点宽度和 13 个不同的解锁门槛。
 
-这些数据描述固定提交的源码行为。Craft Anything 负责取证，Python 提取数值和动作顺序，Rust 与 GPUI 实现由本项目编写。两套取证脚本都不会启动原版应用，也未使用 `rebuild` 调用外部 AI。另一次本机对照使用了已经打开的原版应用，见[验证记录](../verification.md)。
+这些数据描述固定提交的源码行为。Craft Anything 负责取证，Python 提取数值和动作顺序，Xoop 使用 Rust 和 CPUI 实现。两套取证脚本都不会启动原版应用，也未使用 `rebuild` 调用外部 AI。当前客户端的测试范围见[验证记录](../verification.md)。

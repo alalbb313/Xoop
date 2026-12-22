@@ -37,7 +37,7 @@ if [[ $action == --run-settings-window ]]; then
         exit 1
     }
     mv Verified.app TestXoop.app
-    plutil -replace CFBundleIdentifier -string app.loop.gpui.windowtest TestXoop.app/Contents/Info.plist
+    plutil -replace CFBundleIdentifier -string app.xoop.windowtest TestXoop.app/Contents/Info.plist
     plutil -remove CFBundleURLTypes TestXoop.app/Contents/Info.plist
     codesign --force --sign - --timestamp=none TestXoop.app
     mkdir -p .loop-data src
