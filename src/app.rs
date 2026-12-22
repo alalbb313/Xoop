@@ -238,22 +238,17 @@ impl Settings {
         let listener = match monitor {
             _ if !self.cfg.enabled => "已停用",
             Some(m) if !m.is_listening() => "连接失效，正在重连",
-            Some(m) if m.settings_active() && !self.cfg.under_pointer => "设置窗口内，仅预览",
             Some(_) => "运行中",
             None if self.active => "设置窗口内，暂停监听",
             None => "尚未建立",
         };
-        let window = if self.active && !self.cfg.under_pointer {
-            "请切换到目标窗口".into()
-        } else {
-            match platform::capture(self.cfg.under_pointer) {
-                Ok(t) if self.cfg.excluded(&t.app) => "已排除".into(),
-                Ok(t) if self.cfg.ignore_fullscreen && platform::is_fullscreen(&t) => {
-                    "已忽略全屏窗口".into()
-                }
-                Ok(_) => "可操作".into(),
-                Err(e) => e.to_string(),
+        let window = match platform::capture(self.cfg.under_pointer) {
+            Ok(t) if self.cfg.excluded(&t.app) => "已排除".into(),
+            Ok(t) if self.cfg.ignore_fullscreen && platform::is_fullscreen(&t) => {
+                "已忽略全屏窗口".into()
             }
+            Ok(_) => "可操作".into(),
+            Err(e) => e.to_string(),
         };
         Ok(format!(
             "常驻 Xoop • 辅助功能已授权 • {}\n触发键 {} • 本次监听已触发 {} 次\n{} • {}\n",
@@ -386,12 +381,12 @@ impl Settings {
                         }
                         cx.notify();
                     }
-                    let paused = s.active
-                        && ((!s.cfg.radial && !s.cfg.under_pointer)
-                            || s.recording.is_some()
-                            || s.ui.editing()
-                            || s.drag.is_some());
-                    if !s.cfg.enabled || paused || !s.ready {
+                    let paused =
+                        s.active && (s.recording.is_some() || s.ui.editing() || s.drag.is_some());
+                    // The settings window can receive its own AppKit events
+                    // without permission to control other apps.
+                    let can_listen = s.ready || (cfg!(target_os = "macos") && s.active);
+                    if !s.cfg.enabled || paused || !can_listen {
                         if s.monitor.take().is_some() {
                             s.engine.suspend();
                         }

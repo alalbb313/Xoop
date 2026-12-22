@@ -12,6 +12,7 @@ use std::cell::RefCell;
 pub use tray::{Tray, TrayEvent};
 use x11rb::{
     connection::Connection,
+    properties::WmSizeHints,
     protocol::{
         Event,
         randr::ConnectionExt as _,
@@ -172,7 +173,8 @@ impl X11 {
     fn validate(&self, target: &Target) -> Result<Window> {
         let win = target.id as Window;
         ensure!(
-            self.first(win, self.atoms._NET_WM_PID)? == target.pid
+            allowed_owner(win as usize, target.pid)
+                && self.first(win, self.atoms._NET_WM_PID)? == target.pid
                 && self.conn.get_window_attributes(win)?.reply()?.map_state == MapState::VIEWABLE,
             "目标窗口已更换或关闭"
         );
@@ -353,6 +355,14 @@ pub struct Target {
     pub frame: Rect,
     pub app: String,
     pid: Option<u32>,
+    pub(super) minimum: Option<(f32, f32)>,
+}
+
+pub fn register_settings_window(window: &impl raw_window_handle::HasWindowHandle) -> Result<()> {
+    let win = xid(window.window_handle()?.as_raw())?;
+    ensure!(win != 0, "需要 X11 设置窗口");
+    set_settings_window(win as usize);
+    Ok(())
 }
 
 pub fn capture_at(x: f32, y: f32) -> Result<Target> {
@@ -386,7 +396,7 @@ impl X11 {
         ensure!(win != 0 && win != self.root, "没有前台窗口");
         let atoms = &self.atoms;
         let pid = self.first(win, atoms._NET_WM_PID)?;
-        ensure!(pid != Some(std::process::id()), "请选择其他应用的窗口");
+        ensure!(allowed_owner(win as usize, pid), "当前窗口不支持调整");
         if let Some(kind) = self.first(win, atoms._NET_WM_WINDOW_TYPE)? {
             ensure!(
                 kind == atoms._NET_WM_WINDOW_TYPE_NORMAL
@@ -408,11 +418,24 @@ impl X11 {
                     .map(|s| s.trim().into())
             })
             .unwrap_or_default();
+        // WM_NORMAL_HINTS describes the client in X11 pixels. The engine
+        // works with the outer frame, including the WM's decorations.
+        let minimum = if pid == Some(std::process::id())
+            && let Some((w, h)) = WmSizeHints::get_normal_hints(&self.conn, win)?
+                .reply()?
+                .and_then(|hints| hints.min_size)
+        {
+            let [left, right, top, bottom] = self.extents(win)?;
+            Some((w as f32 + left + right, h as f32 + top + bottom))
+        } else {
+            None
+        };
         let target = Target {
             id: (u64::from(pid.unwrap_or_default()) << 32) | u64::from(win),
             frame: self.frame(win)?,
             pid,
             app,
+            minimum,
         };
         self.validate(&target)?;
         Ok(target)
@@ -421,6 +444,7 @@ impl X11 {
 
 pub fn windows() -> Result<Vec<Target>> {
     display(|x| {
+        let settings = settings_window();
         let desktop = x.first(x.root, x.atoms._NET_CURRENT_DESKTOP)?;
         let mut list = vec![];
         for win in x
@@ -428,7 +452,9 @@ pub fn windows() -> Result<Vec<Target>> {
             .into_iter()
             .rev()
         {
-            if let Ok(target) = x.target(win) {
+            if win as usize != settings
+                && let Ok(target) = x.target(win)
+            {
                 let workspace = x.first(win, x.atoms._NET_WM_DESKTOP).ok().flatten();
                 if workspace.is_none()
                     || workspace == Some(u32::MAX)
@@ -463,6 +489,9 @@ pub fn focus(t: &Target) -> Result<()> {
 }
 
 pub fn hide(t: &Target) -> Result<()> {
+    if t.pid == Some(std::process::id()) {
+        return minimize(t);
+    }
     current_frame(t)?;
     for win in windows()?
         .into_iter()
@@ -559,6 +588,7 @@ pub fn place(target: &Target, frame: Rect) -> Result<()> {
             && frame.h > 0.,
         "窗口尺寸无效"
     );
+    let frame = target.fit_for_placement(frame);
     display(|x| {
         let win = x.validate(target)?;
         let atoms = &x.atoms;

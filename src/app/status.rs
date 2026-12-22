@@ -1,24 +1,30 @@
 //! The settings view owns Xoop's listener. Order its native window out on
 //! close so the same CPUI view can be reopened from the Dock or status menu.
-use super::CHECK_FOR_UPDATES;
+use super::{CHECK_FOR_UPDATES, Settings, settings};
 use crate::i18n::tr;
 use anyhow::{Context as _, Result};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
-    rc::Retained, sel,
+    rc::Retained, runtime::AnyObject, sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBitmapImageRep, NSImage, NSMenu, NSMenuItem,
-    NSStatusBar, NSStatusItem, NSView, NSWindow, NSWorkspace, NSWorkspaceIconCreationOptions,
+    NSApplication, NSApplicationActivationPolicy, NSBitmapImageRep, NSEvent, NSEventMask, NSFont,
+    NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSView, NSWindow, NSWindowButton,
+    NSWindowStyleMask, NSWorkspace, NSWorkspaceIconCreationOptions,
 };
 use objc2_core_foundation::{CGPoint, CGSize};
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager};
 use objc2_foundation::{
     NSBundle, NSData, NSDistributedNotificationCenter, NSNotification,
-    NSNotificationSuspensionBehavior, NSObject, NSString,
+    NSNotificationSuspensionBehavior, NSObject, NSString, NSUserDefaults,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::time::{Duration, Instant};
+use std::{
+    cell::RefCell,
+    ptr::NonNull,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 struct SettingsHost {
     item: Retained<NSStatusItem>,
@@ -126,6 +132,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn title_drag_covers_the_visible_header_in_both_window_sizes() {
+        for width in [settings::RAIL, settings::WIDTH] {
+            let size = CGSize::new(width.into(), 652.);
+            let hit = |x, y| title_background(CGPoint::new(x, 652. - y), size, 593.);
+            for x in [125., 282., 452., size.width - 1.] {
+                for y in [0., 25., 49.5] {
+                    assert!(hit(x, y));
+                }
+                assert!(!hit(x, 50.));
+                assert!(!hit(x, 89.));
+            }
+            assert!(!hit(-1., 25.));
+            assert!(!hit(size.width, 25.));
+        }
+    }
+
+    #[test]
+    fn inspector_is_clickable_in_both_directions_without_losing_the_bar_above_it() {
+        let size = CGSize::new(1152., 720.);
+        for left in [253., 593.] {
+            let hit = |x, y| title_background(CGPoint::new(x, 720. - y), size, left);
+            assert!(!hit(left, 12.));
+            assert!(!hit(left + 13., 25.));
+            assert!(!hit(left + 25.5, 37.5));
+            assert!(hit(left + 13., 11.5));
+            assert!(hit(left + 13., 38.));
+            assert!(hit(left + 26., 25.));
+        }
+    }
+
+    #[test]
     fn permission_notifications_coalesce_and_wait_for_the_system() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
@@ -173,6 +210,12 @@ define_class!(
             CHECK_PENDING.set(true);
             show_settings();
         }
+        // A direct terminate: action gives only this row an automatic icon
+        // on newer macOS, reserving an icon column across the whole menu.
+        #[unsafe(method(quitXoopFromStatus:))]
+        fn quit_from_status(&self, sender: &NSMenuItem) {
+            NSApplication::sharedApplication(self.mtm()).terminate(Some(sender));
+        }
     }
 );
 
@@ -185,7 +228,6 @@ pub(super) fn install(w: &cpui::Ui<'_>) -> Result<()> {
     // SAFETY: CPUI owns a live NSView for the duration of this borrow.
     let view = unsafe { raw.ns_view.cast::<NSView>().as_ref() };
     let window = view.window().context("未找到设置窗口")?;
-    use objc2_app_kit::NSWindowButton;
     // The release settings window only exposes its close control.
     for button in [
         NSWindowButton::MiniaturizeButton,
@@ -302,18 +344,112 @@ impl Drop for UrlHandler {
     }
 }
 
+fn native_window(ui: &cpui::Ui<'_>) -> Option<Retained<NSWindow>> {
+    let RawWindowHandle::AppKit(raw) = ui.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    // SAFETY: CPUI supplies a live AppKit view on the main thread.
+    unsafe { raw.ns_view.cast::<NSView>().as_ref() }.window()
+}
+
+// AppKit's locationInWindow is in points from the bottom left. Our header
+// includes a one-point bottom rule and a centered 26 pt inspector button.
+fn title_background(at: CGPoint, size: CGSize, toggle: f64) -> bool {
+    let height = f64::from(settings::HEADER_HEIGHT - 1.);
+    let top = size.height - at.y;
+    let inset = (height - 26.) / 2.;
+    (0.0..size.width).contains(&at.x)
+        && (0.0..height).contains(&top)
+        && !((toggle..toggle + 26.).contains(&at.x) && (inset..inset + 26.).contains(&top))
+}
+
+fn can_drag(window: &NSWindow, event: &NSEvent) -> bool {
+    if event.windowNumber() != window.windowNumber()
+        || window.styleMask().contains(NSWindowStyleMask::FullScreen)
+        || window.attachedSheet().is_some()
+        || !window.isMovable()
+    {
+        return false;
+    }
+    let at = event.locationInWindow();
+    title_background(
+        at,
+        window.frame().size,
+        settings::inspector_toggle_x().into(),
+    ) && ![
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
+    ]
+    .into_iter()
+    .filter_map(|kind| window.standardWindowButton(kind))
+    .any(|button| {
+        !button.isHiddenOrHasHiddenAncestor()
+            && button.mouse_inRect(button.convertPoint_fromView(at, None), button.bounds())
+    })
+}
+
+// CPUI prevents AppKit from dragging the integrated title bar by default.
+// Hand the original left mouse down to the window server before the next
+// frame can replace it with a move event. AppKit may keep the mouse up.
+pub(super) struct TitleDrag(Retained<AnyObject>);
+
+impl TitleDrag {
+    pub(super) fn install(ui: &cpui::Ui<'_>, owner: &Rc<RefCell<Settings>>) -> Option<Self> {
+        let window = native_window(ui)?;
+        let owner = Rc::downgrade(owner);
+        let handler = block2::RcBlock::new(move |raw: NonNull<NSEvent>| {
+            // SAFETY: AppKit retains this event for the callback.
+            let event = unsafe { raw.as_ref() };
+            if !can_drag(&window, event)
+                || !owner.upgrade().is_some_and(|owner| {
+                    owner
+                        .try_borrow()
+                        .is_ok_and(|s| !s.ui.editing() && s.recording.is_none())
+                })
+            {
+                return raw.as_ptr();
+            }
+            if !window.isKeyWindow() {
+                window.makeKeyAndOrderFront(None);
+            }
+            if event.clickCount() == 2 {
+                // Follow CPUI's handling of the user's title-bar preference.
+                let key = NSString::from_str("AppleActionOnDoubleClick");
+                let action = NSUserDefaults::standardUserDefaults().stringForKey(&key);
+                match action.map(|s| s.to_string()).as_deref() {
+                    Some("Minimize") => window.miniaturize(None),
+                    Some("None") => {}
+                    _ => window.zoom(None),
+                }
+            } else {
+                window.performWindowDragWithEvent(event);
+            }
+            std::ptr::null_mut()
+        });
+        // SAFETY: AppKit copies the block, calls it on the main thread and
+        // expects either the original event or null if we handled the press.
+        unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                NSEventMask::LeftMouseDown,
+                &handler,
+            )
+        }
+        .map(Self)
+    }
+}
+
+impl Drop for TitleDrag {
+    fn drop(&mut self) {
+        // SAFETY: the token belongs to this single registration.
+        unsafe { NSEvent::removeMonitor(&self.0) };
+    }
+}
+
 /// Keep the traffic lights centered in the 50 pt settings header. AppKit
 /// resets their frames when resizing, changing the display or leaving zoom.
 pub(super) fn layout_title_bar(ui: &cpui::Ui<'_>) {
-    use objc2_app_kit::{NSWindowButton, NSWindowStyleMask};
-    let Ok(handle) = ui.window_handle() else {
-        return;
-    };
-    let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
-        return;
-    };
-    // SAFETY: CPUI supplies a live AppKit view on the main thread.
-    let Some(window) = (unsafe { raw.ns_view.cast::<NSView>().as_ref() }).window() else {
+    let Some(window) = native_window(ui) else {
         return;
     };
     if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
@@ -377,9 +513,14 @@ pub(super) fn update_menu() {
     let mtm = delegate.mtm();
     let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Xoop"));
     menu.setAutoenablesItems(false);
-    // SAFETY: Each selector has one sender parameter. HOST retains the
-    // target until CPUI's release callback removes the status item.
+    // Let AppKit measure localized labels and key equivalents together.
+    // None of these commands uses a checkmark or a mixed state.
+    menu.setShowsStateColumn(false);
+    let size = (NSFont::menuFontOfSize(0.).pointSize() - 1.).max(NSFont::smallSystemFontSize());
+    // SAFETY: The font is non-null. Each selector takes one sender parameter.
+    // HOST retains the target until CPUI removes the status item.
     unsafe {
+        menu.setFont(Some(&NSFont::menuFontOfSize(size)));
         let add = |name: &str, action, key: &str| {
             menu.addItemWithTitle_action_keyEquivalent(
                 &NSString::from_str(name),
@@ -392,8 +533,7 @@ pub(super) fn update_menu() {
         add(tr(CHECK_FOR_UPDATES), Some(sel!(checkXoopUpdates:)), "").setTarget(Some(&delegate));
         add(tr("设置…"), Some(sel!(openXoopSettings:)), ",").setTarget(Some(&delegate));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add(tr("退出 Xoop"), Some(sel!(terminate:)), "q")
-            .setTarget(Some(&NSApplication::sharedApplication(mtm)));
+        add(tr("退出 Xoop"), Some(sel!(quitXoopFromStatus:)), "q").setTarget(Some(&delegate));
     }
     item.setMenu(Some(&menu));
     let app = NSApplication::sharedApplication(mtm);

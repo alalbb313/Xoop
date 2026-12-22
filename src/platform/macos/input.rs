@@ -16,10 +16,28 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 pub struct Monitor {
-    port: CFRetained<CFMachPort>,
-    source: CFRetained<CFRunLoopSource>,
+    events: Events,
     tap: Rc<Tap>,
     gestures: Option<touch::Trackpad>,
+}
+
+enum Events {
+    Session(CFRetained<CFMachPort>, CFRetained<CFRunLoopSource>),
+    Settings(objc2::rc::Retained<objc2::runtime::AnyObject>),
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        match self {
+            Self::Session(port, source) => {
+                CGEvent::tap_enable(port, false);
+                source.invalidate();
+                port.invalidate();
+            }
+            // SAFETY: this token was registered once on the same main thread.
+            Self::Settings(token) => unsafe { NSEvent::removeMonitor(token) },
+        }
+    }
 }
 
 struct Tap {
@@ -50,7 +68,6 @@ impl Monitor {
         settings_active: bool,
         wake: async_channel::Sender<()>,
     ) -> Result<Self> {
-        status()?;
         MainThreadMarker::new().context("全局快捷键需要主线程")?;
         let interval = Duration::from_secs_f64(NSEvent::doubleClickInterval().clamp(0.01, 0.4));
         let tap = Rc::new(Tap {
@@ -58,6 +75,13 @@ impl Monitor {
             wake,
         });
         tap.state.borrow_mut().settings_active = settings_active;
+        if let Err(error) = status() {
+            return if settings_active {
+                Self::local(tap)
+            } else {
+                Err(error)
+            };
+        }
         let events = [
             Event::KeyDown,
             Event::KeyUp,
@@ -93,15 +117,58 @@ impl Monitor {
         tap.state.borrow_mut().filter.fallback =
             gestures.as_ref().is_some_and(touch::Trackpad::fallback);
         Ok(Self {
-            port,
-            source,
+            events: Events::Session(port, source),
             tap,
             gestures,
         })
     }
 
+    // AppKit already delivers events to our key window, even while the user
+    // hasn't granted Accessibility. Keep this path scoped to that window.
+    fn local(tap: Rc<Tap>) -> Result<Self> {
+        use objc2_app_kit::NSEventMask;
+        tap.state.borrow_mut().local_only = true;
+        let listener = Rc::clone(&tap);
+        let handler = block2::RcBlock::new(move |raw: NonNull<NSEvent>| {
+            // SAFETY: AppKit retains the original event for the callback.
+            let event = unsafe { raw.as_ref() };
+            if settings_target(None).is_none() {
+                return raw.as_ptr();
+            }
+            let Some(cg) = event.CGEvent() else {
+                return raw.as_ptr();
+            };
+            let kind = CGEvent::r#type(Some(&cg));
+            if listener.dispatch(|s| handle_input(s, ptr::null_mut(), kind, &cg)) {
+                ptr::null_mut()
+            } else {
+                raw.as_ptr()
+            }
+        });
+        // No gesture events here, so handle_input never uses a tap proxy.
+        let mask = NSEventMask::KeyDown
+            | NSEventMask::KeyUp
+            | NSEventMask::FlagsChanged
+            | NSEventMask::OtherMouseDown
+            | NSEventMask::OtherMouseUp
+            | NSEventMask::LeftMouseDown
+            | NSEventMask::LeftMouseUp;
+        // SAFETY: AppKit copies the block. Events removes it before releasing the tap.
+        let token =
+            unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &handler) }
+                .context("无法监听设置窗口按键")?;
+        Ok(Self {
+            events: Events::Settings(token),
+            tap,
+            gestures: None,
+        })
+    }
+
     pub fn is_listening(&self) -> bool {
-        self.port.is_valid() && CGEvent::tap_is_enabled(&self.port)
+        match &self.events {
+            Events::Session(port, _) => port.is_valid() && CGEvent::tap_is_enabled(port),
+            Events::Settings(_) => true,
+        }
     }
 
     pub fn settings_active(&self) -> bool {
@@ -123,11 +190,13 @@ impl Monitor {
     }
 
     pub fn samples(&mut self, cfg: &Config) -> Result<Vec<Input>> {
-        ensure!(self.port.is_valid(), "全局快捷键连接失效");
-        if !CGEvent::tap_is_enabled(&self.port) {
-            self.cancel();
-            CGEvent::tap_enable(&self.port, true);
-            bail!("全局快捷键已重新连接，请重新触发");
+        if let Events::Session(port, _) = &self.events {
+            ensure!(port.is_valid(), "全局快捷键连接失效");
+            if !CGEvent::tap_is_enabled(port) {
+                CGEvent::tap_enable(port, true);
+                self.cancel();
+                bail!("全局快捷键已重新连接，请重新触发");
+            }
         }
         let source = CGEventSourceStateID::CombinedSessionState;
         let point = cursor()?;
@@ -159,14 +228,14 @@ impl Monitor {
         }
         let now = Instant::now();
         state.system.refresh(now);
-        let flags = CGEventSource::flags_state(source);
-        state.shift = shift(flags, cfg);
-        if !state.captured_left {
-            state.left = CGEventSource::button_state(source, CGMouseButton::Left);
-        }
-        // A hardware poll supplements the event tap. A modifier flag on
-        // arrows or media keys alone must never start a Fn session.
-        if cfg.enabled {
+        if cfg.enabled && !state.local_only {
+            let flags = CGEventSource::flags_state(source);
+            state.shift = shift(flags, cfg);
+            if !state.captured_left {
+                state.left = CGEventSource::button_state(source, CGMouseButton::Left);
+            }
+            // A hardware poll supplements the event tap. A modifier flag on
+            // arrows or media keys alone must never start a Fn session.
             state.function.sample(physical_key_down(FN_CODE));
             state.check_independent(flags, point, now);
             let changed = if cfg.trigger.contains('+') {
@@ -178,6 +247,8 @@ impl Monitor {
                 state.trigger(false, pressed, flags, point, now);
             }
             state.complete_armed(flags, point, now);
+        }
+        if cfg.enabled {
             state.open_if_due(now);
             if state.open() && state.cfg.pointer_control && state.origin != point {
                 state.pointer_moved = true;
@@ -203,14 +274,6 @@ impl Monitor {
         }
         batch.push(latest);
         Ok(batch)
-    }
-}
-
-impl Drop for Monitor {
-    fn drop(&mut self) {
-        CGEvent::tap_enable(&self.port, false);
-        self.source.invalidate();
-        self.port.invalidate();
     }
 }
 
@@ -277,10 +340,11 @@ fn handle_input(
         && matches!(kind, Event::FlagsChanged | Event::KeyDown | Event::KeyUp)
     {
         let code = field(Field::KeyboardEventKeycode) as u16;
-        if let Some(held) =
-            state
-                .chord
-                .update(&state.cfg, Some((kind, code, flags)), physical_key_down)
+        if let Some(held) = state
+            .chord
+            .update(&state.cfg, Some((kind, code, flags)), |key| {
+                !state.local_only && physical_key_down(key)
+            })
         {
             state.trigger(false, held, flags, point, now);
         }
@@ -307,6 +371,7 @@ fn handle_input(
         // interval as the press. Resolve the physical key before routing it.
         if kind == Event::KeyDown
             && !state.modifier.held
+            && !state.local_only
             && physical_key_down(FN_CODE)
             && let Some(held) = state.modifier.sample(true)
         {
@@ -321,6 +386,7 @@ fn handle_input(
             {
                 state.trigger(false, held, flags, point, now);
             }
+            state.complete_armed(flags, point, now);
             false
         }
         Event::OtherMouseDown | Event::OtherMouseUp
@@ -857,13 +923,8 @@ fn destination(
     hit_test: impl FnOnce(bool) -> Result<u64>,
 ) -> Option<Destination> {
     let pointer = cfg.under_pointer && !detached;
-    if !pointer {
-        if settings_active {
-            return (!detached && cfg.radial).then_some(Destination::Preview);
-        }
-        if !cfg.ignore_fullscreen {
-            return Some(Destination::Control(None));
-        }
+    if !pointer && !settings_active && !cfg.ignore_fullscreen {
+        return Some(Destination::Control(None));
     }
     match hit_test(pointer) {
         Ok(id) => Some(Destination::Control(Some(id))),
@@ -872,8 +933,10 @@ fn destination(
         Err(e) if pointer && e.is::<AxUnresponsive>() => (cfg.excluded_apps.is_empty()
             && !cfg.ignore_fullscreen)
             .then_some(Destination::Control(None)),
-        // The desktop and Xoop itself stay previews for the whole press.
-        Err(e) if pointer && e.is::<NoWindow>() && cfg.radial => Some(Destination::Preview),
+        // A missing target can be previewed. Excluded windows pass through.
+        Err(e) if !detached && (pointer || settings_active) && e.is::<NoWindow>() && cfg.radial => {
+            Some(Destination::Preview)
+        }
         Err(_) => None,
     }
 }
@@ -883,6 +946,7 @@ struct State {
     function: ModifierState,
     chord: Chord,
     settings_active: bool,
+    local_only: bool,
     destination: Destination,
     trigger_count: u64,
     filter: touch::Filter,
@@ -919,6 +983,7 @@ impl State {
             function: ModifierState::default(),
             chord: Chord::default(),
             settings_active: false,
+            local_only: false,
             destination: Destination::Control(None),
             trigger_count: 0,
             filter: touch::Filter::default(),
@@ -1156,7 +1221,7 @@ impl State {
         let Some((pid, app)) = self.foreground() else {
             return false;
         };
-        if !cfg.enabled || cfg.excluded(&app) || status().is_err() {
+        if !cfg.enabled || cfg.excluded(&app) || (!self.local_only && status().is_err()) {
             return false;
         }
         if self.active && pid == self.owner && detached == self.independent.is_some() {
@@ -1172,6 +1237,17 @@ impl State {
             return false;
         }
         let target = destination(cfg, self.settings_active, detached, |pointer| {
+            if let Some(target) = settings_target(pointer.then_some(p)) {
+                ensure!(!cfg.excluded(&target.app), "此窗口已排除");
+                ensure!(
+                    !cfg.ignore_fullscreen || !is_fullscreen(&target),
+                    "已忽略全屏窗口"
+                );
+                return Ok(target.id);
+            }
+            if self.local_only || (!pointer && self.settings_active) {
+                return Err(NoWindow.into());
+            }
             let window = selected_window(pointer.then_some(p), 0.035)?;
             let owner = window_owner(&window)?;
             if owner as u32 == std::process::id() {
@@ -1529,7 +1605,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_and_desktop_preview_but_detached_keys_require_an_external_foreground() {
+    fn settings_can_be_controlled_while_desktop_remains_preview_only() {
         let mut cfg = Config::default();
         let no_probe = |_| -> Result<u64> { panic!("unexpected AX lookup") };
         for settings in [false, true] {
@@ -1542,14 +1618,27 @@ mod tests {
                 None
             );
         }
-        assert_eq!(destination(&cfg, true, true, no_probe), None);
+        let main = |pointer: bool| {
+            assert!(!pointer);
+            Ok(1234)
+        };
+        let missing = |_| Err(NoWindow.into());
+        assert_eq!(
+            destination(&cfg, true, true, main),
+            Some(Destination::Control(Some(1234)))
+        );
+        assert_eq!(destination(&cfg, true, true, missing), None);
         assert_eq!(
             destination(&cfg, false, true, no_probe),
             Some(Destination::Control(None))
         );
         cfg.under_pointer = false;
         assert_eq!(
-            destination(&cfg, true, false, no_probe),
+            destination(&cfg, true, false, main),
+            Some(Destination::Control(Some(1234)))
+        );
+        assert_eq!(
+            destination(&cfg, true, false, missing),
             Some(Destination::Preview)
         );
         assert_eq!(

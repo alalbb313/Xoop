@@ -42,7 +42,7 @@ const NAV_TOP: f32 = if cfg!(target_os = "windows") {
 } else {
     49.
 };
-const HEADER_HEIGHT: f32 = if cfg!(target_os = "windows") {
+pub(super) const HEADER_HEIGHT: f32 = if cfg!(target_os = "windows") {
     42.
 } else {
     51.

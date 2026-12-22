@@ -280,6 +280,8 @@ struct Client {
     popup_active: bool,
     #[cfg(target_os = "macos")]
     material: Option<crate::material::Material>,
+    #[cfg(target_os = "macos")]
+    title_drag: Option<status::TitleDrag>,
     jobs: Option<Receiver<crate::ipc::Job>>,
     launch: Launch,
     started: bool,
@@ -333,6 +335,8 @@ pub(super) fn run(
         popup_active: false,
         #[cfg(target_os = "macos")]
         material: None,
+        #[cfg(target_os = "macos")]
+        title_drag: None,
     };
     #[cfg(target_os = "macos")]
     let _urls = (launch != Launch::Demo).then(|| status::UrlHandler::new(_tx));
@@ -373,9 +377,15 @@ impl Client {
         let s = self.owner.borrow();
         #[cfg(not(target_os = "macos"))]
         let mut s = self.owner.borrow_mut();
+        if !s.demo
+            && let Err(e) = platform::register_settings_window(ui)
+        {
+            eprintln!("无法登记设置窗口 • {e}");
+        }
         #[cfg(target_os = "macos")]
         {
             use raw_window_handle::HasWindowHandle;
+            self.title_drag = status::TitleDrag::install(ui, &self.owner);
             self.material = ui
                 .window_handle()
                 .ok()
@@ -651,13 +661,12 @@ impl cpui::App for Client {
         let root = s.render(&mut w, &mut self.cx);
         drop(s);
         view::surface(root, ui, &mut self.input, &mut w, &mut self.cx);
-        // CPUI disables AppKit background dragging on an integrated title
-        // bar. Keep the inspector toggle outside the draggable area.
+        // Fall back to CPUI only if AppKit couldn't install its handler.
         #[cfg(target_os = "macos")]
-        if drag_title {
+        if self.title_drag.is_none() && drag_title {
             let toggle = settings::inspector_toggle_x();
             let width = w.viewport_size().width;
-            let height = ui.title_bar_insets().height;
+            let height = settings::HEADER_HEIGHT - 1.;
             for (start, end) in [(0., toggle), (toggle + 26., width)] {
                 ui.row()
                     .absolute()
@@ -685,6 +694,9 @@ impl Drop for Client {
         {
             s.tray = None;
             platform::restore_fullscreen();
+        }
+        if !s.demo {
+            platform::unregister_settings_window();
         }
         #[cfg(target_os = "linux")]
         if let Some(tx) = s.tray_events.take() {

@@ -3,9 +3,12 @@
 use super::*;
 
 mod input;
+mod settings_window;
 mod touch;
 mod windows;
 pub use input::{Monitor, recorded_modifier};
+use settings_window::{SettingsWindow, settings_target};
+pub use settings_window::{register_settings_window, unregister_settings_window};
 pub use windows::{
     apps, current_frame, focus, haptic, hide, is_fullscreen, move_pointer,
     system_window_animations, system_window_manager_available, system_window_padding,
@@ -31,7 +34,28 @@ pub struct Target {
     pub id: u64,
     pub frame: Rect,
     // Keep the specific window alive across preview, even if focus changes.
-    window: CFRetained<AXUIElement>,
+    window: TargetWindow,
+}
+
+enum TargetWindow {
+    External(CFRetained<AXUIElement>),
+    Settings(SettingsWindow),
+}
+
+impl Target {
+    fn ax_window(&self) -> Result<&CFRetained<AXUIElement>> {
+        match &self.window {
+            TargetWindow::External(window) => Ok(window),
+            TargetWindow::Settings(_) => Err(NoWindow.into()),
+        }
+    }
+
+    pub fn fit_frame(&self, frame: Rect, work: Rect) -> Rect {
+        match &self.window {
+            TargetWindow::Settings(window) => window.fit_frame(frame, work),
+            TargetWindow::External(_) => frame,
+        }
+    }
 }
 
 pub fn status() -> Result<()> {
@@ -120,6 +144,9 @@ fn under_cursor(system: &AXUIElement, cursor: CGPoint) -> Result<CFRetained<AXUI
         )?;
         CFRetained::from_raw(NonNull::new(hit.cast_mut()).context("鼠标下没有可操作的窗口")?)
     };
+    // The topmost window may have changed since the AppKit hit test.
+    // Reject our process before querying attributes of the new element.
+    window_pid(&hit)?;
     if attribute::<CFString>(&hit, "AXRole").is_ok_and(|r| r.to_string() == "AXWindow") {
         return Ok(hit);
     }
@@ -164,6 +191,11 @@ fn focused_window(app: &AXUIElement, timeout: f32) -> Result<CFRetained<AXUIElem
 }
 
 fn selected_window(at: Option<CGPoint>, timeout: f32) -> Result<CFRetained<AXUIElement>> {
+    // Never ask the main thread to service its own synchronous AX requests.
+    // A sheet or a popup belongs to us, but is not a window we can move.
+    if settings_window::owns_hit(at) {
+        return Err(NoWindow.into());
+    }
     // SAFETY: The system-wide AX object is retained by the binding.
     let system = unsafe { AXUIElement::new_system_wide() };
     unsafe { system.set_messaging_timeout(timeout) };
@@ -185,6 +217,7 @@ fn selected_window(at: Option<CGPoint>, timeout: f32) -> Result<CFRetained<AXUIE
             }
         }
         let app: CFRetained<AXUIElement> = attribute(&system, "AXFocusedApplication")?;
+        window_pid(&app)?;
         focused_window(&app, timeout)
     };
     let window = resolve().map_err(|_| NoWindow)?;
@@ -217,19 +250,19 @@ fn target_id(pid: i32, window: &AXUIElement) -> u64 {
 }
 
 pub fn capture(under_pointer: bool) -> Result<Target> {
-    status()?;
-    target_from_window(selected_window(
-        under_pointer.then(cursor).transpose()?,
-        0.25,
-    )?)
+    capture_target(under_pointer.then(cursor).transpose()?)
 }
 
 pub fn capture_at(x: f32, y: f32) -> Result<Target> {
+    capture_target(Some(CGPoint::new(x.into(), y.into())))
+}
+
+fn capture_target(at: Option<CGPoint>) -> Result<Target> {
+    if let Some(target) = settings_target(at) {
+        return Ok(target);
+    }
     status()?;
-    target_from_window(selected_window(
-        Some(CGPoint::new(x.into(), y.into())),
-        0.25,
-    )?)
+    target_from_window(selected_window(at, 0.25)?)
 }
 
 fn target_from_window(window: CFRetained<AXUIElement>) -> Result<Target> {
@@ -245,7 +278,7 @@ fn target_from_window(window: CFRetained<AXUIElement>) -> Result<Target> {
         id,
         frame,
         app,
-        window,
+        window: TargetWindow::External(window),
     })
 }
 
@@ -279,12 +312,16 @@ pub fn place(target: &Target, frame: Rect) -> Result<()> {
         "窗口尺寸无效"
     );
     ensure!(!is_fullscreen(target), "请先退出 macOS 全屏模式");
-    let before = read_frame(&target.window)?;
+    let window = match &target.window {
+        TargetWindow::External(window) => window,
+        TargetWindow::Settings(window) => return window.place(frame),
+    };
+    let before = read_frame(window)?;
     let resize = frame.w != before.w || frame.h != before.h;
-    if let Err(error) = write_frame(&target.window, frame, resize) {
+    if let Err(error) = write_frame(window, frame, resize) {
         // A failure after a successful resize can otherwise leave a half-moved window.
-        if read_frame(&target.window).is_ok_and(|current| current != before) {
-            write_frame(&target.window, before, resize).with_context(|| {
+        if read_frame(window).is_ok_and(|current| current != before) {
+            write_frame(window, before, resize).with_context(|| {
                 crate::i18n::tr("{error}，恢复原窗口也失败了")
                     .replace("{error}", crate::i18n::tr(&error.to_string()))
             })?;
@@ -295,17 +332,22 @@ pub fn place(target: &Target, frame: Rect) -> Result<()> {
 }
 
 pub fn minimize(target: &Target) -> Result<()> {
-    set_attribute(&target.window, "AXMinimized", CFBoolean::new(true))
+    match &target.window {
+        TargetWindow::Settings(window) => window.minimize(),
+        TargetWindow::External(window) => {
+            set_attribute(window, "AXMinimized", CFBoolean::new(true))
+        }
+    }
 }
 
 pub fn fullscreen(target: &Target) -> Result<()> {
-    let current = attribute::<CFBoolean>(&target.window, "AXFullScreen")
-        .context("当前窗口不支持 macOS 原生全屏")?;
-    set_attribute(
-        &target.window,
-        "AXFullScreen",
-        CFBoolean::new(!current.as_bool()),
-    )
+    let window = match &target.window {
+        TargetWindow::External(window) => window,
+        TargetWindow::Settings(window) => return window.fullscreen(),
+    };
+    let current =
+        attribute::<CFBoolean>(window, "AXFullScreen").context("当前窗口不支持 macOS 原生全屏")?;
+    set_attribute(window, "AXFullScreen", CFBoolean::new(!current.as_bool()))
 }
 
 fn from_appkit(frame: CGRect, primary_height: f64) -> Rect {

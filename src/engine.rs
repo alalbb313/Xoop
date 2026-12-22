@@ -319,6 +319,12 @@ impl Session {
             Some(a) if a.adjusts() => self.resolved,
             Some(act) => Some(act.frame(work, self.target.frame, cfg.padding(), cfg.step as f32)),
         };
+        // Preview the same minimum-size correction the native settings
+        // window will apply on commit. Restore and stash use saved frames.
+        let frame = match choice.action {
+            Some(Undo | Initial | Fullscreen | Stash | Unstash) => frame,
+            _ => frame.map(|r| self.target.fit_frame(r, work)),
+        };
         let screen = frame
             .and_then(|r| display_at(&self.screens, r.center()))
             .filter(|_| choice.action != Some(Stash))

@@ -4,7 +4,8 @@
 mkdir -p fixture/src/platform/macos
 cp "$root/Cargo.lock" fixture/
 sed -e 's/xoop-cpui/xoop-contact-probe/g' -e 's/"xoop"/"contact-probe"/g' \
-    -e '/^cpui =/d' -e '/^embed-resource =/d' \
+    -e '/^cpui =/d' -e '/^cpui-render =/d' -e '/^embed-resource =/d' \
+    -e '/^\[patch.crates-io\]/,$d' \
     "$root/Cargo.toml" > fixture/Cargo.toml
 echo 'objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["objc2-core-foundation"] }' >> fixture/Cargo.toml
 {
@@ -19,7 +20,7 @@ cp -R "$root/src/i18n" fixture/src/
 cp "$root/src/platform/"{mod,status}.rs fixture/src/platform/
 mkdir -p fixture/assets
 cp "$root/assets/"status*.png fixture/assets/
-cp "$root/src/platform/macos/"{input,windows}.rs fixture/src/platform/macos/
+cp "$root/src/platform/macos/"{input,settings_window,windows}.rs fixture/src/platform/macos/
 # Replace just the physical input providers. Still use AX for hit testing and sizing.
 sed 's/under_pointer.then(cursor)/under_pointer.then(touch::test_position)/' \
     "$root/src/platform/macos.rs" > fixture/src/platform/macos.rs

@@ -187,7 +187,7 @@ fn sided_key(key: VIRTUAL_KEY, scan: u32, extended: bool) -> VIRTUAL_KEY {
 }
 
 fn preview_surface(own: bool, desktop: bool, class: &str) -> bool {
-    own || desktop || desktop_class(class)
+    !own && (desktop || desktop_class(class))
 }
 
 fn command_side_matches(left_only: bool, down: impl Fn(VIRTUAL_KEY) -> bool) -> bool {
@@ -256,11 +256,14 @@ impl Router {
             detached,
             window_at,
             |hwnd| {
-                if hwnd != owner
-                    && !self.cfg.excluded_apps.is_empty()
-                    && process_name(window_pid(owner)).is_some_and(|app| self.cfg.excluded(&app))
-                {
-                    return None;
+                if hwnd != owner {
+                    let pid = window_pid(owner);
+                    if (pid == std::process::id() && !allowed_owner(owner as usize, Some(pid)))
+                        || (!self.cfg.excluded_apps.is_empty()
+                            && process_name(pid).is_some_and(|app| self.cfg.excluded(&app)))
+                    {
+                        return None;
+                    }
                 }
                 window_mode(&self.cfg, hwnd)
             },
@@ -802,8 +805,8 @@ mod tests {
     }
 
     #[test]
-    fn only_settings_and_shell_surfaces_fall_back_to_preview() {
-        assert!(preview_surface(true, false, "CPUI"));
+    fn only_shell_surfaces_fall_back_to_preview() {
+        assert!(!preview_surface(true, false, "CPUI"));
         assert!(preview_surface(false, true, ""));
         for shell in [
             "Progman",

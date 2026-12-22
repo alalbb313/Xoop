@@ -59,28 +59,40 @@ pub fn apps() -> Result<Vec<String>> {
 }
 
 pub fn current_frame(t: &Target) -> Result<Rect> {
-    read_frame(&t.window)
+    match &t.window {
+        TargetWindow::External(window) => read_frame(window),
+        TargetWindow::Settings(window) => window.frame(),
+    }
 }
 
 pub fn is_fullscreen(t: &Target) -> bool {
-    attribute::<CFBoolean>(&t.window, "AXFullScreen").is_ok_and(|value| value.as_bool())
+    match &t.window {
+        TargetWindow::External(window) => {
+            attribute::<CFBoolean>(window, "AXFullScreen").is_ok_and(|value| value.as_bool())
+        }
+        TargetWindow::Settings(window) => window.is_fullscreen(),
+    }
 }
 
 pub fn focus(t: &Target) -> Result<()> {
-    let app = running_app(window_pid(&t.window)?)?;
+    let window = match &t.window {
+        TargetWindow::External(window) => window,
+        TargetWindow::Settings(window) => return window.focus(),
+    };
+    let app = running_app(window_pid(window)?)?;
     if app.isHidden() {
         app.unhide();
     }
-    if attribute::<CFBoolean>(&t.window, "AXMinimized").is_ok_and(|v| v.as_bool()) {
-        set_attribute(&t.window, "AXMinimized", CFBoolean::new(false))?;
+    if attribute::<CFBoolean>(window, "AXMinimized").is_ok_and(|v| v.as_bool()) {
+        set_attribute(window, "AXMinimized", CFBoolean::new(false))?;
     }
     // AXRaise targets the exact captured window; activating the app alone
     // would select whichever of its windows was active most recently.
-    let _ = set_attribute(&t.window, "AXMain", CFBoolean::new(true));
+    let _ = set_attribute(window, "AXMain", CFBoolean::new(true));
     app.activateWithOptions(NSApplicationActivationOptions::empty());
     // SAFETY: AXRaise is a no-argument action on this retained AXWindow.
     ax_check(
-        unsafe { t.window.perform_action(&CFString::from_str("AXRaise")) },
+        unsafe { window.perform_action(&CFString::from_str("AXRaise")) },
         "AXRaise",
     )
 }
@@ -150,11 +162,11 @@ fn tile_command(action: Action) -> Option<&'static str> {
     })
 }
 
-fn same_focused_window(app: &AXUIElement, target: &Target, pid: i32) -> bool {
+fn same_focused_window(app: &AXUIElement, window: &AXUIElement, pid: i32) -> bool {
     // A frontmost process may own many windows, including modal sheets. Never
     // use AXMainWindow as a substitute for the focused window for a menu press.
     attribute::<AXUIElement>(app, "AXFocusedWindow").is_ok_and(|focused| {
-        CFEqual(Some(&focused), Some(&target.window))
+        CFEqual(Some(&focused), Some(window))
             && foreground().is_some_and(|(active, _)| active == pid)
     })
 }
@@ -221,7 +233,10 @@ pub fn try_system_resize(target: &Target, action: Action, screen: Rect) -> bool 
     let Some(command) = tile_command(action) else {
         return false;
     };
-    let Ok(pid) = window_pid(&target.window) else {
+    let Ok(window) = target.ax_window() else {
+        return false;
+    };
+    let Ok(pid) = window_pid(window) else {
         return false;
     };
     if !foreground().is_some_and(|(active, _)| active == pid) {
@@ -230,7 +245,7 @@ pub fn try_system_resize(target: &Target, action: Action, screen: Rect) -> bool 
     // SAFETY: The captured AXWindow supplied a positive, non-self process ID.
     let app = unsafe { AXUIElement::new_application(pid) };
     unsafe { app.set_messaging_timeout(0.05) };
-    if !same_focused_window(&app, target, pid) || is_fullscreen(target) {
+    if !same_focused_window(&app, window, pid) || is_fullscreen(target) {
         return false;
     }
     let direct = matches!(action, Action::Maximize | Action::Center);
@@ -244,7 +259,7 @@ pub fn try_system_resize(target: &Target, action: Action, screen: Rect) -> bool 
             let (x, y) = frame.center();
             screen.contains(x, y)
         })
-        || !same_focused_window(&app, target, pid)
+        || !same_focused_window(&app, window, pid)
     {
         return false;
     }
@@ -254,10 +269,11 @@ pub fn try_system_resize(target: &Target, action: Action, screen: Rect) -> bool 
 }
 
 pub fn hide(t: &Target) -> Result<()> {
-    ensure!(
-        running_app(window_pid(&t.window)?)?.hide(),
-        "无法隐藏当前应用"
-    );
+    let window = match &t.window {
+        TargetWindow::External(window) => window,
+        TargetWindow::Settings(window) => return window.hide(),
+    };
+    ensure!(running_app(window_pid(window)?)?.hide(), "无法隐藏当前应用");
     Ok(())
 }
 
@@ -276,6 +292,10 @@ pub fn move_pointer(x: f32, y: f32) {
 
 impl Target {
     pub fn window_id(&self) -> Result<u32> {
+        let window = match &self.window {
+            TargetWindow::External(window) => window,
+            TargetWindow::Settings(window) => return window.number(),
+        };
         // Resolve the AX-to-Quartz bridge lazily. Its absence must not prevent
         // regular resizing on a different version of macOS.
         type GetWindow = unsafe extern "C" fn(&AXUIElement, *mut u32) -> AXError;
@@ -298,7 +318,7 @@ impl Target {
             .context("此系统无法读取窗口编号")?;
         let mut id = 0;
         // SAFETY: The AX proxy and the output are valid for the entire call.
-        ax_check(unsafe { get(&self.window, &mut id) }, "窗口编号")?;
+        ax_check(unsafe { get(window, &mut id) }, "窗口编号")?;
         ensure!(id != 0, "窗口编号无效");
         Ok(id)
     }

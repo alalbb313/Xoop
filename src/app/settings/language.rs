@@ -2,7 +2,7 @@ use super::*;
 use crate::i18n::{Language, tr};
 
 const VISIBLE_ROWS: usize = 9;
-const ROW_HEIGHT: f32 = 29.;
+const ROW_HEIGHT: f32 = 22.;
 
 fn next_language(index: usize, key: &str) -> Option<usize> {
     let count = Language::ALL.len();
@@ -18,17 +18,40 @@ fn next_language(index: usize, key: &str) -> Option<usize> {
 }
 
 impl Settings {
+    fn language_chevron(&self, down: bool) -> Div {
+        let (name, path) = if down {
+            ("chevron.down", "M3 8l9 9 9-9")
+        } else {
+            ("chevron.up", "M3 16l9-9 9 9")
+        };
+        symbol(
+            name,
+            path,
+            if self.cfg.dark { 0xb6b6b7 } else { 0x65656a },
+            9.,
+        )
+    }
+
     pub(super) fn language_row(&self, cx: &mut Cx) -> Div {
         let hover = self.fill();
+        let rtl = crate::i18n::is_rtl();
         let selector = self
             .row()
             .id("language")
-            .when(crate::i18n::is_rtl(), |d| d.pl(px(4.)))
-            .when(!crate::i18n::is_rtl(), |d| d.pr(px(4.)))
+            .when(rtl, |d| d.pl(px(4.)))
+            .when(!rtl, |d| d.pr(px(4.)))
             .cursor_pointer()
             .hover(move |d| d.bg(hover))
             .child(tr("语言"))
-            .child(self.pill(format!("{}    ⌄", self.cfg.language.name())))
+            .child(
+                self.pill(self.cfg.language.name())
+                    .when(rtl, |d| d.flex_row_reverse())
+                    .min_h(px(24.))
+                    .px(px(6.))
+                    .gap(px(5.))
+                    .rounded(px(7.))
+                    .child(self.language_chevron(true)),
+            )
             .on_click(cx.listener(|s, _, _, cx| {
                 if s.ui.typing.take().is_some() {
                     s.ui.query.clear();
@@ -54,14 +77,14 @@ impl Settings {
                         .id(("language-option", i))
                         .cursor_pointer()
                         .flex()
-                        .when(crate::i18n::is_rtl(), |d| d.flex_row_reverse())
+                        .when(rtl, |d| d.flex_row_reverse())
                         .items_center()
                         .h(px(ROW_HEIGHT))
-                        .rounded(px(6.))
-                        .px(px(7.))
+                        .rounded(px(5.))
+                        .px(px(5.))
                         .when(selected == i, |d| d.bg(self.control_accent().alpha(0.18)))
                         .hover(move |d| d.bg(highlight))
-                        .child(div().w(px(20.)).child(if self.cfg.language == *language {
+                        .child(div().w(px(16.)).child(if self.cfg.language == *language {
                             "✓"
                         } else {
                             ""
@@ -72,14 +95,17 @@ impl Settings {
                             s.select_language(i, cx);
                         }))
                 }));
-            let menu = stack()
+            // Let the widest localized row set the width, even when it is
+            // outside the scroll viewport. Anchor only the trailing edge.
+            let menu = div()
+                .flex()
+                .flex_col()
                 .absolute()
-                .top(px(2.))
-                .when(crate::i18n::is_rtl(), |d| d.left(px(3.)))
-                .when(!crate::i18n::is_rtl(), |d| d.right(px(3.)))
-                .w(px(210.))
-                .p(px(5.))
-                .rounded(px(11.))
+                .top(px(4.))
+                .when(rtl, |d| d.left(px(4.)))
+                .when(!rtl, |d| d.right(px(4.)))
+                .p(px(4.))
+                .rounded(px(9.))
                 .border_1()
                 .border_color(self.line())
                 .shadow_lg()
@@ -105,12 +131,11 @@ impl Settings {
             } else {
                 "languages-prev"
             })
-            .h(px(19.))
+            .h(px(16.))
             .rounded(px(5.))
-            .text_color(self.muted())
             .cursor_pointer()
             .hover(move |d| d.bg(hover))
-            .child(if down { "⌄" } else { "⌃" })
+            .child(self.language_chevron(down))
             .on_click(cx.listener(move |s, _, _, cx| {
                 cx.stop_propagation();
                 let scroll = &s.ui.language_scroll;
@@ -153,7 +178,65 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{Language, VISIBLE_ROWS, next_language};
+    use super::*;
+
+    #[test]
+    fn menu_uses_the_widest_label_at_the_current_font_size() {
+        use crate::app::visual_tests::TestView;
+        use async_executor::LocalExecutor;
+        use std::rc::Rc;
+
+        struct Menu(TestView, f32);
+        impl cpui::App for Menu {
+            fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+                let view = &mut self.0;
+                let mut window = Window::new(ui);
+                let row = view
+                    .owner
+                    .borrow()
+                    .language_row(&mut view.cx)
+                    .w_full()
+                    .text_size(self.1);
+                surface(row, ui, &mut view.view, &mut window, &mut view.cx);
+            }
+        }
+
+        let owner = Settings::test_window(Config::default());
+        owner.borrow_mut().ui.language_menu = Some(1);
+        let scroll = owner.borrow().ui.language_scroll.clone();
+        let executor = Rc::new(LocalExecutor::new());
+        let mut menu = Menu(
+            TestView {
+                owner: owner.clone(),
+                cx: App::new(&owner, &executor),
+                view: Surface::default(),
+            },
+            12.,
+        );
+        let mut ctx = cpui::Context::new(cpui::Theme::light());
+        let mut output = cpui::Offscreen::new(360., 320., 1.25).unwrap();
+        ctx.frame(&mut output, &mut menu);
+        let compact = scroll.bounds();
+        assert_eq!(compact.size.height, VISIBLE_ROWS as f32 * ROW_HEIGHT);
+        scroll.scroll_to_item(Language::ALL.len() - 1);
+        ctx.frame(&mut output, &mut menu);
+        assert_eq!(scroll.top_item(), Language::ALL.len() - VISIBLE_ROWS);
+        assert_eq!(scroll.bounds(), compact);
+        menu.1 = 16.;
+        ctx.frame(&mut output, &mut menu);
+        assert!(scroll.bounds().size.width > compact.size.width);
+        assert_eq!(scroll.bounds().right(), compact.right());
+        scroll.scroll_to_top_of_item(0);
+        ctx.frame(&mut output, &mut menu);
+        let selected = scroll.bounds_for_item(1).unwrap().center();
+        ctx.input.pointer = Some((selected.x, selected.y));
+        ctx.input.pressed = true;
+        ctx.input.released = true;
+        ctx.frame(&mut output, &mut menu);
+        let settings = owner.borrow();
+        assert_eq!(settings.cfg.language, Language::Simplified);
+        assert!(settings.ui.language_menu.is_none());
+    }
 
     #[test]
     fn keyboard_reaches_languages_beyond_first_page() {

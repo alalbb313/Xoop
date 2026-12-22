@@ -593,14 +593,12 @@ impl<'a> Router<'a> {
         let (x, y) = (p.root_x as f32, p.root_y as f32);
         let detached = self.chord.independent != 0;
         let target = if self.cfg.under_pointer && !detached {
-            // Settings can have keyboard focus while the pointer is over a
-            // different app. Continue to honor exclusions on other owners.
-            if self.x.first(win, self.x.atoms._NET_WM_PID)? != Some(std::process::id())
-                && !self.allowed(win)
-            {
+            // Check exclusions on both the keyboard owner and pointer target.
+            let hit = self.x.window_at(x, y).ok();
+            if hit != Some(win) && !self.allowed(win) {
                 return Ok(false);
             }
-            self.x.window_at(x, y).ok()
+            hit
         } else {
             Some(win)
         };

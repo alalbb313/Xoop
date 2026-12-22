@@ -23,7 +23,7 @@ pub fn verify_owned(target: &Target) -> Result<()> {
     let owner = OWNER.get().context("no approved window")?;
     let app = "local.loop.probe";
     ensure!(
-        window_pid(&target.window)? == owner.pid,
+        window_pid(target.ax_window()?)? == owner.pid,
         "owned window PID changed"
     );
     ensure!(
@@ -36,13 +36,13 @@ pub fn verify_owned(target: &Target) -> Result<()> {
         "lost foreground"
     );
     ensure!(
-        attribute::<CFString>(&target.window, "AXTitle")?.to_string() == owner.title,
+        attribute::<CFString>(target.ax_window()?, "AXTitle")?.to_string() == owner.title,
         "unexpected title"
     );
     let application = unsafe { AXUIElement::new_application(owner.pid) };
     ensure!(
         attribute::<CFBoolean>(&application, "AXFrontmost")?.as_bool()
-            && attribute::<AXUIElement>(&application, "AXFocusedWindow")? == target.window,
+            && attribute::<AXUIElement>(&application, "AXFocusedWindow")? == *target.ax_window()?,
         "probe target no longer focused"
     );
     Ok(())

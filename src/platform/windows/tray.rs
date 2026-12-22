@@ -221,17 +221,39 @@ fn restore(hwnd: HWND) {
     }
 }
 
-fn menu(hwnd: HWND) {
-    let Ok(point) = cursor() else { return };
+fn tray_menu() -> HMENU {
+    // SAFETY: Win32 copies the style and strings. The caller owns the popup.
     unsafe {
         let menu = CreatePopupMenu();
         if menu.is_null() {
-            restore(hwnd);
-            return;
+            return menu;
         }
+        // No command has an icon or checkmark. Drop that empty column and
+        // let Windows measure the localized labels at the current menu DPI.
+        SetMenuInfo(
+            menu,
+            &MENUINFO {
+                cbSize: size_of::<MENUINFO>() as u32,
+                fMask: MIM_STYLE,
+                dwStyle: MNS_NOCHECK,
+                ..Default::default()
+            },
+        );
         AppendMenuW(menu, MF_STRING, 1, localized_wide("打开设置").as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(menu, MF_STRING, 2, localized_wide("退出 Xoop").as_ptr());
+        menu
+    }
+}
+
+fn menu(hwnd: HWND) {
+    let Ok(point) = cursor() else { return };
+    let menu = tray_menu();
+    if menu.is_null() {
+        restore(hwnd);
+        return;
+    }
+    unsafe {
         SetForegroundWindow(hwnd);
         let command = TrackPopupMenu(
             menu,
@@ -362,6 +384,26 @@ mod tests {
             _ => return 0,
         }
         1
+    }
+
+    #[test]
+    fn tray_popup_has_no_check_column_and_keeps_native_commands() {
+        let menu = tray_menu();
+        assert!(!menu.is_null());
+        let mut info = MENUINFO {
+            cbSize: size_of::<MENUINFO>() as u32,
+            fMask: MIM_STYLE,
+            ..Default::default()
+        };
+        // SAFETY: the popup is owned by this thread and never displayed.
+        unsafe {
+            assert_ne!(GetMenuInfo(menu, &mut info), 0);
+            assert_ne!(info.dwStyle & MNS_NOCHECK, 0);
+            assert_eq!(GetMenuItemCount(menu), 3);
+            assert_eq!(GetMenuItemID(menu, 0), 1);
+            assert_eq!(GetMenuItemID(menu, 2), 2);
+            DestroyMenu(menu);
+        }
     }
 
     #[test]
