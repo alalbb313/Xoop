@@ -11,7 +11,7 @@
 
 Plaats de cursor op een venster en houd de activeringstoets ingedrukt. Wijs een indeling op de ring aan en laat de toets los om het venster op zijn plek te zetten.
 
-| Platform | Downloaden · [v0.0.7](https://github.com/alalbb313/Xoop/releases/latest) | Standaardtoets voor activering |
+| Platform | Downloaden · [v0.0.8](https://github.com/alalbb313/Xoop/releases/latest) | Standaardtoets voor activering |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Linker Shift-toets</kbd> + <kbd>Linker ⌘-toets</kbd> |
 | **Windows x64** | [Draagbare versie EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Linker Shift-toets</kbd> + <kbd>Linker Win-toets</kbd> |

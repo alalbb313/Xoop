@@ -11,7 +11,7 @@
 
 ضع المؤشر فوق نافذة واضغط مطولًا على مفتاح التنشيط. أشر إلى تخطيط في القائمة الدائرية ثم حرّر المفتاح لتستقر النافذة في مكانها.
 
-| المنصة | تنزيل · [v0.0.7](https://github.com/alalbb313/Xoop/releases/latest) | مفتاح التنشيط الافتراضي |
+| المنصة | تنزيل · [v0.0.8](https://github.com/alalbb313/Xoop/releases/latest) | مفتاح التنشيط الافتراضي |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح ⌘ الأيسر</kbd> |
 | **Windows x64** | [نسخة محمولة EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح Win الأيسر</kbd> |

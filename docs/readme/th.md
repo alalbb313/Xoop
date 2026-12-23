@@ -11,7 +11,7 @@
 
 วางตัวชี้บนหน้าต่างแล้วกดปุ่มเรียกใช้ค้างไว้ ชี้ไปที่เค้าโครงบนเมนูวงกลม แล้วปล่อยปุ่มเพื่อจัดหน้าต่างให้พอดีกับตำแหน่งที่เลือก
 
-| แพลตฟอร์ม | ดาวน์โหลด · [v0.0.7](https://github.com/alalbb313/Xoop/releases/latest) | ปุ่มเรียกใช้เริ่มต้น |
+| แพลตฟอร์ม | ดาวน์โหลด · [v0.0.8](https://github.com/alalbb313/Xoop/releases/latest) | ปุ่มเรียกใช้เริ่มต้น |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>⌘ ด้านซ้าย</kbd> |
 | **Windows x64** | [รุ่นพกพา EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>Win ด้านซ้าย</kbd> |

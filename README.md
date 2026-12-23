@@ -11,7 +11,7 @@
 
 Hover over a window and hold the trigger keys. Move the pointer around the ring to preview a layout, then release the keys to snap the window into place.
 
-| Platform | Download · [v0.0.7](https://github.com/alalbb313/Xoop/releases/latest) | Default trigger |
+| Platform | Download · [v0.0.8](https://github.com/alalbb313/Xoop/releases/latest) | Default trigger |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Left Shift</kbd> + <kbd>Left ⌘</kbd> |
 | **Windows x64** | [Portable EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Left Shift</kbd> + <kbd>Left Win</kbd> |
