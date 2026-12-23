@@ -11,7 +11,7 @@
 
 Bewege den Mauszeiger über ein Fenster und halte die Auslösetaste gedrückt. Zeige auf ein Layout im Ring und lass die Taste los. Das Fenster rastet an der gewählten Stelle ein.
 
-| Plattform | Download · [v0.0.8](https://github.com/alalbb313/Xoop/releases/latest) | Standard-Auslösetaste |
+| Plattform | Download · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | Standard-Auslösetaste |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Linke Shift-Taste</kbd> + <kbd>Linke ⌘-Taste</kbd> |
 | **Windows x64** | [Portable Version EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Linke Shift-Taste</kbd> + <kbd>Linke Win-Taste</kbd> |

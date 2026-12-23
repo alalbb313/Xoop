@@ -11,7 +11,7 @@
 
 Наведите указатель на окно и удерживайте клавишу активации. Укажите на нужный макет в круговом меню и отпустите клавишу. Окно займёт выбранное место.
 
-| Платформа | Скачать · [v0.0.8](https://github.com/alalbb313/Xoop/releases/latest) | Клавиша активации по умолчанию |
+| Платформа | Скачать · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | Клавиша активации по умолчанию |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша ⌘</kbd> |
 | **Windows x64** | [Портативная версия EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша Win</kbd> |

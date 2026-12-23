@@ -11,7 +11,7 @@
 
 Đưa con trỏ lên cửa sổ và giữ phím kích hoạt. Trỏ vào một bố cục trên vòng tròn rồi thả phím để đặt cửa sổ vào vị trí đã chọn.
 
-| Nền tảng | Tải xuống · [v0.0.8](https://github.com/alalbb313/Xoop/releases/latest) | Phím kích hoạt mặc định |
+| Nền tảng | Tải xuống · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | Phím kích hoạt mặc định |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Shift bên trái</kbd> + <kbd>⌘ bên trái</kbd> |
 | **Windows x64** | [Bản chạy trực tiếp EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Shift bên trái</kbd> + <kbd>Win bên trái</kbd> |

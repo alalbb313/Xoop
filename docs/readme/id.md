@@ -11,7 +11,7 @@
 
 Arahkan penunjuk ke jendela dan tahan tombol pemicu. Pilih tata letak pada menu lingkaran, lalu lepas tombol untuk memindahkan jendela ke posisi yang dipilih.
 
-| Platform | Unduh · [v0.0.8](https://github.com/alalbb313/Xoop/releases/latest) | Pemicu bawaan |
+| Platform | Unduh · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | Pemicu bawaan |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Shift kiri</kbd> + <kbd>⌘ kiri</kbd> |
 | **Windows x64** | [Portabel EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Shift kiri</kbd> + <kbd>Win kiri</kbd> |

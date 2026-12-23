@@ -11,7 +11,7 @@
 
 把光标放在目标窗口上，按住触发键。移动鼠标选择布局，松开按键，窗口就会移到预览的位置。
 
-| 系统 | 下载 · [v0.0.8](https://github.com/alalbb313/Xoop/releases/latest) | 默认触发键 |
+| 系统 | 下载 · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | 默认触发键 |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>左 Shift</kbd> + <kbd>左 ⌘</kbd> |
 | **Windows x64** | [单文件 EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>左 Shift</kbd> + <kbd>左 Win</kbd> |
