@@ -31,8 +31,13 @@ pub fn register_settings_window(window: &impl raw_window_handle::HasWindowHandle
         bail!("需要 Win32 设置窗口");
     };
     let hwnd = handle.hwnd.get() as HWND;
-    ensure!(window_pid(hwnd) == std::process::id(), "需要 Xoop 设置窗口");
-    set_settings_window(hwnd as usize);
+    if hwnd as usize != settings_window() {
+        // Match the top-level identity returned by window_at, even when
+        // CPUI supplies a child surface. GA_ROOT never follows popup owners.
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        ensure!(window_pid(root) == std::process::id(), "需要 Xoop 设置窗口");
+        set_settings_window(root as usize);
+    }
     Ok(())
 }
 
@@ -208,7 +213,6 @@ pub struct Target {
     pub app: String,
     hwnd: HWND,
     pid: u32,
-    pub(super) minimum: Option<(f32, f32)>,
 }
 
 fn window_pid(hwnd: HWND) -> u32 {
@@ -219,11 +223,34 @@ fn window_pid(hwnd: HWND) -> u32 {
 
 fn owner(hwnd: HWND) -> Result<u32> {
     let pid = window_pid(hwnd);
+    // The Windows settings window can host a ring, but it can never be
+    // controlled by a gesture, a shortcut or a delayed capture.
     ensure!(
-        pid != 0 && allowed_owner(hwnd as usize, Some(pid)),
+        pid != 0 && pid != std::process::id() && allowed_owner(hwnd as usize, Some(pid)),
         "当前窗口不支持调整"
     );
     Ok(pid)
+}
+
+fn target_id(hwnd: HWND, pid: u32) -> u64 {
+    (u64::from(pid) << 32) | u64::from(hwnd as u32)
+}
+
+fn visible(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
+}
+
+fn cloaked(hwnd: HWND) -> bool {
+    let mut value: u32 = 0;
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAKED as u32,
+            (&raw mut value).cast(),
+            size_of::<u32>() as u32,
+        );
+    }
+    value != 0
 }
 
 // Win32 moves the outer rectangle. DWM reports what is actually visible, excluding
@@ -246,24 +273,6 @@ fn frames(hwnd: HWND) -> Result<(Rect, Rect)> {
     Ok((rect(outer), rect(visible)))
 }
 
-fn settings_minimum(hwnd: HWND, outer: Rect, visible: Rect) -> Option<(f32, f32)> {
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-    // The hook worker only records the ID. Never send a synchronous message
-    // from a low-level hook to the UI thread that may be waiting on it.
-    if unsafe { GetWindowThreadProcessId(hwnd, null_mut()) != GetCurrentThreadId() } {
-        return None;
-    }
-    let mut limits = MINMAXINFO::default();
-    // Winit fills this stack buffer synchronously on the owning thread in
-    // physical outer pixels. DWM's visible frame omits the resize margins.
-    unsafe { SendMessageW(hwnd, WM_GETMINMAXINFO, 0, (&raw mut limits) as LPARAM) };
-    let min = limits.ptMinTrackSize;
-    (min.x > 0 && min.y > 0).then_some((
-        min.x as f32 - (outer.w - visible.w),
-        min.y as f32 - (outer.h - visible.h),
-    ))
-}
-
 fn window_at_pointer() -> Result<HWND> {
     Ok(window_at(cursor()?))
 }
@@ -282,12 +291,7 @@ pub fn capture_at(x: f32, y: f32) -> Result<Target> {
 pub fn capture_id(id: u64) -> Result<Target> {
     // USER handles use the low 32 bits. Check the owning PID as well so
     // a recycled handle cannot redirect the gesture to another process.
-    let handle = if id >> 32 == u64::from(std::process::id()) {
-        settings_window()
-    } else {
-        id as u32 as usize
-    };
-    let window = target(handle as HWND)?;
+    let window = target(id as u32 as usize as HWND)?;
     ensure!(window.id == id, "目标窗口已更换或关闭");
     Ok(window)
 }
@@ -318,49 +322,32 @@ fn target(hwnd: HWND) -> Result<Target> {
     let pid = owner(hwnd)?;
     let class = class_name(hwnd);
     ensure!(
-        !desktop_class(&class)
-            && unsafe {
-                IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && hwnd != GetDesktopWindow()
-            },
+        !desktop_class(&class) && visible(hwnd) && hwnd != unsafe { GetDesktopWindow() },
         "当前窗口不支持调整"
     );
-    let mut cloaked: u32 = 0;
-    unsafe {
-        DwmGetWindowAttribute(
-            hwnd,
-            windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAKED as u32,
-            (&raw mut cloaked).cast(),
-            size_of::<u32>() as u32,
-        );
-    }
     ensure!(
-        cloaked == 0
+        !cloaked(hwnd)
             && unsafe {
                 GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
                     == 0
             },
         "窗口不可操作"
     );
-    let (outer, frame) = frames(hwnd)?;
+    let (_, frame) = frames(hwnd)?;
     ensure!(frame.w > 0. && frame.h > 0., "窗口大小无效");
     Ok(Target {
-        id: (u64::from(pid) << 32) | u64::from(hwnd as u32),
+        id: target_id(hwnd, pid),
         frame,
         app: process_name(pid).unwrap_or(class),
         hwnd,
         pid,
-        minimum: if pid == std::process::id() {
-            settings_minimum(hwnd, outer, frame)
-        } else {
-            None
-        },
     })
 }
 
 fn validate(target: &Target) -> Result<HWND> {
     let hwnd = target.hwnd;
     ensure!(
-        owner(hwnd)? == target.pid && unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 },
+        owner(hwnd)? == target.pid && visible(hwnd),
         "目标窗口已更换或关闭"
     );
     ensure!(unsafe { IsHungAppWindow(hwnd) == 0 }, "目标应用未响应");
@@ -406,7 +393,6 @@ pub fn place(target: &Target, frame: Rect) -> Result<()> {
         unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
     }
     let (outer, visible) = frames(hwnd)?;
-    let frame = target.fit_for_placement(frame);
     position(
         hwnd,
         null_mut(),
@@ -441,12 +427,7 @@ pub fn windows() -> Result<Vec<Target>> {
     }
     let mut handles: Vec<HWND> = vec![];
     checked(unsafe { EnumWindows(Some(collect), (&raw mut handles) as LPARAM) })?;
-    let settings = settings_window();
-    Ok(handles
-        .into_iter()
-        .filter(|&h| h as usize != settings)
-        .filter_map(|h| target(h).ok())
-        .collect())
+    Ok(handles.into_iter().filter_map(|h| target(h).ok()).collect())
 }
 
 pub fn apps() -> Result<Vec<String>> {
@@ -470,9 +451,6 @@ pub fn focus(t: &Target) -> Result<()> {
 }
 
 pub fn hide(t: &Target) -> Result<()> {
-    if t.pid == std::process::id() {
-        return minimize(t);
-    }
     validate(t)?;
     for win in windows()?.into_iter().filter(|w| w.pid == t.pid) {
         minimize(&win)?;

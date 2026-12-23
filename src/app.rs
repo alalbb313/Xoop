@@ -173,12 +173,18 @@ impl Settings {
             #[cfg(not(target_os = "windows"))]
             {
                 self.monitor = None;
+                self.engine.suspend();
             }
+            // CPUI can deliver focus after the Windows hook has already
+            // started a gesture in the newly focused settings window.
             #[cfg(target_os = "windows")]
-            if let Some(m) = self.monitor.as_mut() {
-                m.cancel();
+            if self
+                .monitor
+                .as_mut()
+                .is_none_or(|m| m.cancel_on_settings_focus())
+            {
+                self.engine.suspend();
             }
-            self.engine.suspend();
         }
         cx.notify();
     }
@@ -281,12 +287,21 @@ impl Settings {
         Ok(())
     }
 
-    fn listen(jobs: std::sync::mpsc::Receiver<crate::ipc::Job>, cx: &mut App) {
+    fn listen(&mut self, jobs: std::sync::mpsc::Receiver<crate::ipc::Job>, cx: &mut App) {
+        // Only wakeups coalesce. The native queues retain every input edge.
+        let (wake, events) = async_channel::bounded(1);
+        #[cfg(target_os = "windows")]
+        if self.cfg.enabled && self.ready {
+            match platform::Monitor::new(&self.cfg, wake.clone()) {
+                Ok(monitor) => self.monitor = Some(monitor),
+                Err(e) => self.monitor_error = Some(e.to_string()),
+            }
+            // Drain the first press on the first update, without a timer.
+            let _ = wake.try_send(());
+        }
         cx.spawn(async move |this, cx| {
             let mut last: Option<Visual> = None;
             let mut delay = 30;
-            // Only wakeups coalesce. The native queues retain every input edge.
-            let (wake, events) = async_channel::bounded(1);
             #[cfg(target_os = "macos")]
             let mut checked_permission = std::time::Instant::now();
             #[cfg(target_os = "macos")]
@@ -383,6 +398,11 @@ impl Settings {
                     }
                     let paused =
                         s.active && (s.recording.is_some() || s.ui.editing() || s.drag.is_some());
+                    #[cfg(target_os = "windows")]
+                    if s.cfg.enabled && !s.ready {
+                        // GetCursorPos may be unavailable briefly at login.
+                        s.refresh_permission(cx);
+                    }
                     // The settings window can receive its own AppKit events
                     // without permission to control other apps.
                     let can_listen = s.ready || (cfg!(target_os = "macos") && s.active);
@@ -401,6 +421,10 @@ impl Settings {
                         return (None, if !s.cfg.enabled || !s.ready { 200 } else { 50 });
                     }
                     let result = (|| -> anyhow::Result<Option<Visual>> {
+                        #[cfg(target_os = "windows")]
+                        if s.monitor.as_ref().is_some_and(|m| m.needs_restart(&s.cfg)) {
+                            s.monitor = None;
+                        }
                         #[cfg(target_os = "macos")]
                         if s.monitor
                             .as_ref()
@@ -434,9 +458,17 @@ impl Settings {
                                 input.preview_only = true;
                             }
                             visual = s.engine.tick(&s.cfg, input)?;
+                            #[cfg(not(target_os = "windows"))]
                             if s.engine.blocked() {
                                 monitor.cancel();
                             }
+                        }
+                        // The Windows hook can queue a cancel, release and new
+                        // press before one frame. Only cancel a still-blocked
+                        // gesture after consuming its release and any re-press.
+                        #[cfg(target_os = "windows")]
+                        if s.engine.blocked() {
+                            monitor.cancel();
                         }
                         s.save_completions(cx)?;
                         Ok(visual)
@@ -536,7 +568,20 @@ impl Settings {
 
     fn save(&mut self, cx: &mut App) {
         self.sync_language(cx);
-        self.monitor = None;
+        // Leave the Windows listener running across appearance and language
+        // changes, including while a modifier is held.
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.monitor = None;
+        }
+        #[cfg(target_os = "windows")]
+        if self
+            .monitor
+            .as_ref()
+            .is_some_and(|m| m.needs_restart(&self.cfg))
+        {
+            self.monitor = None;
+        }
         if !self.cfg.enabled {
             self.engine.cancel();
             self.engine.restore_all();

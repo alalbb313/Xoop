@@ -606,6 +606,11 @@ impl Overlay {
                 self.ring_motion = None;
             }
         });
+        // On Windows a stationary, click-through wheel gets no pointer
+        // events of its own. Keep the display clock until release so the
+        // first turn after a pause needn't wait for an incidental repaint.
+        #[cfg(target_os = "windows")]
+        let moving = moving || (self.config.radial && v.ring);
         self.refresh.request(moving, wake, ui);
     }
 }

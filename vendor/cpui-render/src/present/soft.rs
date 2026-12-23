@@ -26,7 +26,7 @@ use winit::window::Window;
 use crate::Instant;
 use crate::draw::canvas::{Canvas, IRect};
 #[cfg(windows)]
-use crate::present::dxgi::Dxgi;
+use crate::present::dxgi::{Dxgi, Frame};
 #[cfg(windows)]
 use crate::present::layered::Layered;
 #[cfg(target_os = "linux")]
@@ -177,8 +177,8 @@ impl Presenter {
     /// Draws into a window buffer and presents it.
     ///
     /// The second argument of `paint` is the buffer's age, `None` if unknown; it returns the
-    /// painted region, `None` for all of it. Always returns `true`, except when Wayland has no
-    /// buffer free for this frame.
+    /// painted region, `None` for all of it. Returns `false` if the compositor needs
+    /// the app to retry this frame.
     pub(crate) fn frame(
         &mut self,
         paint: impl FnOnce(Canvas<'_>, Option<u32>) -> Option<Region>,
@@ -195,16 +195,21 @@ impl Presenter {
             }
             if self.dxgi.is_some() {
                 let dxgi = self.dxgi.as_mut().expect("just checked");
-                let presented = dxgi.frame(paint);
-                if presented {
-                    self.presented = Some(Instant::now());
-                } else {
-                    self.dxgi = None;
-                    self.dxgi_failed = true;
-                    self.presented = None;
-                    self.surface = None;
-                    // Present this frame again through the surface fallback.
-                    self.window.request_redraw();
+                match dxgi.frame(paint) {
+                    Frame::Presented => self.presented = Some(Instant::now()),
+                    Frame::Busy => {
+                        // CPUI schedules another display tick for an undrawn
+                        // frame. Don't let an unchanged scene skip this retry.
+                        self.presented = None;
+                        return false;
+                    }
+                    Frame::Failed => {
+                        self.dxgi = None;
+                        self.dxgi_failed = true;
+                        self.presented = None;
+                        self.surface = None;
+                        self.window.request_redraw();
+                    }
                 }
                 return true;
             }
@@ -271,10 +276,11 @@ impl Presenter {
 
     /// When to release the idle buffer; `None` if released, never presented or not releasable.
     pub(crate) fn purgeable_at(&self) -> Option<Instant> {
-        // A DirectComposition visual owns the visible content. Dropping
-        // its swap chain on the idle timer would erase a stationary window.
+        // Keep the decorated settings window's device across focus changes.
+        // Releasing the opaque fallback here would recreate D3D11 on the
+        // first click after two idle seconds. Acrylic also needs its visual.
         #[cfg(all(windows, feature = "acrylic"))]
-        if self.dxgi.as_ref().is_some_and(Dxgi::is_acrylic) {
+        if self.dxgi.as_ref().is_some_and(|chain| chain.is_acrylic() || self.window.is_decorated()) {
             return None;
         }
         #[cfg(windows)]

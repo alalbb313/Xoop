@@ -10,8 +10,8 @@ pub struct Screen {
     pub work: Rect,
 }
 
-// Only the primary CPUI window may be a target. Share its native ID with
-// the hook worker, never the UI object or its event loop.
+// Share only the primary CPUI window ID with the hook worker. Windows
+// uses this ID for focus and preview. Linux also allows placement.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod settings_registry {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -50,7 +50,7 @@ fn matches_owner(win: usize, pid: Option<u32>, settings: usize) -> bool {
 }
 
 #[test]
-fn only_the_registered_settings_window_can_target_itself() {
+fn only_the_registered_settings_window_matches_our_pid() {
     let own = Some(std::process::id());
     let other = Some(std::process::id().wrapping_add(1));
     assert!(matches_owner(7, own, 7));
@@ -63,7 +63,7 @@ fn only_the_registered_settings_window_can_target_itself() {
     assert!(matches_owner(8, None, 7));
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(target_os = "linux")]
 impl Target {
     pub fn fit_frame(&self, frame: Rect, work: Rect) -> Rect {
         match self.minimum {
@@ -92,6 +92,7 @@ impl Target {
 
 // Keep a small tile anchored to the requested edge instead of letting
 // the window manager extend the settings window past the display.
+#[cfg(any(test, not(target_os = "windows")))]
 fn fit_minimum(frame: Rect, work: Rect, min_width: f32, min_height: f32) -> Rect {
     fn axis(pos: f32, size: f32, start: f32, span: f32, min: f32) -> (f32, f32) {
         if size >= min {

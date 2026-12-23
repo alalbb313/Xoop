@@ -11,11 +11,42 @@ use windows_sys::Win32::{
     System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
 };
 
+const CHECK_SETTINGS_TRIGGER: u32 = WM_APP + 20;
+
 // Only bound commands enter the queue. No character translation, global key
 // history or disk logging. A separate message loop keeps hooks off the UI path.
 struct Feed {
     current: Input,
     edges: shortcuts::Events,
+    // Keep the focus guard until the UI has drained the release as well.
+    focus: Focus,
+}
+
+impl Feed {
+    fn clear_unless_owner(&mut self, keep: usize) -> bool {
+        if self.focus.matches_settings(keep) {
+            return false;
+        }
+        self.focus = Focus::default();
+        self.current = Input::default();
+        self.edges.clear();
+        true
+    }
+}
+
+// WindowFromPoint can already hit settings while GetForegroundWindow still
+// returns the previous app or NULL. Only a targetless ring over that exact
+// settings window may survive the handoff. Never retarget a real command.
+#[derive(Clone, Copy, Default)]
+struct Focus {
+    owner: usize,
+    preview: usize,
+}
+
+impl Focus {
+    fn matches_settings(self, settings: usize) -> bool {
+        settings != 0 && (self.owner == settings || self.preview == settings)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,12 +68,18 @@ impl Mode {
 // that distinct from an inactive session and pin preview to the initial press.
 #[derive(Clone, Copy)]
 struct Session {
-    owner: HWND,
+    focus: Focus,
     origin: POINT,
     mode: Mode,
 }
 
 impl Session {
+    fn accepts(&self, foreground: HWND) -> bool {
+        let id = foreground as usize;
+        id == self.focus.owner
+            || (id != 0 && id == self.focus.preview && is_settings_window(foreground))
+    }
+
     fn at_press(
         owner: HWND,
         origin: POINT,
@@ -58,12 +95,29 @@ impl Session {
         } else {
             owner
         };
+        let mode = classify(hwnd)?;
         Some(Self {
-            owner,
+            focus: Focus {
+                owner: owner as usize,
+                preview: if mode == Mode::Preview && !detached {
+                    hwnd as usize
+                } else {
+                    0
+                },
+            },
             origin,
-            mode: classify(hwnd)?,
+            mode,
         })
     }
+}
+
+// Capture the target once, before the pointer starts moving around the ring.
+// A rejected target must remain rejected on the confirming sample too.
+struct SampledEdge {
+    key: VIRTUAL_KEY,
+    down: bool,
+    time: u32,
+    session: Option<Session>,
 }
 
 struct Router {
@@ -71,7 +125,11 @@ struct Router {
     commands: Vec<(VIRTUAL_KEY, String)>,
     trigger: Trigger,
     trigger_down: bool,
+    pending_edge: Option<SampledEdge>,
+    sampled_press: bool,
+    injected_modifiers: u8,
     began: u32,
+    last_motion_wake: u32,
     clicks: [Taps; 2],
     swallowed: Vec<VIRTUAL_KEY>,
     chord: shortcuts::Chord,
@@ -105,6 +163,16 @@ fn modifiers(down: impl Fn(VIRTUAL_KEY) -> bool) -> u8 {
         }
     }
     flags
+}
+
+fn modifier_bit(key: VIRTUAL_KEY) -> u8 {
+    MODIFIER_PAIRS
+        .iter()
+        .enumerate()
+        .find_map(|(i, &(_, left, right))| {
+            (key == left || key == right).then_some(1 << (i * 2 + usize::from(key == right)))
+        })
+        .unwrap_or(0)
 }
 
 // Each part accepts its configured side and, optionally, the opposite side.
@@ -158,6 +226,31 @@ impl Trigger {
                 .all(|&(a, b)| down(a) || (a != b && down(b)))
     }
 
+    // Reconcile only the configured modifier chord. A held key is not a
+    // second press, including after Escape, a double-tap or a rejected target.
+    fn missing_edge(
+        &self,
+        was_down: bool,
+        down: impl Fn(VIRTUAL_KEY) -> bool,
+    ) -> Option<(VIRTUAL_KEY, bool)> {
+        if self.parts.is_empty() || was_down == self.complete(&down) {
+            return None;
+        }
+        if was_down {
+            return self
+                .parts
+                .iter()
+                .find(|&&(a, b)| !down(a) && !down(b))
+                .map(|&(a, _)| (a, false));
+        }
+        if (down(VK_LCONTROL) && down(VK_RMENU)) || modifiers(|k| !self.includes(k) && down(k)) != 0
+        {
+            return None;
+        }
+        let &(a, b) = self.parts.last()?;
+        Some((if down(a) { a } else { b }, true))
+    }
+
     fn track_altgr(&mut self, key: VIRTUAL_KEY, down: bool, time: u32) {
         match key {
             VK_LCONTROL => {
@@ -186,12 +279,32 @@ fn sided_key(key: VIRTUAL_KEY, scan: u32, extended: bool) -> VIRTUAL_KEY {
     }
 }
 
-fn preview_surface(own: bool, desktop: bool, class: &str) -> bool {
-    !own && (desktop || desktop_class(class))
+fn shell_surface(desktop: bool, class: &str) -> bool {
+    desktop || desktop_class(class)
 }
 
 fn command_side_matches(left_only: bool, down: impl Fn(VIRTUAL_KEY) -> bool) -> bool {
     !left_only || (down(VK_LWIN) && !down(VK_RWIN))
+}
+
+fn is_settings_window(hwnd: HWND) -> bool {
+    window_pid(hwnd) == std::process::id() && settings_surface(hwnd)
+}
+
+fn settings_surface(hwnd: HWND) -> bool {
+    if !visible(hwnd) || cloaked(hwnd) {
+        return false;
+    }
+    if hwnd as usize == settings_window() {
+        return true;
+    }
+    // The main window may be visible before CPUI registers it. Exclude
+    // the overlay, unlock toast, owned dialogs and helper windows.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+    let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+    style & (WS_CAPTION | WS_CHILD) == WS_CAPTION
+        && ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) == 0
+        && unsafe { GetWindow(hwnd, GW_OWNER) }.is_null()
 }
 
 fn window_mode(cfg: &Config, hwnd: HWND) -> Option<Mode> {
@@ -201,9 +314,17 @@ fn window_mode(cfg: &Config, hwnd: HWND) -> Option<Mode> {
         }
         Err(_) if cfg.radial => {
             let pid = window_pid(hwnd);
-            let own = pid == std::process::id();
+            if pid == std::process::id() {
+                // Pin a targetless ring for the entire press, including
+                // after the pointer crosses into a different application.
+                return (settings_surface(hwnd)
+                    && !(cfg.ignore_fullscreen && fullscreen::window_is_fullscreen(hwnd))
+                    && (cfg.excluded_apps.is_empty()
+                        || process_name(pid).is_some_and(|app| !cfg.excluded(&app))))
+                .then_some(Mode::Preview);
+            }
             let desktop = hwnd.is_null() || hwnd == unsafe { GetDesktopWindow() };
-            if !preview_surface(own, desktop, &class_name(hwnd))
+            if !shell_surface(desktop, &class_name(hwnd))
                 || (!cfg.excluded_apps.is_empty()
                     && process_name(pid).is_some_and(|app| cfg.excluded(&app)))
             {
@@ -216,6 +337,32 @@ fn window_mode(cfg: &Config, hwnd: HWND) -> Option<Mode> {
 }
 
 impl Router {
+    fn new(cfg: Config, feed: Arc<Mutex<Feed>>) -> Result<Self> {
+        let trigger = Trigger::new(&cfg)?;
+        let commands = cfg
+            .keys()
+            .into_iter()
+            .filter(|s| !MODIFIERS.contains(&s.as_str()))
+            .filter_map(|s| Some((key_code(&s)?, s)))
+            .collect();
+        Ok(Self {
+            trigger,
+            cfg,
+            commands,
+            feed,
+            swallowed: vec![],
+            chord: Default::default(),
+            session: None,
+            trigger_down: false,
+            sampled_press: false,
+            pending_edge: None,
+            injected_modifiers: 0,
+            began: 0,
+            last_motion_wake: 0,
+            clicks: Default::default(),
+        })
+    }
+
     fn extra_modifiers(&self) -> u8 {
         let middle = self.swallowed.contains(&VK_MBUTTON);
         modifiers(|k| {
@@ -224,15 +371,24 @@ impl Router {
     }
 
     fn emit(&self, touch: Option<Touch>, change: impl FnOnce(&mut Input)) {
-        let Ok(point) = cursor() else { return };
+        // A temporarily unavailable pointer must not drop a key-up or
+        // cancellation. Keep the last coordinates until the next sample.
+        let point = cursor();
+        let shift = self.extra_modifiers() & shortcuts::SHIFT != 0;
+        let left = pressed(VK_LBUTTON) || self.swallowed.contains(&VK_LBUTTON);
         let Ok(mut feed) = self.feed.lock() else {
             return;
         };
+        if let Some(session) = self.session {
+            feed.focus = session.focus;
+        }
         let input = &mut feed.current;
-        input.x = point.x as f32;
-        input.y = point.y as f32;
-        input.shift = self.extra_modifiers() & shortcuts::SHIFT != 0;
-        input.left = pressed(VK_LBUTTON) || self.swallowed.contains(&VK_LBUTTON);
+        if let Ok(point) = point {
+            input.x = point.x as f32;
+            input.y = point.y as f32;
+        }
+        input.shift = shift;
+        input.left = left;
         change(input);
         let mut edge = input.clone();
         edge.touch = touch;
@@ -256,14 +412,11 @@ impl Router {
             detached,
             window_at,
             |hwnd| {
-                if hwnd != owner {
-                    let pid = window_pid(owner);
-                    if (pid == std::process::id() && !allowed_owner(owner as usize, Some(pid)))
-                        || (!self.cfg.excluded_apps.is_empty()
-                            && process_name(pid).is_some_and(|app| self.cfg.excluded(&app)))
-                    {
-                        return None;
-                    }
+                if hwnd != owner
+                    && !self.cfg.excluded_apps.is_empty()
+                    && process_name(window_pid(owner)).is_some_and(|app| self.cfg.excluded(&app))
+                {
+                    return None;
                 }
                 window_mode(&self.cfg, hwnd)
             },
@@ -273,6 +426,7 @@ impl Router {
     fn begin(&mut self, session: Session, middle: bool, time: u32) {
         self.trigger.armed = false;
         self.began = time;
+        self.last_motion_wake = time;
         self.session = Some(session);
         if middle {
             self.swallowed.push(VK_MBUTTON);
@@ -289,7 +443,88 @@ impl Router {
         });
     }
 
+    fn motion(&mut self, time: u32) {
+        // Moving outside the settings HWND doesn't generate a CPUI pointer
+        // event. Wake the sampler without queuing positions or blocking the
+        // hook. The regular display timer still samples high-rate motion.
+        if self.session.is_some()
+            && time.wrapping_sub(self.last_motion_wake) >= 8
+            && let Ok(feed) = self.feed.try_lock()
+            && feed.current.trigger
+        {
+            self.last_motion_wake = time;
+            feed.edges.wake_pointer();
+        }
+    }
+
+    fn check_settings_trigger(&mut self, settings: usize, time: u32) {
+        // This runs on the hook thread, after Windows has updated its async
+        // state. Check focus again because a posted sample can arrive late.
+        let current = settings_window();
+        let foreground = unsafe { GetForegroundWindow() };
+        if current == 0 || foreground as usize != current {
+            self.end_sampled_press();
+            return;
+        }
+        if !self.cfg.enabled
+            || settings != current
+            || self.chord.independent != 0
+            || self.swallowed.contains(&VK_MBUTTON)
+            || self.injected_modifiers != 0
+        {
+            self.pending_edge = None;
+            return;
+        }
+        let edge = self.trigger.missing_edge(self.trigger_down, |k| {
+            self.trigger.physical(k) && pressed(k)
+        });
+        // Two successive samples rule out a hook that is still in flight.
+        // A genuine hook transition below clears the pending correction.
+        let pending = self.pending_edge.take();
+        let Some((key, down)) = edge else { return };
+        if let Some(first) = pending
+            && (first.key, first.down) == (key, down)
+        {
+            self.handle_event(key, down, first.time, Some(first));
+        } else {
+            self.pending_edge = Some(SampledEdge {
+                key,
+                down,
+                time,
+                session: if down {
+                    self.destination(foreground, false)
+                } else {
+                    None
+                },
+            });
+        }
+    }
+
+    fn end_sampled_press(&mut self) {
+        self.pending_edge = None;
+        if !self.sampled_press {
+            return;
+        }
+        self.sampled_press = false;
+        self.trigger_down = false;
+        self.trigger.armed = false;
+        self.clicks[0] = Taps::default();
+        if self.chord.independent == 0 && self.session.take().is_some() {
+            self.end_session(true);
+        }
+    }
+
     fn event(&mut self, key: VIRTUAL_KEY, down: bool, time: u32) -> bool {
+        self.handle_event(key, down, time, None)
+    }
+
+    fn handle_event(
+        &mut self,
+        key: VIRTUAL_KEY,
+        down: bool,
+        time: u32,
+        sampled: Option<SampledEdge>,
+    ) -> bool {
         // Complete the same pair even after releasing the modifier, pressing Esc,
         // switching applications, or disabling Xoop. Suppress auto-repeat.
         let interval = unsafe { GetDoubleClickTime() }.min(400);
@@ -345,12 +580,14 @@ impl Router {
             return false;
         }
         if MODIFIER_PAIRS.iter().any(|&(_, l, r)| key == l || key == r) {
+            self.pending_edge = None;
             // A low-level hook runs before Windows updates GetAsyncKeyState
             // for this event. Overlay the current transition on the other keys.
             let held = |k| self.trigger.physical(k) && if k == key { down } else { pressed(k) };
             let complete = self.trigger.complete(held);
             if self.trigger_down && !complete {
                 self.trigger_down = false;
+                self.sampled_press = false;
                 self.trigger.armed = false;
                 self.clicks[0].release(time, interval);
                 if !self.swallowed.contains(&VK_MBUTTON) && self.chord.independent == 0 {
@@ -363,13 +600,17 @@ impl Router {
                 let extras = modifiers(|k| !self.trigger.includes(k) && held(k));
                 if !self.trigger_down && down && self.trigger.includes(key) {
                     self.trigger_down = true;
+                    self.sampled_press = sampled.is_some();
                     self.trigger.armed =
                         self.clicks[0].press(time, interval) || !self.cfg.double_click;
                 }
                 if self.trigger.armed && extras == 0 {
                     self.trigger.armed = false;
-                    if let Some(session) = self.destination(unsafe { GetForegroundWindow() }, false)
-                    {
+                    let target = match sampled {
+                        Some(first) => first.session,
+                        None => self.destination(unsafe { GetForegroundWindow() }, false),
+                    };
+                    if let Some(session) = target {
                         self.begin(session, false, time);
                     }
                 }
@@ -386,7 +627,7 @@ impl Router {
                 || !self.ready(time)
                 || self
                     .session
-                    .is_none_or(|s| unsafe { GetForegroundWindow() } != s.owner)
+                    .is_none_or(|s| !s.accepts(unsafe { GetForegroundWindow() }))
             {
                 return false;
             }
@@ -412,8 +653,8 @@ impl Router {
     fn command(&mut self, key: VIRTUAL_KEY, time: u32, interval: u32, repeat: bool) -> bool {
         let active = self.session.is_some();
         let owner = unsafe { GetForegroundWindow() };
-        if let Some(session) = self.session
-            && owner != session.owner
+        if let Some(mut session) = self.session
+            && !session.accepts(owner)
         {
             if session.mode == Mode::Preview
                 || !self.chord.follow_focus
@@ -423,7 +664,8 @@ impl Router {
             {
                 return false;
             }
-            self.session = Some(Session { owner, ..session });
+            session.focus.owner = owner as usize;
+            self.session = Some(session);
             self.chord.follow_focus = false;
         }
         if key == VK_ESCAPE {
@@ -496,14 +738,19 @@ impl Router {
                 time,
             )
         };
+        let point = cursor();
         if let Ok(mut feed) = self.feed.lock() {
-            if self.chord.independent != 0 {
+            if self.chord.independent != 0
+                && let Some(session) = self.session
+            {
+                // A detached binding can replace a pending settings preview.
+                feed.focus = session.focus;
                 feed.current.detached = true;
                 feed.current.preview_only = false;
-                feed.current.target_id = self.session.and_then(|s| s.mode.target_id());
+                feed.current.target_id = session.mode.target_id();
             }
             let mut input = feed.current.clone();
-            if let Ok(point) = cursor() {
+            if let Ok(point) = point {
                 input.x = point.x as f32;
                 input.y = point.y as f32;
             }
@@ -520,12 +767,16 @@ impl Router {
         };
         // Include motion that both began and ended between UI samples.
         let owner = unsafe { GetForegroundWindow() };
-        let cancelled = owner != session.owner
+        let cancelled = !session.accepts(owner)
             && !(session.mode != Mode::Preview
                 && self.chord.follow_focus
                 && self
                     .destination(owner, true)
                     .is_some_and(|s| s.mode != Mode::Preview));
+        self.end_session(cancelled);
+    }
+
+    fn end_session(&mut self, cancelled: bool) {
         self.emit(None, |v| {
             if cancelled {
                 v.keys = vec!["escape".into()]
@@ -548,20 +799,31 @@ impl Router {
 unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && data != 0 {
         let event = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
+        let key = sided_key(
+            event.vkCode as u16,
+            event.scanCode,
+            event.flags & LLKHF_EXTENDED != 0,
+        );
+        let down = matches!(msg as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         if event.flags & LLKHF_INJECTED == 0
             && route(|r| {
-                r.event(
-                    sided_key(
-                        event.vkCode as u16,
-                        event.scanCode,
-                        event.flags & LLKHF_EXTENDED != 0,
-                    ),
-                    matches!(msg as u32, WM_KEYDOWN | WM_SYSKEYDOWN),
-                    event.time,
-                )
+                r.injected_modifiers &= !modifier_bit(key);
+                r.event(key, down, event.time)
             })
         {
             return 1;
+        }
+        if event.flags & LLKHF_INJECTED != 0 && modifier_bit(key) != 0 {
+            route(|r| {
+                let bit = modifier_bit(key);
+                if down {
+                    r.injected_modifiers |= bit;
+                } else {
+                    r.injected_modifiers &= !bit;
+                }
+                r.pending_edge = None;
+                false
+            });
         }
     }
     unsafe { CallNextHookEx(null_mut(), code, msg, data) }
@@ -569,13 +831,20 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
 
 unsafe extern "system" fn mouse(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && data != 0 {
+        let event = unsafe { &*(data as *const MSLLHOOKSTRUCT) };
         let key = match msg as u32 {
+            WM_MOUSEMOVE if event.flags & LLMHF_INJECTED == 0 => {
+                route(|r| {
+                    r.motion(event.time);
+                    false
+                });
+                None
+            }
             WM_MBUTTONDOWN | WM_MBUTTONUP => Some(VK_MBUTTON),
             WM_LBUTTONDOWN | WM_LBUTTONUP => Some(VK_LBUTTON),
             _ => None,
         };
         if let Some(key) = key {
-            let event = unsafe { &*(data as *const MSLLHOOKSTRUCT) };
             if event.flags & LLMHF_INJECTED == 0
                 && route(|r| {
                     r.event(
@@ -615,28 +884,15 @@ fn listen(
     feed: Arc<Mutex<Feed>>,
     start: &mpsc::SyncSender<Result<u32>>,
 ) -> Result<()> {
-    let trigger = Trigger::new(&cfg)?;
-    let commands = cfg
-        .keys()
-        .into_iter()
-        .filter(|s| !MODIFIERS.contains(&s.as_str()))
-        .filter_map(|s| Some((key_code(&s)?, s)))
-        .collect();
-    let mut pad = cfg.enable_gestures.then(touchpad::Pad::new).flatten();
+    let router = Router::new(cfg, feed)?;
+    let mut pad = router
+        .cfg
+        .enable_gestures
+        .then(touchpad::Pad::new)
+        .flatten();
     let _keyboard = Hook::install(WH_KEYBOARD_LL, Some(keyboard))?;
     let _mouse = Hook::install(WH_MOUSE_LL, Some(mouse))?;
-    ROUTER.set(Some(Router {
-        trigger,
-        cfg,
-        commands,
-        feed,
-        swallowed: vec![],
-        chord: Default::default(),
-        session: None,
-        trigger_down: false,
-        began: 0,
-        clicks: Default::default(),
-    }));
+    ROUTER.set(Some(router));
     let mut msg = MSG::default();
     unsafe {
         PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
@@ -645,8 +901,19 @@ fn listen(
     let mut stopped = false;
     while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
         match msg.message {
+            CHECK_SETTINGS_TRIGGER if !stopped => {
+                route(|r| {
+                    r.check_settings_trigger(msg.wParam, msg.time);
+                    false
+                });
+            }
             WM_CANCELMODE => {
                 route(|r| {
+                    // This message is asynchronous. A fresh press may have
+                    // arrived since the UI cleared the previous gesture.
+                    if r.feed.lock().is_ok_and(|feed| feed.current.trigger) {
+                        return false;
+                    }
                     // The UI already cleared its session. Never post a final
                     // command here, but keep consuming already claimed key-ups.
                     r.session = None;
@@ -696,8 +963,9 @@ fn listen(
 pub struct Monitor {
     cfg: Config,
     feed: Arc<Mutex<Feed>>,
-    wake: async_channel::Sender<()>,
+    worker: thread::JoinHandle<()>,
     thread: u32,
+    sampling_settings: bool,
 }
 
 impl Monitor {
@@ -705,11 +973,12 @@ impl Monitor {
         let (send, recv) = mpsc::sync_channel(1);
         let feed = Arc::new(Mutex::new(Feed {
             current: Input::default(),
-            edges: shortcuts::Events::new(wake.clone()),
+            edges: shortcuts::Events::new(wake),
+            focus: Focus::default(),
         }));
         let data = feed.clone();
         let config = cfg.clone();
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("Xoop commands".into())
             .spawn(move || {
                 if let Err(e) = listen(config, data, &send) {
@@ -720,31 +989,70 @@ impl Monitor {
         Ok(Self {
             cfg: cfg.clone(),
             feed,
-            wake,
+            worker,
             thread,
+            sampling_settings: false,
         })
     }
+    pub fn needs_restart(&self, cfg: &Config) -> bool {
+        self.worker.is_finished() || shortcuts::rebind(&self.cfg, cfg)
+    }
+
     pub fn cancel(&mut self) {
-        if let Ok(mut feed) = self.feed.lock() {
-            feed.edges.clear();
-            feed.current = Input::default();
+        self.cancel_unless_owner(0);
+    }
+
+    pub fn cancel_on_settings_focus(&mut self) -> bool {
+        let mut settings = settings_window();
+        if settings == 0 {
+            // CPUI can receive activation before registration. A foreign
+            // foreground window must never stand in for our settings HWND.
+            let foreground = unsafe { GetForegroundWindow() };
+            if is_settings_window(foreground) {
+                settings = foreground as usize;
+            }
+        }
+        self.cancel_unless_owner(settings)
+    }
+
+    fn cancel_unless_owner(&mut self, keep: usize) -> bool {
+        if let Ok(mut feed) = self.feed.lock()
+            && !feed.clear_unless_owner(keep)
+        {
+            return false;
         }
         unsafe {
             PostThreadMessageW(self.thread, WM_CANCELMODE, 0, 0);
         }
+        true
     }
 
     pub fn samples(&mut self, cfg: &Config) -> Result<Vec<Input>> {
-        if shortcuts::rebind(&self.cfg, cfg) {
-            *self = Self::new(cfg, self.wake.clone())?;
-        }
         let mut latest = pointer_input()?;
+        // Reuse the existing UI sampling clock. No background key polling,
+        // extra timer, or synchronous cross-thread call on activation.
+        let settings = settings_window();
+        let focused = settings != 0
+            && !cfg.trigger.is_empty()
+            && cfg.trigger != "middle-mouse"
+            && unsafe { GetForegroundWindow() } as usize == settings;
+        // One final notification on blur cancels a recovered press. Do not
+        // continue sampling keys in other applications to find its release.
+        if focused || self.sampling_settings {
+            unsafe {
+                PostThreadMessageW(self.thread, CHECK_SETTINGS_TRIGGER, settings, 0);
+            }
+            self.sampling_settings = focused;
+        }
         let mut feed = self
             .feed
             .lock()
             .map_err(|_| anyhow::anyhow!("快捷键监听异常"))?;
         let mut samples = feed.edges.take();
         latest.trigger = feed.current.trigger;
+        if !latest.trigger {
+            feed.focus = Focus::default();
+        }
         latest.target_id = feed.current.target_id;
         latest.detached = feed.current.detached;
         latest.preview_only = latest.trigger && feed.current.preview_only;
@@ -763,8 +1071,10 @@ impl Monitor {
 
 impl Drop for Monitor {
     fn drop(&mut self) {
-        unsafe {
-            PostThreadMessageW(self.thread, WM_APP, 0, 0);
+        if !self.worker.is_finished() {
+            unsafe {
+                PostThreadMessageW(self.thread, WM_APP, 0, 0);
+            }
         }
     }
 }
@@ -772,6 +1082,292 @@ impl Drop for Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listener_survives_appearance_changes_and_detects_worker_exit() {
+        let (wake, _) = async_channel::bounded(1);
+        let mut cfg = Config {
+            enabled: false,
+            ..Config::default()
+        };
+        let monitor = Monitor::new(&cfg, wake).unwrap();
+        cfg.dark = !cfg.dark;
+        cfg.icon += 1;
+        assert!(!monitor.needs_restart(&cfg));
+        cfg.trigger = "right-control".to_owned();
+        assert!(monitor.needs_restart(&cfg));
+        assert_ne!(
+            unsafe { PostThreadMessageW(monitor.thread, WM_QUIT, 0, 0) },
+            0
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !monitor.worker.is_finished() && std::time::Instant::now() < deadline {
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(monitor.needs_restart(&monitor.cfg));
+    }
+
+    #[test]
+    fn focus_notification_keeps_the_first_press_and_its_original_pointer_target() {
+        let (wake, _) = async_channel::bounded(1);
+        let mut feed = Feed {
+            current: Input {
+                trigger: true,
+                // Settings owns the keyboard, but the pointer is over another app.
+                target_id: Some(33),
+                ..Input::default()
+            },
+            edges: shortcuts::Events::new(wake),
+            focus: Focus {
+                owner: 22,
+                preview: 0,
+            },
+        };
+        feed.edges.push(feed.current.clone());
+        assert!(!feed.clear_unless_owner(22));
+        assert_eq!(feed.edges.take()[0].target_id, Some(33));
+        assert!(feed.current.trigger);
+        feed.edges.push(feed.current.clone());
+        assert!(feed.clear_unless_owner(44));
+        assert!(!feed.current.trigger);
+        assert!(feed.edges.take().is_empty());
+        assert!(feed.clear_unless_owner(0));
+    }
+
+    #[test]
+    fn settings_focus_during_a_held_press_keeps_only_the_matching_ring() {
+        let settings = 22;
+        let press = |owner: usize, hit: usize, mode: Mode| {
+            Session::at_press(
+                owner as HWND,
+                POINT::default(),
+                true,
+                false,
+                |_| hit as HWND,
+                |_| Some(mode),
+            )
+            .unwrap()
+        };
+        let (wake, _) = async_channel::bounded(1);
+        let mut feed = Feed {
+            current: Input::default(),
+            edges: shortcuts::Events::new(wake),
+            focus: Focus::default(),
+        };
+        for owner in [0, 11] {
+            let session = press(owner, settings, Mode::Preview);
+            assert!(session.accepts(owner as HWND));
+            feed.focus = session.focus;
+            feed.current = Input {
+                trigger: true,
+                preview_only: true,
+                ..Input::default()
+            };
+            feed.edges.push(feed.current.clone());
+            assert!(!feed.clear_unless_owner(settings));
+            assert!(feed.edges.take()[0].preview_only);
+            // No new key-down arrives while held.
+            assert!(!feed.clear_unless_owner(settings));
+            assert!(feed.current.trigger);
+            assert!(feed.clear_unless_owner(0));
+            assert!(!feed.current.trigger);
+        }
+        for other in [
+            press(11, 33, Mode::Preview),
+            press(0, 0, Mode::Preview),
+            press(11, 33, Mode::Control(33)),
+        ] {
+            feed.focus = other.focus;
+            feed.current.trigger = true;
+            feed.edges.push(feed.current.clone());
+            assert!(feed.clear_unless_owner(settings));
+            assert!(feed.edges.take().is_empty());
+        }
+    }
+
+    #[test]
+    fn settings_ring_stays_preview_only_across_tray_restore() {
+        use crate::engine::Engine;
+        use raw_window_handle::{Win32WindowHandle, WindowHandle};
+        use std::num::NonZeroIsize;
+        use windows_sys::w;
+
+        struct Window(HWND);
+        impl Drop for Window {
+            fn drop(&mut self) {
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+        struct Registration;
+        impl Drop for Registration {
+            fn drop(&mut self) {
+                unregister_settings_window();
+            }
+        }
+        let create = |parent: HWND, style, ex| {
+            // Use real HWNDs without changing focus or moving the system cursor.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    ex,
+                    w!("BUTTON"),
+                    null(),
+                    style,
+                    24,
+                    24,
+                    160,
+                    120,
+                    parent,
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            Window(hwnd)
+        };
+        let main = create(
+            null_mut(),
+            WS_POPUP,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+        );
+        let child = create(main.0, WS_CHILD | WS_VISIBLE, 0);
+        let popup = create(main.0, WS_POPUP, WS_EX_TOOLWINDOW);
+        let _registration = Registration;
+        let raw = Win32WindowHandle::new(NonZeroIsize::new(child.0 as isize).unwrap());
+        // SAFETY: child and its parent live until after the registration.
+        register_settings_window(&unsafe { WindowHandle::borrow_raw(raw.into()) }).unwrap();
+        assert_eq!(settings_window(), main.0 as usize);
+        let mut cfg = Config {
+            delay: 0,
+            ..Config::default()
+        };
+        assert_eq!(window_mode(&cfg, main.0), None);
+        unsafe {
+            ShowWindow(main.0, SW_SHOWNOACTIVATE);
+            ShowWindow(popup.0, SW_SHOWNOACTIVATE);
+        }
+        assert_eq!(window_mode(&cfg, popup.0), None);
+        unsafe { ShowWindow(popup.0, SW_HIDE) };
+        let press = Session::at_press(
+            main.0,
+            POINT { x: 70, y: 70 },
+            true,
+            false,
+            window_at,
+            |hwnd| window_mode(&cfg, hwnd),
+        )
+        .unwrap();
+        assert_eq!(press.mode, Mode::Preview);
+        assert!(press.mode.target_id().is_none());
+        let activating =
+            Session::at_press(null_mut(), press.origin, true, false, window_at, |hwnd| {
+                window_mode(&cfg, hwnd)
+            })
+            .unwrap();
+        assert!(activating.accepts(main.0));
+        assert!(!activating.accepts(popup.0));
+        let id = target_id(main.0, std::process::id());
+        assert!(capture_id(id).is_err());
+        assert!(capture_at(70., 70.).is_err());
+        let before = frames(main.0).unwrap().0;
+        let mut engine = Engine::default();
+        let start = Input {
+            trigger: true,
+            preview_only: press.mode == Mode::Preview,
+            target_id: press.mode.target_id(),
+            x: press.origin.x as f32,
+            y: press.origin.y as f32,
+            ..Input::default()
+        };
+        let ring = engine.tick(&cfg, start.clone()).unwrap().unwrap();
+        assert!(ring.ring && ring.frame.is_none());
+        // Moving beyond the settings window must only change the selection.
+        let mut selection = Input { x: 260., ..start };
+        let right = engine.tick(&cfg, selection.clone()).unwrap().unwrap();
+        assert_eq!(right.choice.action, Some(crate::layout::Action::Right));
+        assert!(right.ring && right.frame.is_none());
+        // A linked shortcut can also change the highlight, never placement.
+        selection.keys.push("left".into());
+        let left = engine.tick(&cfg, selection).unwrap().unwrap();
+        assert_eq!(left.choice.action, Some(crate::layout::Action::Left));
+        assert!(left.ring && left.frame.is_none());
+        let release = Input {
+            preview_only: true,
+            ..Input::default()
+        };
+        assert!(engine.tick(&cfg, release).unwrap().is_none());
+        assert!(!engine.busy());
+        assert_eq!(engine.completed, 0);
+        assert_eq!(frames(main.0).unwrap().0, before);
+        cfg.radial = false;
+        assert_eq!(window_mode(&cfg, main.0), None);
+        cfg.radial = true;
+        cfg.excluded_apps
+            .push(process_name(std::process::id()).unwrap());
+        assert_eq!(window_mode(&cfg, main.0), None);
+        cfg.excluded_apps.clear();
+        unsafe { ShowWindow(main.0, SW_HIDE) };
+        assert_eq!(window_mode(&cfg, main.0), None);
+        unsafe { ShowWindow(main.0, SW_SHOWNOACTIVATE) };
+        assert_eq!(window_mode(&cfg, main.0), Some(Mode::Preview));
+        assert!(capture_id(id).is_err());
+        unregister_settings_window();
+        assert_eq!(window_mode(&cfg, main.0), None);
+        assert!(capture_id(id).is_err());
+    }
+
+    #[test]
+    fn unregistered_settings_still_show_only_the_ring() {
+        use crate::engine::Engine;
+        use windows_sys::w;
+
+        // Simulate CPUI showing an ordinary main window before registration.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_APPWINDOW,
+                w!("STATIC"),
+                w!("Xoop"),
+                WS_OVERLAPPEDWINDOW,
+                40,
+                40,
+                500,
+                300,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let id = target_id(hwnd, std::process::id());
+        let mut cfg = Config {
+            delay: 0,
+            ..Config::default()
+        };
+        assert_eq!(window_mode(&cfg, hwnd), None);
+        unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        assert_eq!(window_mode(&cfg, hwnd), Some(Mode::Preview));
+        assert!(capture_id(id).is_err());
+        // A detached shortcut must also reject the window, even with its ID.
+        let detached = Input {
+            x: 250.,
+            y: 180.,
+            trigger: true,
+            detached: true,
+            target_id: Some(id),
+            ..Input::default()
+        };
+        assert!(Engine::default().tick(&cfg, detached).is_err());
+        cfg.excluded_apps
+            .push(process_name(std::process::id()).unwrap());
+        assert_eq!(window_mode(&cfg, hwnd), None);
+        cfg.excluded_apps.clear();
+        cfg.radial = false;
+        assert_eq!(window_mode(&cfg, hwnd), None);
+        unsafe { DestroyWindow(hwnd) };
+        assert!(!settings_surface(hwnd));
+    }
+
     #[test]
     fn pointer_target_is_pinned_before_delay_and_independent_keys_use_the_owner() {
         let owner = 99usize as HWND;
@@ -801,24 +1397,109 @@ mod tests {
         assert_eq!(press(true, false).mode, Mode::Preview);
         hit.set(owner);
         assert_eq!(ring.mode.target_id(), Some(4));
-        assert_eq!(ring.owner, owner);
+        assert_eq!(ring.focus.owner, owner as usize);
     }
 
     #[test]
-    fn only_shell_surfaces_fall_back_to_preview() {
-        assert!(!preview_surface(true, false, "CPUI"));
-        assert!(preview_surface(false, true, ""));
+    fn only_foreign_shell_surfaces_fall_back_to_preview() {
+        assert!(shell_surface(true, ""));
         for shell in [
             "Progman",
             "WorkerW",
             "Shell_TrayWnd",
             "Shell_SecondaryTrayWnd",
         ] {
-            assert!(preview_surface(false, false, shell));
+            assert!(shell_surface(false, shell));
         }
         for other in ["", "CabinetWClass", "tool window", "Notepad"] {
-            assert!(!preview_surface(false, false, other));
+            assert!(!shell_surface(false, other));
         }
+    }
+
+    #[test]
+    fn sampled_press_keeps_its_first_target_and_cancels_on_blur() {
+        let (wake, _) = async_channel::bounded(1);
+        let feed = Arc::new(Mutex::new(Feed {
+            current: Input::default(),
+            edges: shortcuts::Events::new(wake),
+            focus: Focus::default(),
+        }));
+        let cfg = Config {
+            trigger: "left-shift".into(),
+            double_click: false,
+            enabled: true,
+            ..Config::default()
+        };
+        let mut router = Router::new(cfg, feed.clone()).unwrap();
+        for mode in [Mode::Preview, Mode::Control(33)] {
+            let first = SampledEdge {
+                key: VK_LSHIFT,
+                down: true,
+                time: 50,
+                session: Some(Session {
+                    focus: Focus {
+                        owner: 22,
+                        preview: 0,
+                    },
+                    origin: POINT { x: -123, y: 456 },
+                    mode,
+                }),
+            };
+            router.handle_event(first.key, first.down, first.time, Some(first));
+            let start = feed.lock().unwrap().current.clone();
+            assert!(start.trigger);
+            assert_eq!(start.preview_only, mode == Mode::Preview);
+            assert_eq!(start.target_id, mode.target_id());
+            assert_eq!((start.x, start.y), (-123., 456.));
+            router.end_sampled_press();
+            assert!(router.session.is_none());
+            assert!(!router.trigger_down && !router.sampled_press);
+            let edges = feed.lock().unwrap().edges.take();
+            assert!(
+                edges[edges.len() - 2]
+                    .keys
+                    .iter()
+                    .any(|key| key == "escape")
+            );
+            assert!(!edges.last().unwrap().trigger);
+        }
+    }
+
+    #[test]
+    fn settings_reconciliation_repairs_only_missing_chord_transitions() {
+        let configured = |trigger: &str| {
+            Trigger::new(&Config {
+                trigger: trigger.into(),
+                side_dependent: true,
+                ..Config::default()
+            })
+            .unwrap()
+        };
+        let trigger = configured("left-shift+left-command");
+        let edge = |held, keys: &[VIRTUAL_KEY]| trigger.missing_edge(held, |k| keys.contains(&k));
+        assert_eq!(edge(false, &[VK_LSHIFT]), None);
+        assert_eq!(edge(false, &[VK_LSHIFT, VK_RWIN]), None);
+        assert_eq!(edge(false, &[VK_LSHIFT, VK_LWIN, VK_LCONTROL]), None);
+        assert_eq!(edge(false, &[VK_LSHIFT, VK_LWIN]), Some((VK_LWIN, true)));
+        assert_eq!(edge(true, &[VK_LSHIFT, VK_LWIN]), None);
+        assert_eq!(edge(true, &[VK_LSHIFT]), Some((VK_LWIN, false)));
+        assert_eq!(edge(true, &[VK_LWIN]), Some((VK_LSHIFT, false)));
+        assert_eq!(configured("").missing_edge(false, |_| true), None);
+        assert_eq!(
+            configured("left-control+right-alt")
+                .missing_edge(false, |k| [VK_LCONTROL, VK_RMENU].contains(&k)),
+            None
+        );
+        let mut bits = 0;
+        for (_, left, right) in MODIFIER_PAIRS {
+            for key in [left, right] {
+                let bit = modifier_bit(key);
+                assert!(bit.is_power_of_two());
+                assert_eq!(bits & bit, 0);
+                bits |= bit;
+            }
+        }
+        assert_eq!(modifier_bit(VK_LEFT), 0);
     }
 
     #[test]

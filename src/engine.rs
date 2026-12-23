@@ -321,6 +321,7 @@ impl Session {
         };
         // Preview the same minimum-size correction the native settings
         // window will apply on commit. Restore and stash use saved frames.
+        #[cfg(not(target_os = "windows"))]
         let frame = match choice.action {
             Some(Undo | Initial | Fullscreen | Stash | Unstash) => frame,
             _ => frame.map(|r| self.target.fit_frame(r, work)),

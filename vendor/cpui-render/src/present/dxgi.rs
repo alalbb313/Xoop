@@ -1,4 +1,4 @@
-// Modified for Xoop to support a native, decorated Acrylic window via DirectComposition.
+// Modified for Xoop for decorated Acrylic windows and bounded frame waits.
 //! Presentation through a DXGI flip-model swap chain, which desktop composition takes whole and
 //! in step with the display, instead of a GDI copy that can land partway through a refresh.
 
@@ -7,7 +7,10 @@
 mod composition;
 
 use composition::Composition;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND, RECT};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, HMODULE, HWND, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
     D3D_FEATURE_LEVEL_11_0,
@@ -20,8 +23,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+    DXGI_ERROR_WAS_STILL_DRAWING, DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT_DO_NOT_WAIT,
+    DXGI_PRESENT_PARAMETERS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
     DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
     IDXGISwapChain2,
@@ -33,6 +36,33 @@ use winit::window::Window;
 
 use crate::draw::canvas::{Canvas, IRect};
 use crate::region::{self, Region};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Frame {
+    Presented,
+    Busy,
+    Failed,
+}
+
+fn outcome(result: windows::core::HRESULT) -> Frame {
+    if result == DXGI_ERROR_WAS_STILL_DRAWING {
+        Frame::Busy
+    } else if result.is_ok() {
+        Frame::Presented
+    } else {
+        Frame::Failed
+    }
+}
+
+// Never block the event loop or retry a stalled swap chain forever. A
+// continuous half second with no progress selects the software presenter.
+fn busy(since: &mut Option<Instant>, now: Instant) -> Frame {
+    if now.duration_since(*since.get_or_insert(now)) >= Duration::from_millis(500) {
+        Frame::Failed
+    } else {
+        Frame::Busy
+    }
+}
 
 /// A swap chain showing the frames drawn on the CPU, presented in step with the display.
 pub(crate) struct Dxgi {
@@ -51,6 +81,7 @@ pub(crate) struct Dxgi {
     height: u32,
     /// Whether `pixels` holds the last frame presented, for partial painting.
     drawn: bool,
+    busy_since: Option<Instant>,
 }
 
 impl Dxgi {
@@ -140,6 +171,7 @@ impl Dxgi {
             width,
             height,
             drawn: false,
+            busy_since: None,
         })
     }
 
@@ -173,23 +205,26 @@ impl Dxgi {
         self.width = width;
         self.height = height;
         self.drawn = false;
+        self.busy_since = None;
         true
     }
 
-    /// Draws into the buffer (stride equals width) and presents it, waiting for the display's
-    /// next refresh. Returns `false` if the device failed and the caller should fall back.
+    /// Keep the settings event loop available for native input while DWM
+    /// owns the previous frame. CPUI retries a busy presenter at the next tick.
     pub(crate) fn frame(
         &mut self,
         paint: impl FnOnce(Canvas<'_>, Option<u32>) -> Option<Region>,
-    ) -> bool {
+    ) -> Frame {
         if self.composition.as_ref().is_some_and(|target| !target.valid()) {
-            return false;
+            return Frame::Failed;
         }
         if let Some(handle) = self.waitable {
             // SAFETY: `handle` is the live swap chain's frame-latency waitable object, closed on
             // drop. Waiting before painting keeps at most one frame queued ahead of the display.
-            unsafe {
-                let _ = WaitForSingleObjectEx(handle, 1000, false);
+            match unsafe { WaitForSingleObjectEx(handle, 0, false) } {
+                WAIT_OBJECT_0 => {}
+                WAIT_TIMEOUT => return busy(&mut self.busy_since, Instant::now()),
+                _ => return Frame::Failed,
             }
         }
         let (width, height) = (self.width as usize, self.height as usize);
@@ -206,9 +241,9 @@ impl Dxgi {
         // holds `width * height` `0xAARRGGBB` pixels, which `B8G8R8A8_UNORM` reads in that
         // order, with a row pitch of `row_pitch` bytes. Every rectangle in `rects` is non-empty
         // and clamped to `(width, height)`, so `pixels[offset..]` and `dst` stay in bounds.
-        // Present waits for the next refresh; the first frame after creation or resize presents
-        // whole before any subsequent frame passes dirty rectangles to `Present1`.
-        let presented = unsafe {
+        // Acrylic has no waitable object. Request nonblocking presentation on
+        // both paths, including the first frame after a focus or size change.
+        let result = unsafe {
             match rects {
                 Some(rects) => {
                     for &rect in rects {
@@ -243,7 +278,7 @@ impl Dxgi {
                 }
             }
             let Ok(back) = self.swap_chain.GetBuffer::<ID3D11Texture2D>(0) else {
-                return false;
+                return Frame::Failed;
             };
             self.context.CopyResource(&back, &self.texture);
             match rects {
@@ -254,15 +289,19 @@ impl Dxgi {
                         pScrollRect: std::ptr::null_mut(),
                         pScrollOffset: std::ptr::null_mut(),
                     };
-                    self.swap_chain.Present1(1, DXGI_PRESENT(0), &params).ok().is_ok()
+                    self.swap_chain.Present1(1, DXGI_PRESENT_DO_NOT_WAIT, &params)
                 }
-                _ => self.swap_chain.Present(1, DXGI_PRESENT(0)).ok().is_ok(),
+                _ => self.swap_chain.Present(1, DXGI_PRESENT_DO_NOT_WAIT),
             }
         };
-        if presented {
-            self.drawn = true;
+        let frame = outcome(result);
+        // Dirty rectangles from an unpresented image cannot be reused.
+        self.drawn = frame == Frame::Presented;
+        if frame == Frame::Busy {
+            return busy(&mut self.busy_since, Instant::now());
         }
-        presented
+        self.busy_since = None;
+        frame
     }
 }
 
@@ -356,6 +395,18 @@ fn create_texture(device: &ID3D11Device, width: u32, height: u32) -> Option<ID3D
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_full_queue_is_retried_without_rebuilding_the_device() {
+        assert_eq!(outcome(windows::core::HRESULT(0)), Frame::Presented);
+        assert_eq!(outcome(DXGI_ERROR_WAS_STILL_DRAWING), Frame::Busy);
+        assert_eq!(outcome(windows::core::HRESULT(-1)), Frame::Failed);
+        let start = Instant::now();
+        let mut since = None;
+        assert_eq!(busy(&mut since, start), Frame::Busy);
+        assert_eq!(busy(&mut since, start + Duration::from_millis(499)), Frame::Busy);
+        assert_eq!(busy(&mut since, start + Duration::from_millis(500)), Frame::Failed);
+    }
+
     #[cfg(feature = "acrylic")]
     #[test]
     #[ignore = "requires Windows 10 1809+ with DWM and a hardware D3D11 device"]
@@ -404,18 +455,29 @@ mod tests {
                 canvas.px.fill(0x8080_0000);
                 None
             };
-            assert!(dxgi.frame(draw));
+            let present = |chain: &mut Dxgi| {
+                let start = std::time::Instant::now();
+                while start.elapsed() < std::time::Duration::from_secs(2) {
+                    match chain.frame(draw) {
+                        Frame::Presented => return,
+                        Frame::Busy => std::thread::sleep(std::time::Duration::from_millis(5)),
+                        Frame::Failed => panic!("swap chain failed"),
+                    }
+                }
+                panic!("frame never reached the display");
+            };
+            present(&mut dxgi);
             SetWindowPos(hwnd, None, 0, 0, 720, 480, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
                 .unwrap();
             let (w, h) = size();
             assert!(dxgi.resize(w, h));
-            assert!(dxgi.frame(draw));
+            present(&mut dxgi);
             check_style();
             drop(dxgi);
             check_style();
             let mut fallback = Dxgi::create(hwnd, w, h, false).unwrap();
             assert!(!fallback.is_acrylic());
-            assert!(fallback.frame(draw));
+            present(&mut fallback);
             drop(fallback);
             DestroyWindow(hwnd).unwrap();
         }

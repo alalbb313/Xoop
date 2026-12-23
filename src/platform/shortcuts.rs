@@ -229,6 +229,11 @@ pub(super) struct Events {
 }
 
 impl Events {
+    #[cfg(target_os = "windows")]
+    pub fn wake_pointer(&self) {
+        let _ = self.wake.try_send(());
+    }
+
     pub fn new(wake: async_channel::Sender<()>) -> Self {
         Self {
             edges: Vec::new(),
@@ -295,6 +300,7 @@ pub(super) fn rebind(old: &Config, new: &Config) -> bool {
         || old.middle_delay != new.middle_delay
         || old.delay != new.delay
         || old.enable_gestures != new.enable_gestures
+        || old.radial != new.radial
         || old.pointer_control != new.pointer_control
         || old.ignore_fullscreen != new.ignore_fullscreen
         || old.reverse != new.reverse
@@ -520,7 +526,12 @@ mod tests {
         };
         let base = cfg.clone();
         cfg.times_looped += 1;
+        cfg.icon += 1;
+        cfg.dark = !cfg.dark;
         assert!(!rebind(&base, &cfg));
+        cfg.radial = !cfg.radial;
+        assert!(rebind(&base, &cfg));
+        cfg.radial = base.radial;
         cfg.excluded_apps.push("example".into());
         assert!(rebind(&base, &cfg));
         assert!(!ready(&cfg, false, 50, 249));

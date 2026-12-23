@@ -28,9 +28,12 @@ fn monitor(hwnd: HWND) -> Result<Rect> {
 }
 
 pub fn is_fullscreen(t: &Target) -> bool {
-    let hwnd = t.hwnd;
+    window_is_fullscreen(t.hwnd) && validate(t).is_ok()
+}
+
+pub(super) fn window_is_fullscreen(hwnd: HWND) -> bool {
     (unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION == 0 })
-        && monitor(hwnd).is_ok_and(|bounds| current_frame(t).is_ok_and(|frame| frame.near(bounds)))
+        && monitor(hwnd).is_ok_and(|bounds| frames(hwnd).is_ok_and(|(_, frame)| frame.near(bounds)))
 }
 
 fn write_style(hwnd: HWND, style: u32) -> Result<()> {

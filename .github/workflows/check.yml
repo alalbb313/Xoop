@@ -102,6 +102,8 @@ jobs:
           elif [[ "$RUNNER_OS" == macOS ]]; then
             export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$PWD=."
           elif [[ "$RUNNER_OS" == Windows ]]; then
+            # Native focus and hit-testing checks share the runner's desktop.
+            export RUST_TEST_THREADS=1
             # Keep the downloadable EXE independent of the VC++ redistributable.
             export CARGO_BUILD_TARGET=x86_64-pc-windows-msvc
             export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"

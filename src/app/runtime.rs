@@ -53,8 +53,15 @@ pub(crate) struct Window {
 impl Window {
     pub(super) fn new(ui: &cpui::Ui<'_>) -> Self {
         let (width, height) = ui.window_size();
+        // Only the detached AppKit picker uses a global window origin.
+        // On Windows CPUI's window_position enumerates every monitor and
+        // queries its DPI synchronously, even on a simple focus repaint.
+        #[cfg(not(target_os = "windows"))]
         let (x, y) = ui.window_position().unwrap_or_default();
+        #[cfg(target_os = "windows")]
+        let (x, y) = (0., 0.);
         let (mx, my) = ui.pointer().unwrap_or_default();
+        #[cfg(not(target_os = "windows"))]
         let rect = |r: cpui::Rect| Bounds::new(point(r.x, r.y), size(r.w, r.h));
         Self {
             active: ui.window_focused(),
@@ -63,11 +70,14 @@ impl Window {
             } else {
                 WindowAppearance::Light
             },
+            #[cfg(not(target_os = "windows"))]
             monitor: ui.window_monitor().map(|m| Display {
                 bounds: rect(m.bounds),
                 #[cfg(target_os = "macos")]
                 work: rect(m.work_area),
             }),
+            #[cfg(target_os = "windows")]
+            monitor: None,
             bounds: Bounds::new(point(x, y), size(width, height)),
             pointer: point(mx, my),
             resize: None,
@@ -282,11 +292,12 @@ struct Client {
     material: Option<crate::material::Material>,
     #[cfg(target_os = "macos")]
     title_drag: Option<status::TitleDrag>,
-    jobs: Option<Receiver<crate::ipc::Job>>,
     launch: Launch,
     started: bool,
     attached: bool,
     overlay: Option<(Id, Rect, Overlay)>,
+    #[cfg(target_os = "windows")]
+    hidden_overlay: Option<(Id, Rect, Instant)>,
     generation: u64,
     unlock: Option<(usize, Instant)>,
 }
@@ -315,16 +326,22 @@ pub(super) fn run(
         .focused(launch != Launch::Login);
     let owner = Rc::new(RefCell::new(Settings::new(cfg, launch == Launch::Demo)));
     let executor = Rc::new(LocalExecutor::new());
-    let cx = App::new(&owner, &executor);
+    let mut cx = App::new(&owner, &executor);
+    if launch != Launch::Demo {
+        // Windows draws the first frame before the first App::update. Get the
+        // hook ready now. The executor still runs only on the CPUI thread.
+        owner.borrow_mut().listen(jobs, &mut cx);
+    }
     let client = Client {
         owner,
         cx,
         work: Box::pin(async move { executor.run(std::future::pending::<()>()).await }),
         launch,
-        jobs: Some(jobs),
         started: false,
         attached: false,
         overlay: None,
+        #[cfg(target_os = "windows")]
+        hidden_overlay: None,
         generation: 0,
         unlock: None,
         input: Surface::default(),
@@ -354,19 +371,39 @@ impl Client {
             overlay.set_visual(v);
             return;
         }
-        if let Some((id, _, _)) = self.overlay.take() {
+        if let Some((id, _screen, _overlay)) = self.overlay.take() {
+            #[cfg(target_os = "windows")]
+            if visual.is_none() && app.windows().contains(&id) {
+                // Keep one native surface for quick repeats. Dropping Overlay
+                // releases its fast timer, visual, configuration and animation.
+                app.hide_window(id);
+                self.hidden_overlay = Some((id, _screen, Instant::now()));
+                self.cx.commands.interval.set(None);
+                return;
+            }
             app.close_window(id);
         }
         self.cx.commands.interval.set(None);
         if let Some(v) = visual {
-            self.generation = self.generation.wrapping_add(1);
-            let id = Id::named(("overlay", self.generation));
             let overlay = Overlay::new(v, self.owner.borrow().cfg.clone());
-            app.open_window(id, overlay.options());
             self.cx
                 .commands
                 .interval
                 .set(Some(overlay.pointer_interval()));
+            #[cfg(target_os = "windows")]
+            if let Some((id, screen, _)) = self.hidden_overlay.take()
+                && app.windows().contains(&id)
+            {
+                if screen == v.screen {
+                    self.overlay = Some((id, screen, overlay));
+                    app.show_window(id);
+                    return;
+                }
+                app.close_window(id);
+            }
+            self.generation = self.generation.wrapping_add(1);
+            let id = Id::named(("overlay", self.generation));
+            app.open_window(id, overlay.options());
             self.overlay = Some((id, v.screen, overlay));
         }
     }
@@ -377,11 +414,6 @@ impl Client {
         let s = self.owner.borrow();
         #[cfg(not(target_os = "macos"))]
         let mut s = self.owner.borrow_mut();
-        if !s.demo
-            && let Err(e) = platform::register_settings_window(ui)
-        {
-            eprintln!("无法登记设置窗口 • {e}");
-        }
         #[cfg(target_os = "macos")]
         {
             use raw_window_handle::HasWindowHandle;
@@ -447,9 +479,6 @@ impl cpui::App for Client {
                 }
             }
             Settings::preview_clock(&mut self.cx);
-            if self.launch != Launch::Demo {
-                Settings::listen(self.jobs.take().unwrap(), &mut self.cx);
-            }
         }
         let waker = Waker::from(wake);
         let _ = self.work.as_mut().poll(&mut Context::from_waker(&waker));
@@ -493,6 +522,13 @@ impl cpui::App for Client {
         }
         if let Some(visual) = commands.visual.take() {
             self.apply_visual(app, visual);
+        }
+        #[cfg(target_os = "windows")]
+        if let Some((id, _, hidden)) = self.hidden_overlay
+            && hidden.elapsed() >= Duration::from_secs(5)
+        {
+            self.hidden_overlay = None;
+            app.close_window(id);
         }
         if let Some(index) = commands.unlock.take() {
             let id = Id::named("unlocked");
@@ -613,6 +649,14 @@ impl cpui::App for Client {
         if id != Id::MAIN {
             return;
         }
+        // A hidden/recreated Win32 surface can acquire its HWND after the
+        // monitor has started. Only the main view may refresh this identity.
+        if (!self.attached || cfg!(target_os = "windows"))
+            && self.launch != Launch::Demo
+            && let Err(e) = platform::register_settings_window(ui)
+        {
+            eprintln!("无法登记设置窗口 • {e}");
+        }
         if !self.attached {
             self.attach(ui);
         }
@@ -628,6 +672,14 @@ impl cpui::App for Client {
             );
         }
         let mut s = self.owner.borrow_mut();
+        // On Windows only the custom shortcut preview uses the display.
+        // The CPUI screen cache is cleared on every focus change.
+        #[cfg(target_os = "windows")]
+        if s.page == Page::Keys {
+            w.monitor = ui.window_monitor().map(|m| Display {
+                bounds: Bounds::new(point(m.bounds.x, m.bounds.y), size(m.bounds.w, m.bounds.h)),
+            });
+        }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if s.ui.window_icon != Some(s.cfg.icon) {
             match platform::set_app_icon(ui, s.cfg.icon) {
