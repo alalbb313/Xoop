@@ -38,13 +38,13 @@ const PICK: &str = "collage-picker";
 
 #[derive(Clone, Copy)]
 enum SaveAs {
-    Image,
+    Image(crate::desktop::StillFormat),
     Document(Settings),
 }
 impl SaveAs {
     fn dialog(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Image => ("collage-image", "PNG", "png"),
+            Self::Image(format) => ("collage-image", format.label(), format.extension()),
             Self::Document(s) => ("collage-document", s.format.label(), s.format.extension()),
         }
     }
@@ -496,10 +496,16 @@ pub(super) struct Collage {
     dirty: bool,
     pending: Option<Receiver<Result<Outcome>>>,
     saving: Option<SaveAs>,
+    still: crate::desktop::StillFormat,
     status: String,
 }
 impl Collage {
+    pub(super) fn take_tool_style(&mut self) -> Option<crate::desktop::board::ToolStyle> {
+        self.ink.take_tool_style()
+    }
+
     pub(super) fn configure_ink(&mut self, cfg: &crate::desktop::ToolsConfig) {
+        self.still = cfg.still;
         self.ink.configure(cfg);
     }
 
@@ -640,18 +646,18 @@ impl Collage {
                     let path = paths[0].clone();
                     let parts = self.parts.clone();
                     let design = self.design;
-                    let marked = matches!(target, SaveAs::Image)
+                    let marked = matches!(target, SaveAs::Image(_))
                         .then(|| self.ink.export())
                         .flatten();
                     self.task(ui, move || {
                         match target {
                             SaveAs::Document(settings) => settings.save(&parts, &path),
-                            SaveAs::Image => {
+                            SaveAs::Image(format) => {
                                 let image = match marked {
                                     Some(image) => image,
                                     None => compose(&parts, design, false)?,
                                 };
-                                crate::desktop::StillFormat::Png.save(&path, &image, true)
+                                format.save_as(&path, &image)
                             }
                         }
                         .map(Outcome::Saved)

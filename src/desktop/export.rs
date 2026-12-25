@@ -111,12 +111,22 @@ pub(crate) enum Finish {
     CopyOnly,
 }
 impl Finish {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: &'static [Self] = &[
         Self::SaveAndCopy,
         Self::CopyFile,
+        #[cfg(any(windows, target_os = "linux"))]
         Self::CutFile,
         Self::CopyOnly,
     ];
+
+    // Finder lets the user choose Move when pasting a copied file.
+    pub fn supported(self) -> Self {
+        match self {
+            Self::CutFile if cfg!(target_os = "macos") => Self::CopyFile,
+            other => other,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         crate::i18n::tr(match self {
             Self::SaveAndCopy => "保存并复制图片",
@@ -130,6 +140,21 @@ impl Finish {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn finish_choices_match_clipboard_support_without_rewriting_portable_settings() {
+        for &choice in Finish::ALL {
+            assert_eq!(choice.supported(), choice);
+        }
+        assert_eq!(
+            Finish::ALL.contains(&Finish::CutFile),
+            !cfg!(target_os = "macos")
+        );
+        assert_eq!(Finish::ALL.last(), Some(&Finish::CopyOnly));
+        let saved: Finish = serde_json::from_str(r#""cut_file""#).unwrap();
+        assert_eq!(saved, Finish::CutFile);
+        assert!(Finish::ALL.contains(&saved.supported()));
+    }
+
     #[test]
     fn filter_change_does_not_replace_an_unconfirmed_sibling() {
         let dir = tempfile::tempdir().unwrap();

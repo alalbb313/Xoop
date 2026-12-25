@@ -42,10 +42,7 @@ pub(super) fn cursor() -> Option<(i32, i32)> {
 
 #[cfg(unix)]
 pub(super) fn foreground() -> (usize, usize) {
-    let id = crate::platform::capture(false)
-        .ok()
-        .map_or(0, |t| crate::platform::public_id(&t) as usize);
-    (id, id)
+    crate::desktop::history::capture_target()
 }
 
 #[cfg(unix)]
@@ -55,21 +52,21 @@ pub(super) fn cursor() -> Option<(i32, i32)> {
 
 #[cfg(unix)]
 thread_local! {
-    static SIDEBAR:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};
-    static PREVIOUS_WINDOW:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};
+    static SIDEBAR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SIDEBAR_RESIZE: std::cell::Cell<Option<(f32, std::time::Instant)>> =
+        const { std::cell::Cell::new(None) };
+    static PREVIOUS_WINDOW: std::cell::RefCell<Option<crate::platform::Target>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(unix)]
 pub(super) fn restore_focus(ui: &Ui<'_>) {
-    let previous = PREVIOUS_WINDOW.replace(0);
+    let previous = PREVIOUS_WINDOW.take();
     if ui.window_focused()
-        && previous != 0
-        && let Ok(windows) = crate::platform::windows()
-        && let Some(editor) = windows
-            .iter()
-            .find(|t| crate::platform::public_id(t) as usize == previous)
+        && let Some(editor) = previous
+        && crate::platform::current_frame(&editor).is_ok()
     {
-        let _ = crate::platform::focus(editor);
+        let _ = crate::platform::focus(&editor);
     }
 }
 
@@ -113,10 +110,23 @@ fn bubble(pos: (i32, i32), work: Rect, scale: f32) -> (Rect, f32) {
         .max(work.y + pad_y);
     let margin = (w / scale / 2.).min(24.);
     let anchor = ((pos.0 as f32 - x) / scale).clamp(margin, w / scale - margin);
-    (
-        Rect::new(x / scale, y / scale, w / scale, h / scale),
-        anchor,
-    )
+    (initial_frame(Rect::new(x, y, w, h), scale), anchor)
+}
+
+fn initial_frame(area: Rect, scale: f32) -> Rect {
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::refresh::initial_frame(area, scale)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Rect::new(
+            area.x / scale,
+            area.y / scale,
+            area.w / scale,
+            area.h / scale,
+        )
+    }
 }
 pub(super) fn rack_popup(pos: (i32, i32), title: &str) -> (Options, f32) {
     let display = crate::platform::screens().ok().and_then(|screens| {
@@ -251,8 +261,9 @@ impl Sizes {
             }
             #[cfg(unix)]
             {
-                PREVIOUS_WINDOW.set(foreground().0);
+                PREVIOUS_WINDOW.replace(crate::platform::foreground_target().ok());
                 SIDEBAR.set(0);
+                SIDEBAR_RESIZE.set(None);
             }
             ("快捷翻译", (320., 300.))
         } else {
@@ -295,12 +306,13 @@ impl Sizes {
             .transparent(true);
         if let Some(area) = self.initial[i] {
             let scale = crate::platform::refresh::scale(area).max(0.5);
-            opts = opts.position(area.x / scale, area.y / scale);
+            let frame = initial_frame(area, scale);
+            opts = opts.position(frame.x, frame.y);
         }
         opts
     }
 
-    pub(super) fn observe(&mut self, ui: &Ui<'_>, translation: bool) {
+    pub(super) fn observe(&mut self, ui: &mut Ui<'_>, translation: bool) {
         let i = translation as usize;
         #[cfg(windows)]
         let mut extra = 0usize;
@@ -346,9 +358,28 @@ impl Sizes {
         }
         #[cfg(unix)]
         let extra = if translation { SIDEBAR.get() } else { 0 };
+        #[cfg(target_os = "linux")]
+        if let Some(area) = self.initial[i].take() {
+            let frame = crate::platform::refresh::logical_frame(ui, area);
+            if ui
+                .window_position()
+                .is_none_or(|(x, y)| (x - frame.x).abs() >= 1. || (y - frame.y).abs() >= 1.)
+            {
+                ui.set_window_position(frame.x, frame.y);
+            }
+        }
         let (w, h) = ui.window_size();
         if w < 1. || h < 1. {
             return;
+        }
+        #[cfg(unix)]
+        if translation && let Some((expected, at)) = SIDEBAR_RESIZE.get() {
+            // CPUI applies the drawer resize after this frame. Don't persist
+            // the old width with the new sidebar subtracted (or vice versa).
+            if (w - expected).abs() >= 1. && at.elapsed() < std::time::Duration::from_millis(450) {
+                return;
+            }
+            SIDEBAR_RESIZE.set(None);
         }
         // History is a transient second card. Remember only the editor
         // width; skip the frame between SetWindowPos and WM_SIZE.
@@ -476,11 +507,12 @@ pub(super) fn set_history(ui: &mut Ui<'_>, expand: bool, left: bool, extra: usiz
     let r = monitor.work_area;
     let work = Rect::new(r.x, r.y, r.w, r.h);
     let delta = if expand { extra } else { SIDEBAR.get() };
-    if delta == 0 || expand && w + delta as f32 > work.w {
+    if delta == 0 || expand && (SIDEBAR.get() != 0 || w + delta as f32 > work.w) {
         return false;
     }
     let (frame, on_left) = history_frame(work, Rect::new(x, y, w, h), expand, left, delta as f32);
     SIDEBAR.set(if expand { extra } else { 0 });
+    SIDEBAR_RESIZE.set(Some((frame.w, std::time::Instant::now())));
     ui.set_window_size(frame.w, frame.h);
     ui.set_window_position(frame.x, frame.y);
     ui.request_repaint();

@@ -1,5 +1,7 @@
 //! Capture global shortcut rows, in the same order as the settings editor.
 use super::{Action, ToolsConfig};
+#[cfg(unix)]
+use global_hotkey::hotkey::HotKey;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 #[cfg(windows)]
@@ -30,7 +32,7 @@ pub(crate) const HOTKEYS: [(Action, &str); 19] = [
     (Action::TogglePins, "toggle_pins"),
 ];
 
-// Session bindings are registered only while F3 owns the screen. Keep their
+// Session bindings belong to a demo canvas or a selected recording. Keep their
 // config IDs independent of the global hotkey table and of translated labels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
@@ -44,7 +46,16 @@ pub(crate) enum DemoKey {
     Mic,
     Snapshot,
 }
+pub(super) type SessionBindings = [Option<Binding>; DemoKey::ALL.len()];
 impl DemoKey {
+    pub(crate) fn for_global(action: Action) -> Option<Self> {
+        match action {
+            Action::Capture => Some(Self::Toolbar),
+            Action::Video => Some(Self::Record),
+            _ => None,
+        }
+    }
+
     pub const ALL: [Self; 8] = [
         Self::Through,
         Self::Toolbar,
@@ -157,6 +168,16 @@ impl Binding {
     pub fn label(&self) -> String {
         self.to_string()
     }
+
+    // Keep label() stable for portable shortcut names and reference data.
+    pub fn platform_label(&self) -> String {
+        let label = self.label();
+        #[cfg(target_os = "macos")]
+        let label = label.replace("Win+", "Cmd+").replace("Alt+", "Option+");
+        #[cfg(target_os = "linux")]
+        let label = label.replace("Win+", "Super+");
+        label
+    }
 }
 
 impl fmt::Display for Binding {
@@ -237,6 +258,26 @@ pub(super) struct Keys {
 }
 
 impl Keys {
+    pub(super) fn session(&self, cfg: &ToolsConfig) -> SessionBindings {
+        // Imported profiles can contain conflicts the shortcut editor rejects.
+        // Only the two deliberate overlaps may borrow an active global chord.
+        let mut result = cfg.demo_hotkeys;
+        for key in DemoKey::ALL {
+            let index = key as usize;
+            let Some(chord) = result[index] else { continue };
+            if result[..index].contains(&Some(chord))
+                || HOTKEYS.iter().enumerate().any(|(i, &(action, _))| {
+                    self.active & (1 << i) != 0
+                        && cfg.hotkeys[i] == Some(chord)
+                        && DemoKey::for_global(action) != Some(key)
+                })
+            {
+                result[index] = None;
+            }
+        }
+        result
+    }
+
     pub(super) fn registered(&self, cfg: &ToolsConfig, action: Action) -> Option<Binding> {
         let i = HOTKEYS.iter().position(|row| row.0 == action)?;
         cfg.hotkeys[i].filter(|_| self.active & (1 << i) != 0)
@@ -278,21 +319,24 @@ impl Keys {
     }
 
     #[cfg(unix)]
-    pub(super) fn actions(&mut self) -> Vec<Action> {
-        self.native
-            .as_ref()
-            .map(|n| {
-                n.pending
-                    .try_iter()
-                    .filter_map(|id| n.registered.iter().find(|(k, _)| k.id() == id).map(|p| p.1))
-                    .collect()
-            })
-            .unwrap_or_default()
+    pub(super) fn actions(&mut self, session: Option<SessionBindings>) -> Vec<NativePress> {
+        let Some(native) = &mut self.native else {
+            return Vec::new();
+        };
+        // Reconcile before looking up events so a late press from a closed
+        // canvas never becomes a command on the next settings frame.
+        native.sync_session(session.filter(|_| self.owner != 0).unwrap_or_default());
+        native
+            .pending
+            .try_iter()
+            .filter_map(|id| native.session.press(id, &native.registered))
+            .collect()
     }
 
     pub(super) fn clear(&mut self) {
         #[cfg(unix)]
         if let Some(keys) = &mut self.native {
+            keys.sync_session(Default::default());
             for (key, _) in keys.registered.drain(..) {
                 let _ = keys.manager.unregister(key);
             }
@@ -314,15 +358,88 @@ impl Keys {
 }
 
 #[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum NativePress {
+    Global(Action),
+    Session(Binding),
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct SessionKeys {
+    requested: SessionBindings,
+    active: Vec<(HotKey, Binding)>,
+}
+
+#[cfg(unix)]
+impl SessionKeys {
+    fn sync(
+        &mut self,
+        requested: SessionBindings,
+        globals: &[(HotKey, Action)],
+        mut register: impl FnMut(HotKey) -> bool,
+        mut unregister: impl FnMut(HotKey),
+    ) {
+        // Do not grab and release keys on every UI frame. Global registration
+        // changes always clear this cache first, including shortcut recording.
+        if self.requested == requested {
+            return;
+        }
+        self.requested = requested;
+        for (key, _) in self.active.drain(..) {
+            unregister(key);
+        }
+        for binding in requested.into_iter().flatten() {
+            let Some(key) = Binding::session(binding.mods, binding.vk).and_then(native_hotkey)
+            else {
+                continue;
+            };
+            // F1/F2 normally belong to Capture/Video. Keep those registrations.
+            if globals.iter().any(|(global, _)| global.id() == key.id())
+                || self.binding(key.id()).is_some()
+            {
+                continue;
+            }
+            if register(key) {
+                self.active.push((key, binding));
+            }
+        }
+    }
+
+    fn binding(&self, id: u32) -> Option<Binding> {
+        self.active
+            .iter()
+            .find(|(key, _)| key.id() == id)
+            .map(|p| p.1)
+    }
+
+    fn press(&self, id: u32, globals: &[(HotKey, Action)]) -> Option<NativePress> {
+        if let Some(&(_, action)) = globals.iter().find(|(key, _)| key.id() == id) {
+            // Only the two overlaps allowed by the settings editor can be
+            // borrowed. An imported duplicate must not capture another action.
+            let shared = DemoKey::for_global(action).and_then(|key| self.requested[key as usize]);
+            if let Some(binding) = shared
+                && native_hotkey(binding).is_some_and(|key| key.id() == id)
+            {
+                return Some(NativePress::Session(binding));
+            }
+            return Some(NativePress::Global(action));
+        }
+        self.binding(id).map(NativePress::Session)
+    }
+}
+
+#[cfg(unix)]
 struct NativeKeys {
     manager: global_hotkey::GlobalHotKeyManager,
-    registered: Vec<(global_hotkey::hotkey::HotKey, Action)>,
+    registered: Vec<(HotKey, Action)>,
+    session: SessionKeys,
     pending: std::sync::mpsc::Receiver<u32>,
 }
 
 #[cfg(unix)]
-fn native_hotkey(binding: Binding) -> Option<global_hotkey::hotkey::HotKey> {
-    use global_hotkey::hotkey::{HotKey, Modifiers};
+fn native_hotkey(binding: Binding) -> Option<HotKey> {
+    use global_hotkey::hotkey::{Code, Modifiers};
     let mut mods = Modifiers::empty();
     for (bit, m) in [
         (MOD_CONTROL, Modifiers::CONTROL),
@@ -333,6 +450,9 @@ fn native_hotkey(binding: Binding) -> Option<global_hotkey::hotkey::HotKey> {
         if binding.mods & bit != 0 {
             mods |= m;
         }
+    }
+    if binding.vk == VK_OEM_3 {
+        return Some(HotKey::new(Some(mods), Code::Backquote));
     }
     let key = key_name(binding.vk)?;
     let name = match key.as_str() {
@@ -363,7 +483,19 @@ impl NativeKeys {
             manager,
             pending,
             registered: vec![],
+            session: SessionKeys::default(),
         })
+    }
+    fn sync_session(&mut self, requested: SessionBindings) {
+        let manager = &self.manager;
+        self.session.sync(
+            requested,
+            &self.registered,
+            |key| manager.register(key).is_ok(),
+            |key| {
+                let _ = manager.unregister(key);
+            },
+        );
     }
     fn install(&mut self, id: i32, binding: Binding) -> bool {
         let Some((key, action)) = native_hotkey(binding).zip(hotkey(id as usize)) else {
@@ -406,7 +538,7 @@ fn register(
         {
             active |= 1 << i;
         } else {
-            conflicts.push(binding.label());
+            conflicts.push(binding.platform_label());
         }
     }
     (active, conflicts)
@@ -415,6 +547,21 @@ fn register(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_reuses_only_allowed_chords_without_mutating_the_profile() {
+        let mut cfg = ToolsConfig::default();
+        let mut keys = Keys::default();
+        let (active, _) = register(&cfg, false, |_, _| true);
+        keys.active = active;
+        let shared = cfg.demo_hotkeys;
+        cfg.demo_hotkeys[DemoKey::Mic as usize] = keys.registered(&cfg, Action::Clipboard);
+        cfg.demo_hotkeys[DemoKey::Audio as usize] = shared[DemoKey::Through as usize];
+        let session = keys.session(&cfg);
+        keys.active = 0;
+        assert_eq!(session, shared);
+        assert!(cfg.demo_hotkeys[DemoKey::Mic as usize].is_some());
+    }
 
     #[test]
     fn nineteen_routes_use_the_five_upstream_defaults() {
@@ -445,6 +592,87 @@ mod tests {
         ] {
             assert_eq!(hotkey(id), None);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_borrows_global_shortcuts_and_releases_only_its_own_keys() {
+        let globals = HOTKEYS
+            .into_iter()
+            .zip(defaults())
+            .filter_map(|((action, _), binding)| Some((native_hotkey(binding?)?, action)))
+            .collect::<Vec<_>>();
+        let mut session = SessionKeys::default();
+        let mut bindings = DemoKey::ALL.map(DemoKey::default_binding);
+        let through = bindings[DemoKey::Through as usize].unwrap();
+        let through_key = native_hotkey(through).unwrap();
+        let f1 = native_hotkey(bindings[DemoKey::Toolbar as usize].unwrap()).unwrap();
+        let f2 = native_hotkey(bindings[DemoKey::Record as usize].unwrap()).unwrap();
+        let clipboard = defaults()[8].unwrap();
+        bindings[DemoKey::Mic as usize] = Some(clipboard);
+        bindings[DemoKey::Audio as usize] = Some(through);
+        let mut installed = vec![];
+        session.sync(
+            bindings,
+            &globals,
+            |key| {
+                installed.push(key.id());
+                true
+            },
+            |_| panic!(),
+        );
+        assert_eq!(installed, [through_key.id()]);
+        // A repaint should not register, retry or release any hotkey.
+        session.sync(bindings, &globals, |_| panic!(), |_| panic!());
+        for (key, slot) in [
+            (through_key, DemoKey::Through),
+            (f1, DemoKey::Toolbar),
+            (f2, DemoKey::Record),
+        ] {
+            assert_eq!(
+                session.press(key.id(), &globals),
+                Some(NativePress::Session(bindings[slot as usize].unwrap()))
+            );
+        }
+        assert_eq!(
+            session.press(native_hotkey(clipboard).unwrap().id(), &globals),
+            Some(NativePress::Global(Action::Clipboard))
+        );
+        let mut released = vec![];
+        session.sync(
+            Default::default(),
+            &globals,
+            |_| panic!(),
+            |key| released.push(key.id()),
+        );
+        assert_eq!(installed, released);
+        assert_eq!(session.press(through_key.id(), &globals), None);
+        assert_eq!(
+            session.press(f1.id(), &globals),
+            Some(NativePress::Global(Action::Capture))
+        );
+        assert_eq!(
+            session.press(f2.id(), &globals),
+            Some(NativePress::Global(Action::Video))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unavailable_session_chord_is_not_dispatched_or_unregistered() {
+        let mut session = SessionKeys::default();
+        let mut bindings = SessionBindings::default();
+        let binding = Binding::from_key("f8", MOD_ALT).unwrap();
+        bindings[DemoKey::Snapshot as usize] = Some(binding);
+        let key = native_hotkey(binding).unwrap();
+        session.sync(bindings, &[], |_| false, |_| panic!());
+        assert_eq!(session.press(key.id(), &[]), None);
+        session.sync(Default::default(), &[], |_| panic!(), |_| panic!());
+        session.sync(bindings, &[], |_| true, |_| panic!());
+        assert_eq!(
+            session.press(key.id(), &[]),
+            Some(NativePress::Session(binding))
+        );
     }
 
     #[cfg(unix)]

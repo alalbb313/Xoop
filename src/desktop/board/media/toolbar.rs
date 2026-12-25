@@ -30,7 +30,13 @@ impl Board {
         dark: bool,
         image: &mut RgbaImage,
     ) {
-        let Some(area) = self.selected else { return };
+        let area = if self.demo {
+            self.full()
+        } else if let Some(area) = self.selected {
+            area
+        } else {
+            return;
+        };
         let mut bar = Toolbar::new(self, size);
         let view = View::new(size, self.full(), false, 0.);
         let crop = view.rect(area);

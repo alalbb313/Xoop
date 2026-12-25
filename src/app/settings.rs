@@ -286,6 +286,10 @@ impl Settings {
         if page == Advanced {
             self.refresh_permission(cx);
         }
+        #[cfg(target_os = "macos")]
+        if page == DesktopTools {
+            self.refresh_capture_permission(cx);
+        }
         self.cancel_recording();
         self.drag = None;
         self.ui = Ui {
@@ -873,6 +877,10 @@ impl Settings {
         }
         if let Some(sheet) = self.ui.sheet {
             root = root.child(self.sheet(sheet, cx));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(dialog) = self.tool_color_dialog(cx) {
+            root = root.child(dialog);
         }
         if let Some(panel) = self.recorder_panel(size, w, cx) {
             root = root.child(panel);

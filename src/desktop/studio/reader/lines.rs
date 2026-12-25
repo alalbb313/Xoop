@@ -205,6 +205,7 @@ pub(in crate::desktop::studio) struct Document {
     pub caret: Option<Caret>,
     pub marquee: Option<Rect>,
     pub sparse: bool,
+    pub(super) edited: bool,
     // Source-paper rectangles stay put while overflow in translated
     // paragraphs scrolls. Normalized offsets also apply at export DPI.
     backgrounds: Vec<([f32; 4], Color, Option<capture::Quad>)>,
@@ -641,6 +642,7 @@ impl Document {
                 caret = Some(Caret(i, if key == Some(Key::Right) { b } else { a }));
             }
             if !moving {
+                self.edited = true;
                 line.text.replace_range(a..b, "");
                 line.metrics.keep_pixels = false;
                 line.stops.clear();
@@ -674,12 +676,14 @@ impl Document {
                 byte = self.rows[i].hit(x);
             }
             Some(Key::Backspace) if !selected => {
+                self.edited |= before != byte;
                 line.text.replace_range(before..byte, "");
                 byte = before;
                 line.metrics.keep_pixels = false;
                 line.stops.clear();
             }
             Some(Key::Delete) if !selected => {
+                self.edited |= byte != after;
                 line.text.replace_range(byte..after, "");
                 line.metrics.keep_pixels = false;
                 line.stops.clear();
@@ -690,6 +694,7 @@ impl Document {
                     .filter(|c| !c.is_control())
                     .take(4096usize.saturating_sub(line.text.chars().count()))
                     .collect();
+                self.edited |= !add.is_empty();
                 line.text.insert_str(byte, &add);
                 byte += add.len();
                 line.metrics.keep_pixels = false;

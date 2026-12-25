@@ -43,14 +43,16 @@ impl Board {
             }
         }
         let (w, h) = self.source.size();
-        let k = crate::platform::refresh::scale(crate::layout::Rect::new(
+        let frame = crate::layout::Rect::new(
             self.origin.0 as f32,
             self.origin.1 as f32,
             w as f32,
             h as f32,
-        ));
-        ui.set_window_size(w as f32 / k, h as f32 / k);
-        ui.set_window_position(self.origin.0 as f32 / k, self.origin.1 as f32 / k);
+        );
+        #[cfg(target_os = "linux")]
+        let frame = crate::platform::refresh::logical_frame(ui, frame);
+        ui.set_window_size(frame.w, frame.h);
+        ui.set_window_position(frame.x, frame.y);
         ui.request_repaint();
     }
     pub(super) fn nudge_pointer(&self, (dx, dy): Point) {

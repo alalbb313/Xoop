@@ -172,7 +172,11 @@ fn place_panel(ui: &mut Ui<'_>, region: [i32; 4], size: (f32, f32)) -> bool {
     }
     #[cfg(unix)]
     {
-        ui.set_window_position(pos.x / scale, pos.y / scale);
+        #[cfg(target_os = "linux")]
+        let logical = crate::platform::refresh::logical_frame(ui, pos);
+        #[cfg(target_os = "macos")]
+        let logical = pos;
+        ui.set_window_position(logical.x, logical.y);
         excluded || pos.x + pos.w <= x || pos.y + pos.h <= y || x + w <= pos.x || y + h <= pos.y
     }
 }
@@ -210,8 +214,6 @@ pub(super) struct Studio {
     on_finish: super::Finish,
     demo_background: super::CanvasBackground,
     demo_options: super::ToolsConfig,
-    auto_qr: bool,
-    find_elements: bool,
     settings_hold: Option<visibility::SettingsHold>,
     quick_pin_to_rack: bool,
     snapshot: Option<snapshot::Pending>,
@@ -260,8 +262,13 @@ impl Studio {
     pub fn set_owner(&mut self, owner: usize) {
         self.owner = owner;
     }
-    pub(super) fn take_tool_style(&mut self) -> Option<super::board::ToolStyle> {
-        self.board.as_mut()?.take_tool_style()
+    pub(super) fn take_tool_style(&mut self) -> Option<(bool, super::board::ToolStyle)> {
+        if let Some(board) = &mut self.board
+            && let Some(style) = board.take_tool_style()
+        {
+            return Some((board.demo, style));
+        }
+        self.collage.take_tool_style().map(|style| (false, style))
     }
 
     fn close_rack_popup(&mut self, app: &mut AppControl<'_>) {
@@ -337,7 +344,10 @@ impl Studio {
         self.translation.take_preference()
     }
 
-    pub fn options(&mut self, cfg: super::ToolsConfig) {
+    pub fn options(&mut self, mut cfg: super::ToolsConfig) {
+        if self.picker.is_some() {
+            cfg.demo_hotkeys.fill(None);
+        }
         self.translation.use_dictionary(cfg.translation_dictionary);
         self.translation.apply_provider(cfg.translation_provider);
         self.translation.apply_preference(cfg.translation);
@@ -349,21 +359,18 @@ impl Studio {
         self.hide_settings = cfg.hide_settings;
         self.silent_capture = cfg.silent_capture;
         self.still = cfg.still;
-        self.on_finish = cfg.on_finish;
+        self.on_finish = cfg.on_finish.supported();
         self.demo_background = cfg.demo_background;
         self.demo_options = cfg;
-        self.auto_qr = cfg.auto_qr;
-        self.find_elements = cfg.find_elements;
         self.quick_pin_to_rack = cfg.rack.enabled && cfg.rack.quick_pin;
         self.pins.configure(&cfg);
-        if let Some(board) = &mut self.board {
-            board.find_elements = cfg.find_elements;
-            board.configure_toolbar(&cfg);
-        }
         self.recall_enabled = cfg.allows(Action::Recall);
         if !self.recall_enabled {
             self.recent.clear();
             self.trail.reset(self.board.as_mut());
+        }
+        if let Some(board) = &mut self.board {
+            board.configure_capture(&cfg);
         }
     }
 
@@ -478,6 +485,26 @@ impl Studio {
     pub fn busy(&self) -> bool {
         self.board.is_some() || self.snapshot.is_some()
     }
+
+    // Keep the session exclusive for capture commands while allowing the
+    // window manager to run alongside an active or paused recording.
+    pub(super) fn blocks_window_management(&self) -> bool {
+        self.snapshot.is_some()
+            || self.board.as_ref().is_some_and(|board| {
+                self.picker.is_some()
+                    || self.reader.as_ref().is_some_and(|r| !r.hidden)
+                    || !board.allows_window_management()
+            })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn recording_handle(&self) -> Option<usize> {
+        self.board.as_ref()?.recording_handle()
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(super) fn recording_window(&self) -> Option<(usize, [i32; 4])> {
+        self.board.as_ref()?.recording_window()
+    }
     pub fn take_layout(&mut self, cfg: super::ClipboardConfig) -> Option<super::ClipboardConfig> {
         let mut next = cfg;
         if let Some((pinned, order, hidden)) = self.history.layout.take() {
@@ -529,6 +556,7 @@ impl Studio {
             "recent",
             "key-toast",
             "key-overlay",
+            "video-surface",
             "tool-strip",
             "ocr-compare",
             "ocr-result",
@@ -576,12 +604,16 @@ impl Studio {
                 shot.rgba.height() as f32,
             );
             let scale = crate::platform::refresh::scale(bounds);
+            #[cfg(target_os = "linux")]
+            let origin = crate::platform::refresh::initial_frame(bounds, scale);
+            #[cfg(not(target_os = "linux"))]
+            let origin = bounds;
             Options::new("Xoop")
                 .size(bounds.w / scale, bounds.h / scale)
                 // A normal capture can switch to long capture in this same
                 // window. CPUI chooses its alpha presenter at creation time.
                 .transparent(true)
-                .position(bounds.x, bounds.y)
+                .position(origin.x, origin.y)
                 .resizable(false)
                 .decorations(false)
                 .always_on_top(true)
@@ -593,11 +625,8 @@ impl Studio {
             board.previous_rect = self.last_rect;
         }
         board.configure_demo(&self.demo_options);
-        board.auto_qr = self.auto_qr;
-        board.find_elements = self.find_elements;
-        board.configure_toolbar(&self.demo_options);
         if self.demo_options.remember_tool_style {
-            board.restore_tool_style(self.demo_options.tool_style);
+            board.restore_tool_style(self.demo_options.remembered_style(board.demo));
         }
         board.configure_initial();
         self.reader = None;
@@ -638,8 +667,17 @@ impl Studio {
                 if self.board.is_none() {
                     return Ok(());
                 }
-                if !self.reader.as_mut().is_some_and(|r| r.resume(&pixels)) {
-                    self.reader = Some(reader::Reader::start(pixels, app.waker())?);
+                let recognition = if inline {
+                    self.translation.recognition_options()
+                } else {
+                    capture::OcrOptions::default()
+                };
+                if !self
+                    .reader
+                    .as_mut()
+                    .is_some_and(|r| r.resume(&pixels, recognition))
+                {
+                    self.reader = Some(reader::Reader::start(pixels, recognition, app.waker())?);
                 }
                 if inline && let Some(reader) = self.reader.as_mut() {
                     reader.translate_inline(self.translation.preference());
@@ -657,14 +695,25 @@ impl Studio {
             }
             Request::Output(output) => {
                 if let Output::Translate(pixels) = &output
-                    && let Some(text) = self.reader.as_ref().and_then(|r| r.cached_text(pixels))
+                    && let Some(text) = self
+                        .reader
+                        .as_ref()
+                        .and_then(|r| r.cached_text(pixels, self.translation.recognition_options()))
                 {
                     return self.dispatch(app, Request::TranslateText(text));
                 }
                 let origin = self.origin();
-                if let Output::Pin(pixels) = &output {
+                let pin_text = if let Output::Pin(pixels) = &output {
                     self.pins.reserve(pixels.len())?;
-                }
+                    self.reader
+                        .as_mut()
+                        .filter(|_| {
+                            self.demo_options.pin_auto_ocr || self.demo_options.pin_copy_ocr
+                        })
+                        .and_then(|reader| reader.take_pin_text(pixels))
+                } else {
+                    None
+                };
                 self.reader = None;
                 self.board = None;
                 app.close_window(win("board"));
@@ -681,7 +730,7 @@ impl Studio {
                             Origin::Edited => None,
                         };
                         let picture = self.confirmed(pixels, origin);
-                        self.pins.image(app, picture, position);
+                        self.pins.image(app, picture, position, pin_text);
                     }
                     Output::Ocr(_) | Output::InlineTranslate(_) => {
                         unreachable!("OCR keeps the board open")
@@ -691,10 +740,11 @@ impl Studio {
                         self.text.clear();
                         let (send, recv) = mpsc::channel();
                         let wake = app.waker();
+                        let recognition = self.translation.recognition_options();
                         thread::Builder::new()
                             .name("Xoop recognition".into())
                             .spawn(move || {
-                                let result = capture::ocr(&pixels);
+                                let result = capture::ocr(&pixels, recognition);
                                 let _ = send.send(result);
                                 wake.wake();
                             })?;
@@ -732,6 +782,14 @@ impl Studio {
                     let [x, y, w, h] = ink.rect().map(|n| n as f32);
                     let scale =
                         crate::platform::refresh::scale(crate::layout::Rect::new(x, y, w, h));
+                    #[cfg(target_os = "linux")]
+                    let (x, y) = {
+                        let r = crate::platform::refresh::initial_frame(
+                            crate::layout::Rect::new(x, y, w, h),
+                            scale,
+                        );
+                        (r.x, r.y)
+                    };
                     app.open_window(
                         win("ink"),
                         Options::new("Xoop")
@@ -896,6 +954,8 @@ impl Studio {
         }
         if let Some(board) = &mut self.board {
             board.sync_qr_window(app);
+            #[cfg(windows)]
+            board.sync_video_surface(app);
             board.sync_key_window(app);
             #[cfg(windows)]
             board.sync_tool_window(app);
@@ -910,8 +970,12 @@ impl Studio {
             app.close_window(win("ocr-result"));
         }
         #[cfg(windows)]
-        if self.board.is_none() && app.windows().contains(&win("tool-strip")) {
-            app.close_window(win("tool-strip"));
+        if self.board.is_none() {
+            for name in ["tool-strip", "video-surface"] {
+                if app.windows().contains(&win(name)) {
+                    app.close_window(win(name));
+                }
+            }
         }
         if self.board.is_none() && app.windows().contains(&win("key-overlay")) {
             app.close_window(win("key-overlay"));
@@ -1081,6 +1145,15 @@ impl Studio {
     fn tool_ui(&mut self, ui: &mut Ui<'_>) -> bool {
         let id = ui.window();
         #[cfg(windows)]
+        if id == win("video-surface") {
+            if let Some(b) = self.board.as_mut() {
+                b.video_surface_ui(ui);
+            } else {
+                ui.close_window();
+            }
+            return true;
+        }
+        #[cfg(windows)]
         if id == win("tool-strip") {
             if let Some(b) = self.board.as_ref() {
                 b.tool_window_ui(ui);
@@ -1149,7 +1222,7 @@ impl Studio {
             if let Some(board) = &mut self.board {
                 let response = if let Some(reader) = self.reader.as_mut().filter(|r| !r.hidden) {
                     reader.reflow = self.demo_options.ocr_reflow;
-                    reader.image_only = !self.demo_options.ocr_auto_copy;
+                    reader.auto_copy = self.demo_options.ocr_auto_copy;
                     reader.translate_image = self.demo_options.translate_copy_image;
                     let response = reader.ui(ui, board);
                     if let Some(pair) = reader.take_pair() {
@@ -1188,13 +1261,6 @@ impl Studio {
                         }
                     }
                     reader::Response::Board(output) => {
-                        if matches!(output, Output::Pin(_))
-                            && self.demo_options.pin_copy_ocr
-                            && let Some(text) =
-                                self.reader.as_ref().and_then(reader::Reader::pin_text)
-                        {
-                            let _ = history::copy_text(ui, &text);
-                        }
                         let request = self.board_request(output, |image| {
                             history::copy_image(ui, image.width(), image.height(), image.as_raw())
                         });
@@ -1318,7 +1384,7 @@ impl Studio {
                     }
                     let mut stop = tr("停止录屏").to_owned();
                     if let Some(chord) = self.shortcuts[1] {
-                        stop.push_str(&format!("   {chord}"));
+                        stop.push_str(&format!("   {}", chord.platform_label()));
                     }
                     if ui.button(stop).clicked() {
                         self.request = Some(Request::Stop);

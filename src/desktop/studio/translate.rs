@@ -177,11 +177,29 @@ impl Panel {
         self.preferred.map(|Route(from, to)| (from, to))
     }
 
+    pub(super) fn recognition_options(&self) -> capture::OcrOptions {
+        let options = capture::OcrOptions::default();
+        // The source is independent of the UI language and the selected
+        // target. Tesseract already includes English alongside each locale.
+        #[cfg(unix)]
+        if !matches!(options.preference, 2 | 3)
+            && let Some(Route(from, _)) = self.preferred
+            && let Some(lang) = LANGUAGES.get(from)
+        {
+            return capture::OcrOptions {
+                locale: lang.code.as_str(),
+                ..options
+            };
+        }
+        options
+    }
+
     pub(super) fn apply_preference(&mut self, saved: Option<(usize, usize)>) {
         // The app supplies its last saved options before polling UI changes.
         // Do not lose a selection made by the preceding frame.
         if !self.preference_changed && saved != self.preference() {
             self.preferred = saved.map(|(from, to)| Route(from, to));
+            self.sync_draft_route();
         }
     }
 
@@ -195,6 +213,22 @@ impl Panel {
 
     pub(super) fn remember_inline(&mut self, pair: (usize, usize)) {
         self.remember(Route(pair.0, pair.1));
+        self.sync_draft_route();
+    }
+
+    // A pinned panel can stay open while a screenshot changes the shared
+    // target or settings are reset. Update the editable draft only. Jobs
+    // already submitted and history cards retain their original routes.
+    fn sync_draft_route(&mut self) {
+        let Some(draft) = self.current.as_mut() else {
+            return;
+        };
+        let route = self.preferred.unwrap_or_else(|| initial(&draft.source));
+        if draft.route != route {
+            draft.route = route;
+            self.missing = services::missing(self.provider, route, &draft.source);
+            self.error = None;
+        }
     }
     fn remember(&mut self, route: Route) {
         if self.preferred != Some(route) {
@@ -363,20 +397,23 @@ impl Panel {
                 self.complete_bubble(&token, entry);
             }
             Err(error) => {
-                self.error = Some(if error.is::<engine::NeedsNode>() {
-                    "Node.js ≥ 18"
+                let needs_package = self.provider == 0 && error.is::<engine::NeedsRepair>();
+                self.error = if needs_package {
+                    None
+                } else if error.is::<engine::NeedsNode>() {
+                    Some("Node.js ≥ 18")
                 } else if install
                     && services::missing(self.provider, entry.route, &entry.source) != 0
                 {
-                    "下载失败"
+                    Some("下载失败")
                 } else if self.provider != 0 {
-                    "翻译服务不可用"
+                    Some("翻译服务不可用")
                 } else {
-                    "翻译失败"
-                });
+                    Some("翻译失败")
+                };
                 if draft.source.is_empty() {
                     self.restore = Some(entry);
-                    if self.provider == 0 && error.is::<engine::NeedsRepair>() {
+                    if needs_package {
                         self.missing = 1;
                     }
                 }
@@ -929,6 +966,46 @@ mod tests {
         assert_eq!(panel.take_preference(), None);
         panel.apply_preference(None);
         assert_eq!(panel.preference(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn screenshot_ocr_follows_the_source_and_preserves_a_manual_model() {
+        let mut panel = Panel::default();
+        panel.apply_preference(Some((5, 1)));
+        let options = panel.recognition_options();
+        assert_eq!(options.preference, capture::ocr_preference());
+        if matches!(options.preference, 2 | 3) {
+            assert_eq!(options.locale, crate::i18n::active_code());
+        } else {
+            assert_eq!(options.locale, "ja");
+        }
+        panel.apply_preference(Some((0, 5)));
+        if !matches!(options.preference, 2 | 3) {
+            assert_eq!(panel.recognition_options().locale, "en");
+        }
+        panel.apply_preference(None);
+        assert_eq!(panel.recognition_options(), capture::OcrOptions::default());
+    }
+
+    #[test]
+    fn shared_target_and_reset_update_open_draft_without_redirecting_submissions() {
+        let mut panel = Panel {
+            pinned: true,
+            provider: 3,
+            ..Default::default()
+        };
+        panel.set(Route(0, 1), "already sent");
+        panel.outgoing = panel.current.clone();
+        panel.edit(Route(0, 1), "draft");
+        panel.remember_inline((0, 6));
+        assert_eq!(panel.take_preference(), Some((0, 6)));
+        assert_eq!(panel.current.as_ref().unwrap().route, Route(0, 6));
+        assert_eq!(panel.current.as_ref().unwrap().source, "draft");
+        panel.apply_preference(None);
+        assert_eq!(panel.current.as_ref().unwrap().route, initial("draft"));
+        assert_eq!(panel.outgoing.as_ref().unwrap().route, Route(0, 1));
+        assert!(panel.job.is_none() && panel.background.is_empty());
     }
 
     #[test]

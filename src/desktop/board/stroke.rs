@@ -138,8 +138,12 @@ impl Board {
         }
         let (min, max, unit) = tool.type_slider(self.type_style);
         let value = (self.width * unit - direction).round().clamp(min, max);
+        if self.width == value / unit {
+            return;
+        }
         self.width = value / unit;
         self.widths[tool.width_index()] = self.width;
+        self.remember_width();
         if tool == Tool::Watermark {
             let prev = self.watermark.style.clone();
             self.watermark.style.size = value as u16;

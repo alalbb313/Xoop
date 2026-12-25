@@ -22,6 +22,7 @@ struct Feed {
     latest: Input,
     events: shortcuts::Events,
     cancelled: bool,
+    recorder: Option<Window>,
 }
 
 impl Feed {
@@ -60,6 +61,7 @@ impl Monitor {
             latest: Input::default(),
             events: shortcuts::Events::new(wake.clone()),
             cancelled: false,
+            recorder: None,
         }));
         let data = feed.clone();
         let config = cfg.clone();
@@ -104,7 +106,11 @@ impl Monitor {
         }
     }
 
-    pub fn samples(&mut self, cfg: &Config) -> Result<Vec<Input>> {
+    pub fn samples(
+        &mut self,
+        cfg: &Config,
+        recording: Option<(usize, [i32; 4])>,
+    ) -> Result<Vec<Input>> {
         if self
             .worker
             .as_ref()
@@ -124,6 +130,7 @@ impl Monitor {
             .feed
             .lock()
             .map_err(|_| anyhow::anyhow!("X11 输入监听异常"))?;
+        feed.recorder = recording.map(|(id, _)| id as Window);
         Ok(feed.samples(cfg, input))
     }
 }
@@ -360,9 +367,13 @@ impl<'a> Router<'a> {
                 .xinput_xi_query_version(2, 4)?
                 .reply()
                 .context("需要 XInput 2")?;
-            // Raw events are inspected only for trigger transitions and releases
-            // of already claimed shortcuts. Bound presses come from GrabKey.
-            let mut mask = vec![XIEventMask::RAW_KEY_PRESS | XIEventMask::RAW_KEY_RELEASE];
+            // Raw keys identify trigger transitions and releases of claimed
+            // shortcuts. Raw button presses relay wheel direction to the HUD.
+            let mut mask = vec![
+                XIEventMask::RAW_KEY_PRESS
+                    | XIEventMask::RAW_KEY_RELEASE
+                    | XIEventMask::RAW_BUTTON_PRESS,
+            ];
             if cfg.middle_click || cfg.trigger == "middle-mouse" {
                 mask[0] |= XIEventMask::RAW_BUTTON_RELEASE;
             }
@@ -648,12 +659,24 @@ impl<'a> Router<'a> {
         let p = self.x.conn.query_pointer(self.x.root)?.reply()?;
         let (x, y) = (p.root_x as f32, p.root_y as f32);
         let detached = self.chord.independent != 0;
+        // EWMH stacking includes the entire video surface even when its
+        // X11 input shape lets a click pass through to the underlying client.
+        let recorder = self.feed.lock().ok().and_then(|feed| feed.recorder);
         let Some(mode) = PressMode::at_press(
             self.cfg,
             win,
             detached,
-            || self.x.window_at(x, y).ok(),
-            |id| self.window_mode(id),
+            || self.x.window_at_except(x, y, recorder).ok(),
+            |id| {
+                if Some(id) == recorder {
+                    let pid = self.x.first(id, self.x.atoms._NET_WM_PID).ok()?;
+                    let app = self.x.app_name(id, pid).ok()?;
+                    (!pid.is_some_and(|p| p != std::process::id()) && !self.cfg.excluded(&app))
+                        .then_some(PressMode::Preview)
+                } else {
+                    self.window_mode(id)
+                }
+            },
         ) else {
             return Ok(false);
         };
@@ -879,6 +902,11 @@ impl<'a> Router<'a> {
                 };
                 self.x.conn.allow_events(action, e.time)?;
             }
+            // CPUI cannot receive scroll messages from a click-through
+            // selection. Only send the wheel direction to the opt-in HUD.
+            Event::XinputRawButtonPress(e) if matches!(e.detail, 4 | 5) => {
+                crate::desktop::presenter::wheel(if e.detail == 4 { 1 } else { -1 });
+            }
             // The first click is replayed to the owner, so its release
             // reaches us only through the raw XI2 button transition.
             Event::XinputRawButtonRelease(e) if e.detail == 2 => {
@@ -1056,6 +1084,7 @@ mod tests {
             },
             events: shortcuts::Events::new(wake),
             cancelled: false,
+            recorder: None,
         };
         feed.events.push(feed.latest.clone());
         let moved = Input {

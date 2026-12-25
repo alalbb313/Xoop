@@ -6,6 +6,10 @@ pub(super) struct SettingsHold {
 }
 
 impl Studio {
+    pub(in crate::desktop) fn holds_settings(&self) -> bool {
+        self.settings_hold.is_some()
+    }
+
     pub(super) fn hide_for_capture(&mut self, app: &mut AppControl<'_>) -> Result<bool> {
         if !self.hide_settings && self.settings_hold.is_none() {
             return Ok(false);
@@ -13,7 +17,7 @@ impl Studio {
         self.settings_hold.get_or_insert_with(|| SettingsHold {
             restore: app.is_window_visible(Window::MAIN) && !app.is_window_minimized(Window::MAIN),
         });
-        if app.is_window_visible(Window::MAIN) {
+        if app.is_window_visible(Window::MAIN) && !app.is_window_minimized(Window::MAIN) {
             app.hide_window(Window::MAIN);
         }
         Ok(true)
@@ -22,7 +26,10 @@ impl Studio {
     pub(in crate::desktop) fn finish_capture_update(&mut self, app: &mut AppControl<'_>) {
         if !self.busy() && self.delayed.is_none() && self.recording.is_none() {
             self.restore_settings_if_needed(app);
-        } else if self.settings_hold.is_some() && app.is_window_visible(Window::MAIN) {
+        } else if self.holds_settings()
+            && app.is_window_visible(Window::MAIN)
+            && !app.is_window_minimized(Window::MAIN)
+        {
             app.hide_window(Window::MAIN);
         }
     }

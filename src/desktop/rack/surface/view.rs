@@ -345,8 +345,9 @@ impl Shelf {
             ui.close_window();
             return;
         };
-        let x = self.display.rect.x / self.display.dpi + rect.x;
-        let y = self.display.rect.y / self.display.dpi + rect.y;
+        let (left, top) = self.display.origin();
+        let x = left + rect.x;
+        let y = top + rect.y;
         if ui
             .window_position()
             .is_none_or(|(a, b)| (a - x).abs() > 1. || (b - y).abs() > 1.)

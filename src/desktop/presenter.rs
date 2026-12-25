@@ -140,8 +140,22 @@ fn prefix(mods: u32) -> String {
     [
         (MOD_CONTROL, "Ctrl + "),
         (MOD_SHIFT, "Shift + "),
-        (MOD_ALT, "Alt + "),
-        (MOD_WIN, "Win + "),
+        (
+            MOD_ALT,
+            if cfg!(target_os = "macos") {
+                "Option + "
+            } else {
+                "Alt + "
+            },
+        ),
+        (
+            MOD_WIN,
+            if cfg!(target_os = "macos") {
+                "Command + "
+            } else {
+                "Win + "
+            },
+        ),
     ]
     .into_iter()
     .filter_map(|(flag, s)| (mods & flag != 0).then_some(s))
@@ -273,6 +287,7 @@ struct Tile {
     offset: (u32, u32),
     native: (i32, i32),
     scale: f32,
+    right: bool,
 }
 impl Cards {
     fn render(&mut self, scale: f32) -> Option<Bitmap> {
@@ -342,14 +357,22 @@ impl Hud {
         #[cfg(unix)]
         let changed = {
             let keyboard = crate::platform::recording_keys();
+            let buttons = crate::platform::desktop_pointer();
             self.keys
                 .sample(Instant::now(), bindings, wheel, |key| match key {
-                    VK_LBUTTON | VK_RBUTTON | VK_MBUTTON => super::key_down(key),
+                    VK_LBUTTON => buttons.is_some_and(|p| p.2),
+                    VK_RBUTTON => buttons.is_some_and(|p| p.3),
+                    VK_MBUTTON => buttons.is_some_and(|p| p.4),
                     _ => super::unix::pressed(key, &keyboard),
                 })
         };
         ui.request_repaint_after(Duration::from_millis(12));
-        if !changed && self.tile.as_ref().is_none_or(|t| t.scale == dpi) {
+        if !changed
+            && self
+                .tile
+                .as_ref()
+                .is_none_or(|t| t.scale == dpi && t.right == right)
+        {
             return;
         }
         self.tile = None;
@@ -378,6 +401,7 @@ impl Hud {
             self.tile = Some(Tile {
                 frame,
                 scale: dpi,
+                right,
                 offset: (x, y),
                 native: (origin.0 + x as i32, origin.1 + y as i32),
             });
@@ -402,7 +426,17 @@ impl Hud {
         }
     }
 
+    // X11 has no per-window capture exclusion. Render into the existing
+    // input-transparent board instead of opening an invisible child window.
+    #[cfg(target_os = "linux")]
+    pub fn canvas_tile(&self) -> Option<(&Bitmap, (i32, i32))> {
+        self.tile.as_ref().map(|t| (&t.frame, t.native))
+    }
+
     pub fn sync(&mut self, app: &mut cpui::AppControl<'_>) {
+        if cfg!(target_os = "linux") {
+            return;
+        }
         use super::studio::win;
         let id = win("key-overlay");
         let open = app.windows().contains(&id);
@@ -418,6 +452,7 @@ impl Hud {
                         .size(w as f32 / t.scale, h as f32 / t.scale)
                         .position(t.native.0 as f32 / t.scale, t.native.1 as f32 / t.scale)
                         .focused(false)
+                        .click_through(true)
                         .transparent(true)
                         .decorations(false)
                         .always_on_top(true)

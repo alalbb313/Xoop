@@ -2,7 +2,7 @@
 //! Pixel values, X/Y and the dimensions of the crop are in the frozen image.
 use super::*;
 
-// Both toolbar palettes use the same selection color and dark information bars.
+// The information bar and magnifier keep their own accent, independent of the crop.
 const MASK: Color = Color::hex(0).alpha(0.46);
 const GREEN: Color = Color::hex(0x34c759);
 const LENS_W: f32 = 128.;
@@ -90,7 +90,18 @@ pub(super) fn draw(
                 );
             });
         }
-        border(ui, rect, handles, radius, shade, scale);
+        border(
+            ui,
+            rect,
+            handles,
+            radius,
+            shade,
+            scale,
+            board.capture_border,
+        );
+        if board.video_desktop_open() {
+            return;
+        }
         let bar = info(ui, board, region, rect, hover, toolbar, scale);
         if !hover {
             board.info.set(Some(bar));
@@ -206,7 +217,15 @@ fn shadow(p: &mut Painter<'_>, r: Rect, radius: f32, scale: f32, color: Color) {
     }
 }
 
-fn border(ui: &mut Ui<'_>, rect: Rect, handles: bool, radius: f32, shade: bool, scale: f32) {
+pub(super) fn border(
+    ui: &mut Ui<'_>,
+    rect: Rect,
+    handles: bool,
+    radius: f32,
+    shade: bool,
+    scale: f32,
+    color: Color,
+) {
     // The stroke and the eight handle centers sit one logical point
     // inside the crop on whichever monitor currently owns it.
     let line = 2. * scale;
@@ -226,7 +245,7 @@ fn border(ui: &mut Ui<'_>, rect: Rect, handles: bool, radius: f32, shade: bool, 
     ] {
         let frame = Rect::new(x - line, y - line, w + line * 2., h + line * 2.);
         overlay(ui, frame, |p| {
-            p.line((line, line), (line + w, line + h), line, GREEN)
+            p.line((line, line), (line + w, line + h), line, color)
         });
     }
     if radius > 0. {
@@ -243,7 +262,7 @@ fn border(ui: &mut Ui<'_>, rect: Rect, handles: bool, radius: f32, shade: bool, 
                     if arc > 0. {
                         let center = (cx + sx * inset, cy + sy * inset);
                         let path = corner(center, (sx * arc, sy * arc), false);
-                        p.stroke_path(&path, cpui::StrokeStyle::new(line), GREEN);
+                        p.stroke_path(&path, cpui::StrokeStyle::new(line), color);
                     }
                 });
             }
@@ -265,7 +284,7 @@ fn border(ui: &mut Ui<'_>, rect: Rect, handles: bool, radius: f32, shade: bool, 
                 overlay(ui, cell, |p| {
                     let square = Rect::new(scale, scale, 8. * scale, 8. * scale);
                     p.rect(square, WHITE);
-                    outline(p, square, scale, GREEN);
+                    outline(p, square, scale, color);
                 });
             }
         }
@@ -973,6 +992,44 @@ mod tests {
         assert!(app.0.take_selection_style().unwrap().shadow);
         ctx.frame(&mut frame, &mut app);
         assert_eq!(app.0.info.get().unwrap().swatch.unwrap().w, 27.);
+    }
+
+    #[test]
+    fn border_follows_the_profile_without_tinting_the_saved_crop() {
+        let pixel = Rgba([40, 90, 150, 255]);
+        let shot = Shot {
+            x: 0,
+            y: 0,
+            rgba: RgbaImage::from_pixel(600, 400, pixel),
+        };
+        let mut app = Overlay(Board::new(shot, Action::Capture, false).unwrap());
+        let area = Region {
+            x: 200,
+            y: 100,
+            w: 240,
+            h: 160,
+        };
+        app.0.hover = Some(area);
+        let mut cfg = crate::desktop::ToolsConfig::default();
+        let mut frame = cpui::Offscreen::new_transparent(600., 400., 1.).unwrap();
+        let mut ctx = cpui::Context::new(cpui::Theme::dark());
+        for color in [0x34c759, 0xee2266, 0x000000] {
+            cfg.capture_border_color = color;
+            cfg.auto_qr = !cfg.auto_qr;
+            app.0.configure_capture(&cfg);
+            assert_eq!(app.0.auto_qr, cfg.auto_qr);
+            ctx.frame(&mut frame, &mut app);
+            let snap = frame.snapshot();
+            for (x, y) in [(260, 100), (200, 150), (439, 150), (260, 259)] {
+                assert_eq!(snap.pixels[y * 600 + x], 0xff000000 | color);
+            }
+            if app.0.selected.is_none() {
+                app.0.select(area);
+            }
+        }
+        let exported = app.0.closing_image().unwrap();
+        assert_eq!(exported.dimensions(), (240, 160));
+        assert!(exported.pixels().all(|p| *p == pixel));
     }
 
     #[test]

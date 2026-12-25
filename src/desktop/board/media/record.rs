@@ -33,22 +33,120 @@ enum Message {
     Frame(RgbaImage, Duration),
     End(Duration),
 }
+
+struct Sample {
+    background: Option<RgbaImage>,
+    captured_at: Instant,
+}
+
+// Keep the phase of the original sampling clock when CPUI wakes late.
+// Missed slots are skipped rather than queued in a burst.
+fn next_sample(scheduled: Instant, now: Instant, period: Duration) -> Instant {
+    let late = now.saturating_duration_since(scheduled);
+    let offset = late.as_nanos() % period.as_nanos();
+    now + (period - Duration::from_nanos(offset as u64))
+}
+
+#[test]
+fn late_repaints_do_not_shift_the_sampling_clock_or_queue_catch_up_frames() {
+    let start = Instant::now();
+    let period = Duration::from_nanos(1_000_000_000 / 60);
+    let mut due = start;
+    for i in 0..120 {
+        let now = start + period * i + Duration::from_millis(3);
+        due = next_sample(due, now, period);
+        assert_eq!(due, start + period * (i + 1));
+    }
+    let now = start + period * 144 + Duration::from_millis(2);
+    assert_eq!(next_sample(due, now, period), start + period * 145);
+    assert_eq!(next_sample(due, due, period), due + period);
+}
+
 #[cfg(unix)]
 pub(super) struct Preparing {
     install: crate::desktop::runtime::ffmpeg::Pending,
     crop: Option<[i32; 4]>,
     sources: (bool, bool),
 }
+
+#[test]
+fn recording_and_pause_allow_the_ring_until_a_modal_or_edit_takes_input() {
+    let mut board = Board::new(
+        Shot {
+            x: -800,
+            y: 0,
+            rgba: RgbaImage::new(800, 600),
+        },
+        Action::Video,
+        false,
+    )
+    .unwrap();
+    board.select(Region {
+        x: 50,
+        y: 60,
+        w: 400,
+        h: 300,
+    });
+    assert!(!board.allows_window_management());
+    assert!(!board.video_desktop_open());
+    let now = Instant::now();
+    // No OS capture, output file or encoder is needed to exercise input.
+    board.media.rec = Some(Recording {
+        submit: mpsc::channel().0,
+        ready: mpsc::channel().1,
+        worker: thread::spawn(|| anyhow::bail!("no encoder in input test")),
+        start: Some(now),
+        #[cfg(unix)]
+        first_frame: false,
+        elapsed: Duration::ZERO,
+        awaiting: false,
+        next: now,
+        period: Duration::from_millis(33),
+    });
+    for through in [false, true] {
+        board.dock.through = through;
+        for _ in 0..2 {
+            assert!(board.video_desktop_open());
+            assert!(board.allows_window_management());
+            board.media.confirm = true;
+            assert!(!board.video_desktop_open());
+            assert!(!board.allows_window_management());
+            board.media.confirm = false;
+            board.drag = Some(Drag::Toolbar((0., 0.)));
+            assert!(!board.allows_window_management());
+            board.drag = None;
+            board.media.rec.as_mut().unwrap().toggle();
+        }
+    }
+    board.media.mic = true;
+    let cfg = crate::desktop::ToolsConfig {
+        mp4: false,
+        gif_format: crate::desktop::AnimationFormat::Webp,
+        video_mic_disabled: true,
+        ..Default::default()
+    };
+    board.configure_capture(&cfg);
+    assert!(!board.media.gif);
+    assert!(board.media.mic);
+    board.media.rec.as_mut().unwrap().toggle();
+    board.configure_capture(&cfg);
+    assert!(!board.media.gif);
+    let _ = board.media.rec.take().unwrap().worker.join();
+    board.media.apply_start_options();
+    assert!(board.media.gif);
+    assert_eq!(board.media.gif_format.extension(), "webp");
+    assert!(!board.media.mic);
+}
 pub(super) struct Recording {
     submit: Sender<Message>,
-    ready: Receiver<Option<RgbaImage>>,
+    ready: Receiver<Sample>,
     worker: JoinHandle<Result<Movie>>,
     start: Option<Instant>,
     #[cfg(unix)]
     first_frame: bool,
     elapsed: Duration,
     awaiting: bool,
-    last: Instant,
+    next: Instant,
     period: Duration,
 }
 pub(super) struct Closing {
@@ -60,17 +158,25 @@ impl Recording {
         self.start.is_none()
     }
     pub fn elapsed(&self) -> Duration {
+        self.elapsed_at(Instant::now())
+    }
+    fn elapsed_at(&self, at: Instant) -> Duration {
         #[cfg(unix)]
         if self.first_frame {
             return Duration::ZERO;
         }
-        self.elapsed + self.start.map(|t| t.elapsed()).unwrap_or_default()
+        self.elapsed
+            + self
+                .start
+                .map(|t| at.saturating_duration_since(t))
+                .unwrap_or_default()
     }
     fn toggle(&mut self) {
         if let Some(t) = self.start.take() {
             self.elapsed += t.elapsed();
         } else {
-            self.start = Some(Instant::now());
+            self.next = Instant::now();
+            self.start = Some(self.next);
         }
         let _ = self.submit.send(Message::Pause(self.paused()));
     }
@@ -121,7 +227,7 @@ impl Recording {
             first_frame: !gif,
             elapsed: Duration::ZERO,
             awaiting: false,
-            last: now - Duration::from_secs(1),
+            next: now,
             period: quality.interval(),
         })
     }
@@ -133,7 +239,7 @@ fn encode(
     system: bool,
     mic: bool,
     messages: Receiver<Message>,
-    send: mpsc::SyncSender<Option<RgbaImage>>,
+    send: mpsc::SyncSender<Sample>,
     wake: &cpui::Waker,
     limit_size: bool,
 ) -> Result<Movie> {
@@ -142,7 +248,9 @@ fn encode(
     let gif = movie.ext != "mp4";
     let mut capture = None;
     let file = if gif {
-        Some(File::create(&movie.path)?)
+        // APNG validates its acTL header before patching the final frame
+        // count. create_new opens the private recording for reading too.
+        Some(File::create_new(&movie.path)?)
     } else {
         None
     };
@@ -205,25 +313,31 @@ fn encode(
                 } else {
                     None
                 };
-                if send.send(bg).is_err() {
+                let sample = Sample {
+                    background: bg,
+                    captured_at: Instant::now(),
+                };
+                if send.send(sample).is_err() {
                     anyhow::bail!("操作失败");
                 }
                 wake.wake();
             }
             Message::Frame(image, elapsed) => {
                 let at = if started { elapsed } else { Duration::ZERO };
-                let mut frame = if image.dimensions() == (w, h) {
+                let frame = if image.dimensions() == (w, h) {
                     image
                 } else {
                     image::imageops::resize(&image, w, h, image::imageops::FilterType::Nearest)
                 };
                 if let Some(encoder) = &mp4 {
-                    for pixel in frame.as_mut().chunks_exact_mut(4) {
-                        pixel.swap(0, 2);
-                    }
-                    encoder.write(frame.as_raw(), (at.as_nanos() / 100) as i64)?;
+                    let timestamp = (at.as_nanos() / 100) as i64;
                     #[cfg(windows)]
-                    mixer.flush(encoder, elapsed)?;
+                    {
+                        encoder.write_rgba(frame.as_raw(), timestamp)?;
+                        mixer.flush(encoder, elapsed)?;
+                    }
+                    #[cfg(unix)]
+                    encoder.write(frame.as_raw(), timestamp)?;
                 } else if let Some(encoder) = &mut animation
                     && pending.as_ref().is_none_or(|(last, _)| *last != frame)
                     && let Some((last, since)) = pending.replace((frame, at))
@@ -279,17 +393,79 @@ fn encode(
     }
     Ok(movie)
 }
+
+#[test]
+fn region_and_demo_recorder_finalize_animated_png_frame_count() -> Result<()> {
+    use image::{AnimationDecoder, codecs::png::PngDecoder};
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let movie = Movie {
+        path: temp.path().join("two-frames.png"),
+        _temp: temp,
+        ext: "png",
+    };
+    let (submit, messages) = mpsc::channel();
+    let frame = |value| RgbaImage::from_pixel(16, 8, Rgba([value, 30, 60, 255]));
+    let tick = Duration::from_millis(100);
+    for msg in [
+        Message::Frame(frame(5), Duration::ZERO),
+        Message::Frame(frame(20), tick),
+        Message::End(tick * 2),
+    ] {
+        assert!(submit.send(msg).is_ok());
+    }
+    drop(submit);
+    let movie = encode(
+        movie,
+        [0, 0, 16, 8],
+        capture::Quality::animation(0, 0),
+        false,
+        false,
+        messages,
+        mpsc::sync_channel(1).0,
+        &cpui::Waker::new(|| {}),
+        false,
+    )?;
+    let decoder = PngDecoder::new(std::io::BufReader::new(File::open(&movie.path)?))?;
+    assert!(decoder.is_apng()?);
+    let decoded = decoder.apng()?.into_frames().collect_frames()?;
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(decoded[0].buffer(), &frame(5));
+    assert_eq!(decoded[1].buffer(), &frame(20));
+    Ok(())
+}
+
 impl Board {
     fn begin_recording(&mut self, ui: &mut Ui<'_>) -> Result<()> {
         self.media.rec = Some(Recording::launch(self, ui.waker())?);
+        self.apply_recording_input();
+        Ok(())
+    }
+
+    fn apply_recording_input(&mut self) {
         if self.primary == Tool::Record {
             self.commit_text();
             self.focused.clear();
             self.tool = Tool::Move;
             // Keep the crop adjustable until the user actually starts.
             self.dock.through |= self.media.through_on_start;
+        } else if self.demo
+            && self.live
+            && self.media.through_on_start
+            && !self.dock.through
+            && !self.whiteboard_active()
+        {
+            // Only a live desktop can safely receive input behind the
+            // presentation. Never click through slides, snapshots or boards.
+            self.demo_through();
+            self.media.auto_through = self.dock.through;
         }
-        Ok(())
+    }
+
+    fn restore_recording_input(&mut self) {
+        if std::mem::take(&mut self.media.auto_through) {
+            self.media.resume_through = false;
+            self.stop_through();
+        }
     }
 
     #[cfg(unix)]
@@ -359,6 +535,8 @@ impl Board {
             }
         } else if let Some(rec) = self.media.rec.take() {
             let _ = rec.submit.send(Message::End(rec.elapsed()));
+            self.media.apply_start_options();
+            self.restore_recording_input();
             self.media.closing = Some(Closing {
                 action,
                 worker: rec.worker,
@@ -484,10 +662,19 @@ impl Board {
         }
         if rec.awaiting {
             match rec.ready.try_recv() {
-                Ok(bg) => {
+                Ok(Sample {
+                    background,
+                    captured_at,
+                }) => {
                     rec.awaiting = false;
-                    if !rec.paused()
-                        && let Some(mut pixels) = self.recording_frame(bg)
+                    // X11 samples the composited root, while snapshot and
+                    // whiteboard recordings may have no desktop sample.
+                    let includes_ui =
+                        cfg!(target_os = "linux") && self.mounted != 0 && background.is_some();
+                    // A frame waiting through pause/resume belongs to the old
+                    // segment. Time accepted frames before UI composition.
+                    if rec.start.is_some_and(|start| captured_at >= start)
+                        && let Some(mut pixels) = self.recording_frame(background)
                     {
                         #[cfg(unix)]
                         if rec.first_frame {
@@ -496,13 +683,10 @@ impl Board {
                             // are preparation, never video presentation time.
                             rec.first_frame = false;
                             rec.elapsed = Duration::ZERO;
-                            rec.start = Some(Instant::now());
+                            rec.start = Some(captured_at);
                         }
-                        let when = rec.elapsed();
-                        if !cfg!(target_os = "linux")
-                            && self.primary == Tool::Record
-                            && self.media.include_toolbar
-                        {
+                        let when = rec.elapsed_at(captured_at);
+                        if !includes_ui && self.media.include_toolbar && !self.dock.hidden {
                             // Render the live clock, pause glyph and disabled controls.
                             self.media.rec = Some(rec);
                             self.overlay_video_toolbar(
@@ -516,7 +700,11 @@ impl Board {
                                 .take()
                                 .expect("toolbar rendering is read-only");
                         }
-                        self.media.hud.composite(&mut pixels);
+                        // X11 root images already contain the in-canvas HUD.
+                        // Frozen slides and whiteboards still need it baked in.
+                        if !includes_ui {
+                            self.media.hud.composite(&mut pixels);
+                        }
                         let _ = rec.submit.send(Message::Frame(pixels, when));
                     }
                 }
@@ -527,18 +715,49 @@ impl Board {
             }
         }
         if !rec.paused() && !rec.awaiting {
-            let wait = rec.period.saturating_sub(rec.last.elapsed());
-            if wait.is_zero() {
-                rec.last = Instant::now();
+            let now = Instant::now();
+            if now >= rec.next {
+                rec.next = next_sample(rec.next, now, rec.period);
                 rec.awaiting = rec
                     .submit
                     .send(Message::Next(self.live || self.primary == Tool::Record))
                     .is_ok();
-                ui.request_repaint_after(rec.period);
-            } else {
-                ui.request_repaint_after(wait);
             }
+            ui.request_repaint_after(rec.next.saturating_duration_since(now));
         }
         self.media.rec = Some(rec);
     }
+}
+
+#[test]
+fn recording_can_pass_through_only_a_live_presentation_and_preserves_manual_choice() {
+    let mut board = Board::new(
+        Shot {
+            x: 0,
+            y: 0,
+            rgba: RgbaImage::new(480, 320),
+        },
+        Action::Demo,
+        false,
+    )
+    .unwrap();
+    board.configure_demo(&crate::desktop::ToolsConfig {
+        video_through: true,
+        ..Default::default()
+    });
+    board.apply_recording_input();
+    assert!(!board.dock.through);
+    board.live = true;
+    board.apply_recording_input();
+    assert!(board.dock.through);
+    board.restore_recording_input();
+    assert!(!board.dock.through);
+    board.demo_through();
+    board.apply_recording_input();
+    board.restore_recording_input();
+    assert!(board.dock.through);
+    board.stop_through();
+    board.initial_whiteboard(true);
+    board.apply_recording_input();
+    assert!(!board.dock.through);
 }

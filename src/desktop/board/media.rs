@@ -7,6 +7,8 @@ use std::path::PathBuf;
 mod audio;
 mod frame;
 mod panel;
+#[cfg(any(windows, test))]
+mod surface;
 mod video;
 pub(super) use video::Control;
 mod record;
@@ -29,6 +31,10 @@ struct Page {
 
 #[derive(Default)]
 pub(super) struct State {
+    #[cfg(windows)]
+    surface: surface::Surface,
+    #[cfg(target_os = "linux")]
+    input_region: Option<(usize, Vec<[u32; 4]>)>,
     hud: crate::desktop::presenter::Hud,
     pages: Vec<Page>,
     selected: Option<usize>,
@@ -50,12 +56,15 @@ pub(super) struct State {
     mic: bool,
     mic_disabled: bool,
     through_on_start: bool,
+    auto_through: bool,
     pub(super) peek: bool,
     pub(super) grip_origin: Option<Point>,
     pub(super) grip_moved: bool,
     include_toolbar: bool,
     pub(super) gif: bool,
     pub(super) gif_format: crate::desktop::AnimationFormat,
+    format_preference: Option<(bool, crate::desktop::AnimationFormat)>,
+    format_pending: bool,
     pub(super) still: crate::desktop::StillFormat,
     quality: Option<[capture::Quality; 2]>,
     #[cfg(unix)]
@@ -69,14 +78,24 @@ pub(super) struct State {
     pub(super) frame: Option<(Region, Bitmap)>,
 }
 impl State {
-    pub(super) fn set_quality(&mut self, cfg: &crate::desktop::ToolsConfig) {
+    pub(super) fn configure(&mut self, cfg: &crate::desktop::ToolsConfig) {
+        self.still = cfg.still;
+        // A toolbar toggle belongs to this session. Only an actual change
+        // of the saved format should override it, never a color or FPS edit.
+        let format = (!cfg.mp4, cfg.gif_format);
+        if self.format_preference != Some(format) {
+            self.format_preference = Some(format);
+            self.format_pending = true;
+        }
         self.hud.side = match cfg.video_key_overlay {
             0 => Some(false),
             1 => Some(true),
             _ => None,
         };
         self.mic_disabled = cfg.video_mic_disabled;
-        self.mic &= !self.mic_disabled;
+        if !self.recording() {
+            self.apply_start_options();
+        }
         self.through_on_start = cfg.video_through;
         self.peek = cfg.video_peek;
         self.include_toolbar = !cfg.video_exclude_toolbar;
@@ -84,6 +103,16 @@ impl State {
             capture::Quality::configured(cfg),
             capture::Quality::animation(cfg.gif_quality, cfg.gif_fps),
         ]);
+    }
+    fn apply_start_options(&mut self) {
+        // Both the duration limit and the toolbar describe the active
+        // writer, even during a pause. Switch only between recordings.
+        if std::mem::take(&mut self.format_pending)
+            && let Some(format) = self.format_preference
+        {
+            (self.gif, self.gif_format) = format;
+        }
+        self.mic &= !self.mic_disabled;
     }
     fn quality(&self) -> capture::Quality {
         self.quality.unwrap_or_else(|| {
@@ -105,17 +134,20 @@ impl State {
         self.selected.is_some()
     }
     pub(super) fn blocks_through(&self) -> bool {
-        self.snapshot_active() || self.confirm || self.dialog
+        self.snapshot_active() || self.modal()
+    }
+    pub(super) fn modal(&self) -> bool {
+        self.confirm || self.dialog
     }
     #[cfg(target_os = "linux")]
     pub(super) fn hide_toolbar(&self) -> bool {
-        !self.include_toolbar && self.recording() && !self.paused() && !self.panel_open()
+        !self.include_toolbar && self.recording() && !self.paused() && !self.modal()
     }
     pub(super) fn recording(&self) -> bool {
         self.rec.is_some()
     }
     pub(super) fn panel_open(&self) -> bool {
-        self.panel.is_some() || self.confirm || self.dialog
+        self.panel.is_some() || self.modal()
     }
     pub(super) fn contains(&self, pos: Point, _: Point) -> bool {
         self.confirm
@@ -200,6 +232,18 @@ impl Board {
     }
     pub(in crate::desktop) fn key_window_ui(&mut self, ui: &mut Ui<'_>) {
         self.media.hud.ui(ui);
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn paint_recording_keys(&self, ui: &mut Ui<'_>, view: View) {
+        if let Some((frame, (x, y))) = self.media.hud.canvas_tile() {
+            let (left, top) = view.screen(((x - self.origin.0) as f32, (y - self.origin.1) as f32));
+            let (w, h) = frame.size();
+            let (w, h) = (w as f32 * view.scale.0, h as f32 * view.scale.1);
+            ui.container(Style::row().absolute().left(left).top(top).size(w, h))
+                .children(|ui| {
+                    ui.image(frame).size(w, h);
+                });
+        }
     }
     pub(super) fn media_live(&mut self) {
         if let Some(i) = self.media.selected.take() {

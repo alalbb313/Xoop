@@ -3,6 +3,21 @@
 use super::*;
 
 impl Board {
+    // Crop edits describe the selection, so they don't require a new bitmap.
+    // Keep a clean background for the lens and for all editable layers.
+    fn reuse_video_pixels(&self) -> bool {
+        self.primary == Tool::Record
+            && !self.demo
+            && !self.media.snapshot_active()
+            && !self.laser.magnifying()
+            && !self.show_cursor
+            && self.watermark.style.text.is_empty()
+            && self.text.is_none()
+            && self.text_index.is_none()
+            && !matches!(&self.drag, Some(Drag::Draw(..)))
+            && self.active_marks().next().is_none()
+    }
+
     pub(in crate::desktop::board) fn recording_frame(
         &mut self,
         desktop: Option<RgbaImage>,
@@ -27,12 +42,19 @@ impl Board {
                 self.composite_system_pointer(&mut frame);
                 return Some(frame);
             }
-            let frame = Bitmap::from_rgba(w, h, frame.into_raw())?;
             if video {
                 self.filters = Default::default();
-                self.media.frame = Some((output, frame));
+                if self.reuse_video_pixels() {
+                    // A lens or annotation may have just been removed. Don't
+                    // hold on to the old pixels or sample them on a later edit.
+                    self.media.frame = None;
+                    let mut pixels = frame;
+                    self.composite_demo_fx(&mut pixels);
+                    return Some(pixels);
+                }
+                self.media.frame = Some((output, Bitmap::from_rgba(w, h, frame.into_raw())?));
             } else {
-                self.source = frame;
+                self.source = Bitmap::from_rgba(w, h, frame.into_raw())?;
             }
         }
         // The selected snapshot already contains its original background.
@@ -105,6 +127,58 @@ mod tests {
             points: vec![(20., 20.), (180., 20.)],
             label: String::new(),
         }
+    }
+
+    fn video() -> Board {
+        let mut b = Board::new(
+            Shot {
+                x: 0,
+                y: 0,
+                rgba: solid(128),
+            },
+            Action::Video,
+            false,
+        )
+        .unwrap();
+        b.select(b.full());
+        b
+    }
+
+    #[test]
+    fn plain_video_reuses_capture_and_releases_old_lens_pixels() {
+        let mut b = video();
+        b.laser.toggle_magnifier();
+        assert_eq!(b.recording_frame(Some(solid(5))).unwrap(), solid(5));
+        assert!(b.media.frame.is_some());
+        b.laser.toggle_magnifier();
+        let input = solid(8);
+        let allocation = input.as_raw().as_ptr();
+        let frame = b.recording_frame(Some(input)).unwrap();
+        assert_eq!(allocation, frame.as_raw().as_ptr());
+        assert_eq!(frame, solid(8));
+        assert!(b.media.frame.is_none());
+    }
+
+    #[test]
+    fn video_drafts_marks_watermarks_and_cursor_keep_the_compositor() {
+        let mut b = video();
+        b.watermark.style.text = "Xoop".into();
+        assert!(!b.reuse_video_pixels());
+        b.watermark.style.text.clear();
+        b.text = Some(stroke());
+        assert!(!b.reuse_video_pixels());
+        b.text = None;
+        b.cursor = Some((2, 3, RgbaImage::from_pixel(1, 1, Rgba([1, 2, 3, 255]))));
+        b.show_cursor = true;
+        let frame = b.recording_frame(Some(solid(20))).unwrap();
+        assert_eq!(frame[(2, 3)], Rgba([1, 2, 3, 255]));
+        b.show_cursor = false;
+        b.drag = Some(Drag::Draw(stroke(), 16));
+        let drawing = b.recording_frame(Some(solid(40))).unwrap();
+        assert_ne!(drawing[(90, 20)], solid(40)[(90, 20)]);
+        b.drag = None;
+        b.record(Edit::Mark(stroke()));
+        assert_eq!(b.recording_frame(Some(solid(40))).unwrap(), drawing);
     }
     #[test]
     fn recording_tracks_desktop_and_stroke_before_and_after_pointer_release() {

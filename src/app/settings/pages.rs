@@ -1030,27 +1030,13 @@ impl Settings {
                 .bg(danger)
                 .rounded_l(px(2.)),
             );
+        let badge = if cfg!(target_os = "macos") {
+            self.pill(tr("已授权"))
+        } else {
+            self.pill(tr("请求…")).opacity(0.5)
+        };
         let permission = self
-            .row()
-            .id("status")
-            .pr(px(4.))
-            .justify_start()
-            .gap(px(7.))
-            .when(self.ready, |row| {
-                row.child(symbol(
-                    "checkmark.seal.fill",
-                    "M12 2l3 2 4 .5.6 4L22 12l-2.4 3.5-.6 4-4 .5-3 2-3-2-4-.5-.6-4L2 12l2.4-3.5.6-4L9 4z M8 12l3 3 5-6",
-                    0x31d158,
-                    14.,
-                ))
-            })
-            .child(tr("辅助功能"))
-            .child(div().flex_1())
-            .child(if cfg!(target_os = "macos") && self.ready {
-                self.pill(tr("已授权"))
-            } else {
-                self.pill(tr("请求…")).opacity(if self.ready { 0.5 } else { 1. })
-            })
+            .permission_row("status", tr("辅助功能"), self.ready, badge)
             .when(!self.ready, |row| {
                 row.cursor_pointer().on_click(cx.listener(|s, _, _, cx| {
                     s.refresh_permission(cx);

@@ -65,6 +65,10 @@ impl Placement {
 }
 
 impl Layer {
+    pub(in crate::desktop) fn take_tool_style(&mut self) -> Option<ToolStyle> {
+        self.board.as_deref_mut()?.take_tool_style()
+    }
+
     pub(in crate::desktop) fn configure(&mut self, cfg: &crate::desktop::ToolsConfig) {
         self.blank();
         if let Some(b) = self.board.as_deref_mut() {

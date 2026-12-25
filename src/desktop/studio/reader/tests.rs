@@ -47,6 +47,34 @@ fn comparison_fits_negative_monitor_and_preserves_pixel_size() {
     assert_eq!(large.w, large.h);
 }
 
+#[cfg(unix)]
+#[test]
+fn comparison_uses_the_screen_containing_most_of_the_selection() {
+    use crate::{layout::Rect as Native, platform::Screen};
+    let screens = [
+        Screen {
+            bounds: Native::new(0., 0., 1920., 1080.),
+            work: Native::new(0., 32., 1920., 1048.),
+        },
+        Screen {
+            bounds: Native::new(-2880., 0., 2880., 1800.),
+            work: Native::new(-2880., 44., 2880., 1700.),
+        },
+    ];
+    assert_eq!(
+        comparison_work_area(Rect::new(-200., 40., 240., 140.), &screens),
+        Some(Rect::new(-2880., 44., 2880., 1700.))
+    );
+    assert_eq!(
+        comparison_work_area(Rect::new(-20., 80., 440., 120.), &screens),
+        Some(Rect::new(0., 32., 1920., 1048.))
+    );
+    assert_eq!(
+        comparison_work_area(Rect::new(2000., 0., 100., 120.), &screens),
+        None
+    );
+}
+
 const AREA: [i32; 4] = [206, 100, 600, 280];
 struct TestApp(Board, Reader, Response);
 impl TestApp {
@@ -159,7 +187,7 @@ fn ocr_button_switches_out_of_translation_in_one_click_even_while_scanning() {
         panic!("expected OCR");
     };
     assert_eq!(pixels, image);
-    assert!(app.1.resume(&pixels));
+    assert!(app.1.resume(&pixels, Default::default()));
     assert!(app.1.inline.is_none() && app.1.pending.is_some());
     assert_eq!(app.0.screen_rect(), Some(AREA));
 }
@@ -175,24 +203,37 @@ fn same_pixels_reuse_pending_and_finished_ocr_but_not_edited_text() {
         ..Reader::default()
     };
     app.1.hide();
-    assert!(app.1.resume(&image));
+    let other_language = capture::OcrOptions {
+        locale: if app.1.recognition.locale == "ja" {
+            "de"
+        } else {
+            "ja"
+        },
+        ..app.1.recognition
+    };
+    assert!(!app.1.resume(&image, other_language));
+    assert!(app.1.resume(&image, Default::default()));
     let expected = document().output();
     assert!(tx.send(Ok(document())).is_ok());
     let mut view = cpui::Offscreen::new_transparent(1024., 546., 1.).unwrap();
     let mut ctx = cpui::Context::new(cpui::Theme::dark());
     ctx.frame(&mut view, &mut app);
-    assert_eq!(app.1.cached_text(&image).unwrap(), expected);
+    assert_eq!(
+        app.1.cached_text(&image, Default::default()).unwrap(),
+        expected
+    );
+    assert!(app.1.cached_text(&image, other_language).is_none());
     app.1.doc.select_all();
     app.1.doc.edit(None, "replaced");
     app.1.hide();
     let mut different = image.clone();
     different[(33, 34)] = Rgba([1, 2, 3, 255]);
-    assert!(!app.1.resume(&different));
-    assert!(
-        !app.1
-            .resume(&RgbaImage::from_pixel(280, 600, Rgba([255; 4])))
-    );
-    assert!(app.1.resume(&image));
+    assert!(!app.1.resume(&different, Default::default()));
+    assert!(!app.1.resume(
+        &RgbaImage::from_pixel(280, 600, Rgba([255; 4])),
+        Default::default()
+    ));
+    assert!(app.1.resume(&image, Default::default()));
     assert!(app.1.pending.is_none());
     assert_eq!(app.1.doc.output(), expected);
     assert!(!app.1.hidden);
@@ -242,13 +283,51 @@ fn in_place_translation_preserves_boxes_and_restores_ocr_without_mutating_the_ca
     assert_eq!(app.1.doc.hit((60., 145.), false).unwrap().0, 1);
     assert_eq!(app.1.doc.hit((60., 210.), false).unwrap().0, 2);
     assert_eq!(
-        app.1.cached_text(&source).as_deref(),
+        app.1.cached_text(&source, Default::default()).as_deref(),
         Some(original.as_str())
     );
     app.1.hide();
-    assert!(app.1.resume(&source));
+    assert!(app.1.resume(&source, Default::default()));
     assert_eq!(app.1.doc.output(), original);
     assert_eq!(app.0.screen_rect(), Some(AREA));
+}
+
+#[test]
+fn layout_changes_keep_translation_and_never_recopy_or_discard_edits() {
+    let fonts = cpui::FontSystem::new(&crate::desktop::ocr_fonts()).unwrap();
+    let mut pristine = document();
+    pristine.fit_source_at(&fonts, 1.);
+    let translation = "Text recognition\nSelect or edit text.\n与原图对比。";
+    for translated in [false, true] {
+        let doc = if translated {
+            pristine
+                .translated_with_fonts(translation, &fonts, false)
+                .unwrap()
+        } else {
+            pristine.clone()
+        };
+        let before = doc.all_text();
+        let mut reader = Reader {
+            doc,
+            pristine: pristine.clone(),
+            translation_text: translated.then(|| translation.to_owned()),
+            fresh: true,
+            ..Default::default()
+        };
+        assert!(reader.apply_layout(1., &fonts));
+        for reflow in [true, false] {
+            reader.reflow = reflow;
+            assert!(!reader.apply_layout(1., &fonts));
+            assert_eq!(reader.applied_reflow, reflow);
+            assert_eq!(reader.doc.all_text(), before);
+        }
+        reader.doc.select(Caret(0, 0), Caret(0, 0));
+        reader.doc.edit(None, "编辑");
+        reader.reflow = true;
+        assert!(!reader.apply_layout(1., &fonts));
+        assert!(!reader.applied_reflow);
+        assert!(reader.doc.all_text().starts_with("编辑"));
+    }
 }
 
 #[test]
@@ -269,37 +348,125 @@ fn translation_image_uses_full_pixel_size_without_selection_chrome() {
     assert_eq!(clean[(599, 279)], Rgba([255; 4]));
     r.doc.select(Caret(1, 0), Caret(1, "拖动".len()));
     assert_eq!(r.doc.output(), "拖动");
-    assert_eq!(r.pin_text().unwrap(), document().output());
     assert_eq!(r.translated_pixels().unwrap(), clean);
+    let Some(PinText::Ready {
+        document: pin,
+        text,
+    }) = r.take_pin_text(&clean)
+    else {
+        panic!("missing translation for pin");
+    };
+    assert_eq!(text, document().output());
+    assert!(!pin.selected());
+    assert_eq!(pin.output(), text);
 }
 
 #[test]
-fn explicitly_copying_translation_as_image_wins_over_disabled_ocr_auto_copy() {
-    struct Confirm(Reader, Response);
-    impl cpui::App for Confirm {
-        fn ui(&mut self, ui: &mut Ui<'_>) {
-            self.1 = self.0.confirm(ui, None);
-        }
-    }
+fn automatic_copy_controls_only_publication_and_selected_text_beats_image_copy() {
     let pixels = RgbaImage::from_pixel(600, 280, Rgba([255; 4]));
     let mut reader = Reader {
         original: Some(bitmap(pixels.clone())),
         doc: document(),
         revealed: Some(Instant::now()),
         translate_image: true,
-        image_only: true,
+        auto_copy: false,
+        ..Default::default()
+    };
+    assert!(reader.copy_payload(CopyIntent::Automatic).is_none());
+    for mode in [
+        CopyIntent::Button,
+        CopyIntent::Shortcut,
+        CopyIntent::Confirm,
+    ] {
+        assert!(
+            matches!(reader.copy_payload(mode), Some(Content::Text(text)) if text == document().all_text())
+        );
+    }
+    reader.translate_inline(Some((0, 1)));
+    assert!(reader.copy_payload(CopyIntent::Automatic).is_none());
+    assert!(
+        matches!(reader.copy_payload(CopyIntent::Confirm), Some(Content::Image(image)) if image != pixels)
+    );
+    reader.auto_copy = true;
+    assert!(
+        matches!(reader.copy_payload(CopyIntent::Automatic), Some(Content::Image(image)) if image != pixels)
+    );
+    reader.doc.select(Caret(1, 0), Caret(1, "拖动".len()));
+    for mode in [CopyIntent::Button, CopyIntent::Shortcut] {
+        assert!(matches!(reader.copy_payload(mode), Some(Content::Text(text)) if text == "拖动"));
+    }
+    reader.translate_image = false;
+    reader.auto_copy = false;
+    assert!(
+        matches!(reader.copy_payload(CopyIntent::Confirm), Some(Content::Text(text)) if text == document().all_text())
+    );
+}
+
+#[test]
+fn translated_copy_shortcut_never_turns_the_clipboard_payload_into_a_file() {
+    let mut reader = Reader {
+        original: Some(bitmap(RgbaImage::from_pixel(600, 280, Rgba([255; 4])))),
+        doc: document(),
+        revealed: Some(Instant::now()),
+        translate_image: true,
         ..Default::default()
     };
     reader.translate_inline(Some((0, 1)));
-    let mut app = Confirm(reader, Response::None);
-    let mut view = cpui::Offscreen::new_transparent(100., 100., 1.).unwrap();
-    let mut ctx = cpui::Context::new(cpui::Theme::light());
-    ctx.frame(&mut view, &mut app);
-    assert!(matches!(&app.1, Response::Board(Output::Copy(image)) if image != &pixels));
-    app.0.translate_image = false;
-    view.invalidate();
-    ctx.frame(&mut view, &mut app);
-    assert!(matches!(&app.1, Response::Board(Output::Copy(image)) if image == &pixels));
+    let copied = reader.copy_with(
+        CopyIntent::Shortcut,
+        |payload| matches!(payload, Content::Image(img) if img.dimensions() == (600, 280)),
+    );
+    assert!(matches!(copied, Response::Copied));
+    let confirmed = reader.copy_with(CopyIntent::Confirm, |_| panic!());
+    assert!(matches!(confirmed, Response::Board(Output::Copy(_))));
+}
+
+#[test]
+fn failed_translation_does_not_copy_its_source_until_explicit_ocr() {
+    let pixels = RgbaImage::from_pixel(600, 280, Rgba([255; 4]));
+    let mut reader = Reader {
+        original: Some(bitmap(pixels.clone())),
+        pristine: document(),
+        doc: document(),
+        revealed: Some(Instant::now()),
+        auto_copy: true,
+        translate_image: true,
+        reflow: true,
+        ..Default::default()
+    };
+    reader.translate_inline(Some((0, 1)));
+    reader.showing_source = true;
+    assert!(reader.copy_payload(CopyIntent::Automatic).is_none());
+    assert!(matches!(
+        reader.copy_payload(CopyIntent::Button),
+        Some(Content::Text(_))
+    ));
+    assert!(reader.resume(&pixels, Default::default()));
+    assert!(matches!(
+        reader.copy_payload(CopyIntent::Automatic),
+        Some(Content::Text(_))
+    ));
+}
+
+#[test]
+fn pin_reuses_in_flight_ocr_only_for_the_identical_crop() {
+    let pixels = RgbaImage::new(600, 280);
+    let (send, receive) = mpsc::channel();
+    let mut reader = Reader {
+        pending: Some((Arc::new(pixels.clone()), receive)),
+        ..Default::default()
+    };
+    let changed = RgbaImage::from_pixel(600, 280, Rgba([255; 4]));
+    assert!(reader.take_pin_text(&changed).is_none());
+    let Some(PinText::Pending(result)) = reader.take_pin_text(&pixels) else {
+        panic!("missing pending job");
+    };
+    assert!(reader.pending.is_none());
+    assert!(send.send(Ok(document())).is_ok());
+    assert_eq!(
+        result.try_recv().unwrap().unwrap().output(),
+        document().all_text()
+    );
 }
 
 #[test]

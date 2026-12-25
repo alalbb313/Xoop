@@ -19,6 +19,7 @@ pub(in crate::desktop::board) struct Host(Rc<RefCell<State>>);
 #[derive(Default)]
 struct State {
     frame: Option<Frame>,
+    properties: Option<(Rect, Rect)>,
     seen: bool,
     opening: bool,
     ready: bool,
@@ -67,6 +68,10 @@ struct Frame {
     bar: Toolbar,
     point: Option<Point>,
     reading: bool,
+    translated: bool,
+    tool: Tool,
+    through: bool,
+    transport: Option<(char, &'static str, bool)>,
     second: u64,
 }
 
@@ -75,6 +80,7 @@ impl Drop for Pass {
     fn drop(&mut self) {
         let mut host = self.0.0.borrow_mut();
         if !host.seen && host.frame.take().is_some() {
+            host.properties = None;
             host.ready = false;
             if let Some(wake) = &host.wake {
                 wake.wake();
@@ -90,6 +96,28 @@ impl Host {
     }
     pub(super) fn can_mount(&self, ui: &Ui<'_>) -> bool {
         ui.window() == win("board") && !self.0.borrow().inline
+    }
+    pub(in crate::desktop::board) fn strip_window(&self, parent: HWND) -> Option<HWND> {
+        let host = self.0.borrow();
+        let hwnd = host.hwnd as HWND;
+        (host.ready && !hwnd.is_null() && unsafe { GetWindow(hwnd, GW_OWNER) } == parent)
+            .then_some(hwnd)
+    }
+    pub(in crate::desktop::board) fn inline_frame(
+        &self,
+        bar: &Toolbar,
+        ui: &Ui<'_>,
+    ) -> Option<Rect> {
+        // While the child is opening, or if it failed, the canvas must
+        // also be able to paint the tip and caret outside the hit rectangles.
+        if self.0.borrow().ready || bar.buttons.is_empty() {
+            return None;
+        }
+        Some(self.frame_rect(bar, ui.window_size(), ui.scale_factor()))
+    }
+
+    pub(super) fn frame_rect(&self, bar: &Toolbar, size: Point, dpi: f32) -> Rect {
+        bar.host_frame(size, dpi, &mut self.0.borrow_mut().properties)
     }
     // Return the toolbar for inline painting until the child is ready, or
     // immediately if moving or protecting it failed during this frame.
@@ -118,10 +146,13 @@ impl Host {
         let physical = [
             pos.x + (r.x * dpi).round() as i32,
             pos.y + (r.y * dpi).round() as i32,
-            (r.w * dpi).ceil().max(1.) as i32,
-            (r.h * dpi).ceil().max(1.) as i32,
+            (r.w * dpi).round().max(1.) as i32,
+            (r.h * dpi).round().max(1.) as i32,
         ];
         let second = board.media.elapsed();
+        let translated = board.language_widths.is_some();
+        let transport =
+            (board.primary == Tool::Record).then(|| board.media.video_icon(media::Control::Play));
         let first = host.frame.is_none();
         let moved = host
             .frame
@@ -140,10 +171,16 @@ impl Host {
             || !input.text.is_empty()
             || !input.preedit.is_empty()
             || host.frame.as_ref().is_none_or(|old| {
-                old.point != point
-                    || old.reading != reading
+                old.reading != reading
+                    || old.translated != translated
+                    || old.tool != board.tool
+                    || old.through != board.dock.through
+                    || old.transport != transport
                     || old.bar.show_hint != bar.show_hint
+                    || old.bar.panel != bar.panel
+                    || old.bar.bubbles != bar.bubbles
                     || old.bar.buttons != bar.buttons
+                    || bar.hover_changed(old.point, point)
                     || old.second != second
                     || old.dpi != dpi
             });
@@ -164,6 +201,10 @@ impl Host {
             bar,
             point,
             reading,
+            translated,
+            tool: board.tool,
+            through: board.dock.through,
+            transport,
             second,
         });
         if first {

@@ -276,33 +276,59 @@ pub fn move_pointer(x: f32, y: f32) {
 
 impl Target {
     pub fn window_id(&self) -> Result<u32> {
-        let window = &self.window;
-        // Resolve the AX-to-Quartz bridge lazily. Its absence must not prevent
-        // regular resizing on a different version of macOS.
-        type GetWindow = unsafe extern "C" fn(&AXUIElement, *mut u32) -> AXError;
-        static GET: OnceLock<Option<GetWindow>> = OnceLock::new();
-        let get = GET
-            .get_or_init(|| {
-                unsafe extern "C" {
-                    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
-                }
-                // SAFETY: RTLD_DEFAULT on Darwin is (void*)-2. Only cast this
-                // symbol, whose native signature accepts AXUIElementRef, CGWindowID*.
-                let symbol =
-                    unsafe { dlsym((-2isize) as *mut _, c"_AXUIElementGetWindow".as_ptr()) };
-                if symbol.is_null() {
-                    None
-                } else {
-                    Some(unsafe { std::mem::transmute::<*mut c_void, GetWindow>(symbol) })
-                }
-            })
-            .context("此系统无法读取窗口编号")?;
-        let mut id = 0;
-        // SAFETY: The AX proxy and the output are valid for the entire call.
-        ax_check(unsafe { get(window, &mut id) }, "窗口编号")?;
-        ensure!(id != 0, "窗口编号无效");
-        Ok(id)
+        window_number(&self.window)
     }
+}
+
+fn window_number(window: &AXUIElement) -> Result<u32> {
+    // Resolve the AX-to-Quartz bridge lazily. Its absence must not prevent
+    // regular resizing on a different version of macOS.
+    type GetWindow = unsafe extern "C" fn(&AXUIElement, *mut u32) -> AXError;
+    static GET: OnceLock<Option<GetWindow>> = OnceLock::new();
+    let get = GET
+        .get_or_init(|| {
+            unsafe extern "C" {
+                fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+            }
+            // SAFETY: RTLD_DEFAULT on Darwin is (void*)-2. Only cast this
+            // symbol, whose native signature accepts AXUIElementRef, CGWindowID*.
+            let symbol = unsafe { dlsym((-2isize) as *mut _, c"_AXUIElementGetWindow".as_ptr()) };
+            if symbol.is_null() {
+                None
+            } else {
+                Some(unsafe { std::mem::transmute::<*mut c_void, GetWindow>(symbol) })
+            }
+        })
+        .context("此系统无法读取窗口编号")?;
+    let mut id = 0;
+    // SAFETY: The AX proxy and the output are valid for the entire call.
+    ax_check(unsafe { get(window, &mut id) }, "窗口编号")?;
+    ensure!(id != 0, "窗口编号无效");
+    Ok(id)
+}
+
+// Only query the single process below the recorder. Never pick an arbitrary
+// focused window when that process owns several overlapping documents.
+pub(super) fn recording_target(pid: i32, id: u32, timeout: f32) -> Result<CFRetained<AXUIElement>> {
+    ensure!(pid > 0 && pid as u32 != std::process::id(), NoWindow);
+    // SAFETY: Quartz supplied a live external PID. The array owns its
+    // elements until we retain the matching AX window.
+    let app = unsafe { AXUIElement::new_application(pid) };
+    unsafe { app.set_messaging_timeout(timeout) };
+    let windows = attribute::<CFArray>(&app, "AXWindows")?;
+    for i in 0..windows.count() {
+        let Some(value) = (unsafe { windows.value_at_index(i).cast::<CFType>().as_ref() }) else {
+            continue;
+        };
+        if let Some(window) = value.downcast_ref::<AXUIElement>()
+            && window_number(window).ok() == Some(id)
+            && window_pid(window).ok() == Some(pid)
+        {
+            unsafe { window.set_messaging_timeout(timeout) };
+            return Ok(window.retain());
+        }
+    }
+    Err(NoWindow.into())
 }
 
 /// Keep Quartz stacking order, exclude hidden/minimized/off-Space windows and

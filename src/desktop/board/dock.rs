@@ -1,7 +1,7 @@
 //! Placement is relative to the monitor's work area, never the bounding
 //! box of the virtual desktop. Store native geometry once per frozen canvas.
 use super::*;
-use crate::desktop::{Binding, DemoKey};
+use crate::desktop::{Binding, DemoKey, hotkeys::SessionBindings};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Screen {
@@ -32,10 +32,7 @@ impl Screen {
         } else if sel.y - 4. * s - h >= a.y {
             (left, sel.y - 4. * s - h)
         } else {
-            (
-                sel.x + (sel.w - w) * 0.5,
-                bottom.min(a.bottom()) - h - 15. * s,
-            )
+            (left, bottom.min(a.bottom()) - h - 15. * s)
         };
         self.fit(pos, w, h)
     }
@@ -61,12 +58,13 @@ pub(super) struct Dock {
     pub collapsed: bool,
     pub fold_after: Option<Instant>,
     pub edge: u8,
+    pub(super) pending_edge: bool,
     pub initial_tool: bool,
     pub attached: bool,
     pub last_size: Option<Point>,
     #[cfg(windows)]
     pub keys: native::Session,
-    pub shortcuts: [Option<Binding>; DemoKey::ALL.len()],
+    pub shortcuts: SessionBindings,
     pub queued: u8,
 }
 
@@ -161,32 +159,13 @@ impl Board {
     pub(in crate::desktop) fn configure_demo(&mut self, cfg: &super::super::ToolsConfig) {
         // A recording started inside an ordinary capture uses the same effects
         // and temporary bindings as a recording on the presentation canvas.
-        self.set_demo_effects(
-            cfg.demo_trail.min(3),
-            cfg.demo_click.min(3),
-            cfg.demo_color & 0xFFFFFF,
-        );
+        self.configure_capture(cfg);
         if !self.demo {
-            for key in [DemoKey::Through, DemoKey::Record, DemoKey::Magnifier] {
-                self.dock.shortcuts[key as usize] = cfg.demo_hotkeys[key as usize];
-            }
-            self.media.gif_format = cfg.gif_format;
-            {
-                self.media.gif = !cfg.mp4;
-                self.media.system = true;
-                self.media.set_quality(cfg);
-            }
+            self.media.system = true;
             return;
         }
-        self.dock.edge = cfg.demo_edge.min(2);
         if cfg.demo_magnifier {
             self.laser.toggle_magnifier();
-        }
-        self.media.gif_format = cfg.gif_format;
-        {
-            self.media.still = cfg.still;
-            self.media.set_quality(cfg);
-            self.dock.shortcuts = cfg.demo_hotkeys;
         }
         self.tool = match cfg.demo_tool {
             1 => Tool::Pen,
@@ -201,8 +180,71 @@ impl Board {
         }
     }
 
+    pub(super) fn configure_recording(&mut self, cfg: &super::super::ToolsConfig) {
+        self.configure_shortcuts(cfg.demo_hotkeys);
+        if self.demo {
+            let edge = cfg.demo_edge.min(2);
+            if self.dock.edge != edge {
+                self.dock.detach();
+                self.dock.edge = edge;
+                self.dock.pending_edge = edge != 2;
+            }
+        } else if self.media.peek && !cfg.video_peek {
+            // A folded strip needs its hover watcher to expand. Restore it
+            // before switching off that watcher for this recording.
+            self.dock.detach();
+            self.media.grip_moved = false;
+            self.media.grip_origin = None;
+        }
+        self.media.configure(cfg);
+    }
+
+    fn configure_shortcuts(&mut self, bindings: SessionBindings) {
+        let shortcuts = if self.media.modal() || self.file {
+            SessionBindings::default()
+        } else if self.demo {
+            bindings
+        } else {
+            let mut video = SessionBindings::default();
+            for key in [DemoKey::Through, DemoKey::Record, DemoKey::Magnifier] {
+                video[key as usize] = bindings[key as usize];
+            }
+            video
+        };
+        if self.dock.shortcuts != shortcuts {
+            self.release_session_hotkeys();
+            self.dock.shortcuts = shortcuts;
+        }
+    }
+
+    pub(in crate::desktop) fn release_session_hotkeys(&mut self) {
+        self.dock.queued = 0;
+        #[cfg(windows)]
+        self.dock.keys.release_shortcuts();
+    }
+
+    fn has_session(&self) -> bool {
+        self.demo || self.primary == Tool::Record && self.selected.is_some()
+    }
+
+    #[cfg(unix)]
+    pub(in crate::desktop) fn session_bindings(
+        &mut self,
+        bindings: SessionBindings,
+    ) -> Option<SessionBindings> {
+        // The F2 shortcut opens the non-modal recorder strip. Keep the
+        // session bindings active so the same key can pause and resume.
+        if !self.has_session() || self.file || self.media.modal() {
+            return None;
+        }
+        self.configure_shortcuts(bindings);
+        Some(self.dock.shortcuts)
+    }
+
     pub(in crate::desktop) fn demo_shortcut(&mut self, chord: Binding) -> bool {
-        if (self.demo || self.primary == Tool::Record && self.selected.is_some())
+        if self.has_session()
+            && !self.file
+            && !self.media.modal()
             && let Some(i) = self.dock.shortcuts.iter().position(|k| *k == Some(chord))
         {
             self.dock.queued |= 1 << i;
@@ -241,6 +283,22 @@ impl Board {
             self.dock.through = false;
             #[cfg(windows)]
             self.dock.keys.return_input();
+        }
+    }
+
+    pub(super) fn apply_demo_edge(&mut self, size: Point) {
+        if self.demo
+            && self.dock.pending_edge
+            && !self.dock.hidden
+            && self.drag.is_none()
+            && size.0 > 1.
+            && size.1 > 1.
+        {
+            self.dock.pending_edge = false;
+            self.settle_toolbar(size);
+            // Start expanded. The normal hover timer folds the bar after the
+            // pointer leaves, just as it does after a manual reveal.
+            self.dock.collapsed = false;
         }
     }
 
@@ -407,6 +465,7 @@ pub(super) mod native {
         hwnd: usize,
         events: Option<Rc<Events>>,
         mask: u8,
+        registered: bool,
         passing: bool,
     }
     unsafe extern "system" fn event(
@@ -439,9 +498,16 @@ pub(super) mod native {
             wake: cpui::Waker,
             shortcuts: &[Option<Binding>; DemoKey::ALL.len()],
         ) {
-            if handle == 0 || self.hwnd == handle {
+            if handle == 0 {
                 return;
             }
+            if self.hwnd == handle {
+                if !self.registered {
+                    self.register(shortcuts);
+                }
+                return;
+            }
+            self.detach();
             let events = Rc::new(Events {
                 flags: Cell::new(0),
                 wake,
@@ -455,6 +521,13 @@ pub(super) mod native {
                 }
                 self.hwnd = handle;
                 self.events = Some(events);
+            }
+            self.register(shortcuts);
+        }
+        fn register(&mut self, shortcuts: &SessionBindings) {
+            self.registered = true;
+            let hwnd = self.hwnd as HWND;
+            unsafe {
                 // The normal Capture / Video registrations usually own F1 and F2.
                 // Fill in only unclaimed bindings for the lifetime of this canvas.
                 for (i, key) in shortcuts.iter().enumerate() {
@@ -470,6 +543,23 @@ pub(super) mod native {
                     }
                 }
             }
+        }
+        // Rebinding must not drop the window subclass or turn off click-through.
+        pub fn release_shortcuts(&mut self) {
+            if let Some(events) = self.events.as_ref()
+                && Rc::strong_count(events) > 1
+            {
+                events.flags.set(0);
+                for i in 0..DemoKey::ALL.len() as i32 {
+                    if self.mask & (1 << i) != 0 {
+                        unsafe {
+                            UnregisterHotKey(self.hwnd as HWND, BASE + i);
+                        }
+                    }
+                }
+            }
+            self.mask = 0;
+            self.registered = false;
         }
         pub fn detach(&mut self) {
             if self.hwnd != 0 {
@@ -489,23 +579,30 @@ pub(super) mod native {
                 }
             }
         }
-        pub fn pass(&mut self, enabled: bool) {
-            if self.hwnd == 0 || self.passing == enabled {
-                return;
+        pub fn pass(&mut self, enabled: bool) -> bool {
+            if self.hwnd == 0 {
+                return false;
+            }
+            if !enabled && !self.passing {
+                return true;
             }
             let hwnd = self.hwnd as HWND;
             unsafe {
                 let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
                 let next = if enabled {
-                    style | WS_EX_TRANSPARENT
+                    style | WS_EX_LAYERED | WS_EX_TRANSPARENT
                 } else {
                     style & !WS_EX_TRANSPARENT
                 };
-                if next != style {
+                let actual = if next != style {
                     SetWindowLongW(hwnd, GWL_EXSTYLE, next as i32);
-                }
+                    GetWindowLongW(hwnd, GWL_EXSTYLE) as u32
+                } else {
+                    style
+                };
+                self.passing = actual & WS_EX_TRANSPARENT != 0;
+                self.passing == enabled && (!enabled || actual & WS_EX_LAYERED != 0)
             }
-            self.passing = enabled;
         }
     }
     impl Drop for Session {
@@ -517,13 +614,7 @@ pub(super) mod native {
                 .is_some_and(|e| Rc::strong_count(e) > 1)
             {
                 self.pass(false);
-                for i in 0..DemoKey::ALL.len() as i32 {
-                    if self.mask & (1 << i) != 0 {
-                        unsafe {
-                            UnregisterHotKey(self.hwnd as HWND, BASE + i);
-                        }
-                    }
-                }
+                self.release_shortcuts();
                 // A video selection may be cancelled and reselected on the
                 // same HWND. Release the subclass reference before reattaching.
                 if let Some(events) = self.events.as_ref() {
@@ -575,10 +666,12 @@ mod tests {
             Rect::new(20., 554., 760., 42.)
         );
         let whole = Rect::new(0., 0., 2560., 1080.);
-        assert_eq!(
-            target.placement(whole, 760., 42., 0., false),
-            Rect::new(900., 983., 760., 42.)
-        );
+        for left in [0., 900., 1800.] {
+            assert_eq!(
+                target.placement(whole, 760., 42., left, false),
+                Rect::new(left, 983., 760., 42.)
+            );
+        }
     }
     #[test]
     fn drop_modes_follow_target_monitor_and_only_hide_after_leaving() {
@@ -610,6 +703,93 @@ mod tests {
         dock.detach();
         assert!(!dock.attached && !dock.collapsed);
     }
+    #[cfg(unix)]
+    #[test]
+    fn session_shortcuts_start_on_demo_or_selected_video_only() {
+        let make = |action| {
+            Board::new(
+                Shot {
+                    x: 0,
+                    y: 0,
+                    rgba: RgbaImage::new(480, 320),
+                },
+                action,
+                false,
+            )
+            .unwrap()
+        };
+        let mut bindings = DemoKey::ALL.map(DemoKey::default_binding);
+        bindings[DemoKey::Magnifier as usize] = Binding::from_key("f7", 0);
+        let mut capture = make(Action::Capture);
+        capture.select(capture.full());
+        assert!(capture.session_bindings(bindings).is_none());
+        let mut demo = make(Action::Demo);
+        assert_eq!(demo.session_bindings(bindings), Some(bindings));
+        assert!(demo.media_command(Tool::Record));
+        assert_eq!(demo.session_bindings(bindings), Some(bindings));
+        assert!(demo.media_command(Tool::Snapshot));
+        assert_eq!(demo.session_bindings(bindings), Some(bindings));
+        let mut video = make(Action::Video);
+        assert!(video.session_bindings(bindings).is_none());
+        video.select(video.full());
+        let active = video.session_bindings(bindings).unwrap();
+        assert!(active[DemoKey::Toolbar as usize].is_none());
+        for key in [DemoKey::Through, DemoKey::Record, DemoKey::Magnifier] {
+            let chord = bindings[key as usize].unwrap();
+            assert_eq!(active[key as usize], Some(chord));
+            assert!(video.demo_shortcut(chord));
+        }
+        video.media.confirm = true;
+        assert!(video.session_bindings(bindings).is_none());
+    }
+    #[test]
+    fn demo_auto_hide_attaches_before_drag_and_rebinding_clears_queued_actions() {
+        let mut b = Board::new(
+            Shot {
+                x: 0,
+                y: 0,
+                rgba: RgbaImage::new(1152, 720),
+            },
+            Action::Demo,
+            false,
+        )
+        .unwrap();
+        let mut cfg = crate::desktop::ToolsConfig {
+            demo_edge: 1,
+            ..Default::default()
+        };
+        cfg.demo_toolbar.initial.set(Prop::Laser.key(), 16);
+        cfg.demo_toolbar.initial.set(Prop::Pen.key(), 3);
+        b.configure_demo(&cfg);
+        b.configure_initial();
+        assert_eq!(b.width, 16.);
+        assert_eq!(b.widths[Tool::Pen.width_index()], 3.);
+        b.apply_demo_edge((1152., 720.));
+        assert!(b.dock.attached && !b.dock.collapsed);
+        let original = cfg.demo_hotkeys[DemoKey::Record as usize].unwrap();
+        assert!(b.demo_shortcut(original));
+        cfg.demo_hotkeys[DemoKey::Record as usize] = None;
+        cfg.demo_edge = 2;
+        b.configure_capture(&cfg);
+        assert!(!b.dock.attached);
+        assert_eq!(b.dock.queued, 0);
+        assert!(!b.demo_shortcut(original));
+        let mut video = Board::new(
+            Shot {
+                x: 0,
+                y: 0,
+                rgba: RgbaImage::new(480, 320),
+            },
+            Action::Video,
+            false,
+        )
+        .unwrap();
+        video.select(video.full());
+        video.configure_capture(&cfg);
+        assert!(!video.demo_shortcut(original));
+        assert!(!video.session_key(Action::Video));
+    }
+
     #[test]
     fn demo_slots_and_initial_tool_are_distinct_from_capture() {
         let size = (1152., 720.);

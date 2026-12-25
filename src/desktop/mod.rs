@@ -7,6 +7,8 @@ pub(crate) use export::{Finish, StillFormat};
 mod history;
 mod hotkeys;
 mod rack;
+#[cfg(target_os = "macos")]
+pub(crate) use capture::recording_client_at;
 #[cfg(windows)]
 pub(crate) use hotkeys::hotkey;
 pub(crate) use hotkeys::{Binding, DemoKey, HOTKEYS};
@@ -266,6 +268,8 @@ impl ClipboardConfig {
     }
 }
 
+const DEFAULT_CAPTURE_BORDER: u32 = 0x34C759;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct ToolsConfig {
@@ -288,6 +292,7 @@ pub(crate) struct ToolsConfig {
     pub demo_trail: u8,
     pub demo_click: u8,
     pub demo_color: u32,
+    pub capture_border_color: u32,
     pub auto_qr: bool,
     pub pin_auto_ocr: bool,
     pub pin_wheel_action: u8,
@@ -304,6 +309,8 @@ pub(crate) struct ToolsConfig {
     pub find_elements: bool,
     pub remember_tool_style: bool,
     pub tool_style: board::ToolStyle,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub demo_tool_style: Option<board::ToolStyle>,
     pub history: bool,
     pub clipboard: ClipboardConfig,
     #[serde(
@@ -358,6 +365,7 @@ impl Default for ToolsConfig {
             demo_trail: 2,
             demo_click: 2,
             demo_color: 0x0FDC78,
+            capture_border_color: DEFAULT_CAPTURE_BORDER,
             auto_qr: true,
             pin_auto_ocr: false,
             pin_wheel_action: 0,
@@ -374,6 +382,7 @@ impl Default for ToolsConfig {
             find_elements: true,
             remember_tool_style: false,
             tool_style: Default::default(),
+            demo_tool_style: None,
             history: true,
             clipboard: ClipboardConfig::default(),
             translation: None,
@@ -551,6 +560,25 @@ pub(crate) const ACTIONS: &[(Action, &str)] = &[
 ];
 
 impl ToolsConfig {
+    pub fn remembered_style(&self, demo: bool) -> board::ToolStyle {
+        if demo {
+            self.demo_tool_style.unwrap_or(self.tool_style)
+        } else {
+            self.tool_style
+        }
+    }
+
+    pub fn remembered_style_mut(&mut self, demo: bool) -> &mut board::ToolStyle {
+        // Legacy profiles shared both sets of brush settings. Preserve the
+        // old values for the other canvas before either one changes.
+        let presentation = self.demo_tool_style.get_or_insert(self.tool_style);
+        if demo {
+            presentation
+        } else {
+            &mut self.tool_style
+        }
+    }
+
     pub fn bar_style(&self, kind: ToolbarKind) -> ToolbarStyle {
         match kind {
             ToolbarKind::Capture => self.toolbar,
@@ -609,6 +637,8 @@ impl ToolsConfig {
 
 struct QueuedAction {
     action: Action,
+    #[cfg(windows)]
+    shortcut: Option<Binding>,
     // None means capture the editor at invocation. A tray menu may have
     // explicitly found no target, in which case retain Some((0, 0)).
     target: Option<(usize, usize)>,
@@ -638,7 +668,7 @@ impl Desktop {
         self.studio.take_layout(self.config.clipboard)
     }
 
-    pub fn take_tool_style(&mut self) -> Option<board::ToolStyle> {
+    pub fn take_tool_style(&mut self) -> Option<(bool, board::ToolStyle)> {
         self.studio.take_tool_style()
     }
 
@@ -673,10 +703,10 @@ impl Desktop {
             return Some(format!("{} · {}", tr("打开剪切板"), tr("未绑定")));
         };
         if !self.recording
-            && self.keys.conflicts.contains(&key.label())
+            && self.keys.conflicts.contains(&key.platform_label())
             && self.keys.registered(cfg, Action::Clipboard).is_none()
         {
-            return Some(format!("{} · {}", tr("快捷键冲突"), key.label()));
+            return Some(format!("{} · {}", tr("快捷键冲突"), key.platform_label()));
         }
         None
     }
@@ -687,59 +717,50 @@ impl Desktop {
         #[cfg(unix)]
         false
     }
-    pub fn status(&self, capture: bool) -> String {
-        if capture {
-            if !self.config.capture_enabled {
+    pub fn capture_notice(&self) -> Option<String> {
+        if !self.config.capture_enabled {
+            return None;
+        }
+        if self.muted {
+            return Some(tr("全局热键已暂停").into());
+        }
+        if self.rack.failed() {
+            return Some(tr("晾衣架启动失败").into());
+        }
+        (!self.keys.conflicts.is_empty())
+            .then(|| format!("{} · {}", tr("快捷键冲突"), self.keys.conflicts.join(", ")))
+    }
+
+    pub fn taskbar_status(&self) -> String {
+        #[cfg(windows)]
+        {
+            if let Some(e) = &self.bar_error {
+                return format!("{} · {}", tr("操作失败"), tr(e));
+            }
+            if self.taskbar.pending() {
+                return tr("等待任务栏就绪").into();
+            }
+            if !self.config.taskbar {
                 return tr("未启用").into();
             }
-            if self.rack.failed() {
-                return tr("晾衣架启动失败").into();
+            let report = self.taskbar.report();
+            let material = tr(match report.primary {
+                Effect::Normal => "系统",
+                Effect::Clear => "透明",
+                Effect::Opaque => "不透明",
+                Effect::Blur => "模糊",
+                Effect::Acrylic => "亚克力",
+            });
+            if report.xaml {
+                return format!("{} · Windows 11 · {material}", tr("运行中"));
             }
-            if self.muted {
-                return tr("全局热键已暂停").into();
-            }
-            if !self.keys.conflicts.is_empty() {
-                return format!(
-                    "{} · {} {}",
-                    tr("运行中"),
-                    tr("快捷键冲突"),
-                    self.keys.conflicts.join(", ")
-                );
-            }
-        } else {
-            #[cfg(windows)]
-            {
-                if let Some(e) = &self.bar_error {
-                    return format!("{} · {}", tr("操作失败"), tr(e));
-                }
-                if self.taskbar.pending() {
-                    return tr("等待任务栏就绪").into();
-                }
-                if !self.config.taskbar {
-                    return tr("未启用").into();
-                }
-                let report = self.taskbar.report();
-                let material = tr(match report.primary {
-                    Effect::Normal => "系统",
-                    Effect::Clear => "透明",
-                    Effect::Opaque => "不透明",
-                    Effect::Blur => "模糊",
-                    Effect::Acrylic => "亚克力",
-                });
-                if report.xaml {
-                    return format!("{} · Windows 11 · {material}", tr("运行中"));
-                }
-                return format!("{} · {material}", tr("运行中"));
-            }
+            format!("{} · {material}", tr("运行中"))
         }
+        #[cfg(unix)]
         tr("运行中").into()
     }
-    pub fn failed(&self, capture: bool) -> bool {
-        if capture {
-            self.rack.failed() || !self.keys.conflicts.is_empty()
-        } else {
-            self.bar_error.is_some()
-        }
+    pub fn taskbar_failed(&self) -> bool {
+        self.bar_error.is_some()
     }
     pub fn retry(&mut self, capture: bool) {
         if capture {
@@ -755,11 +776,17 @@ impl Desktop {
         if self.recording != active {
             self.recording = active;
             if active {
+                #[cfg(windows)]
+                self.studio.release_session_hotkeys();
                 self.keys.clear();
             } else {
                 self.retry_keys = true;
             }
         }
+    }
+    #[cfg(unix)]
+    pub fn holds_settings(&self) -> bool {
+        self.studio.holds_settings()
     }
     pub fn settings_request(&mut self) -> Option<bool> {
         self.toggle_settings.take()
@@ -767,12 +794,29 @@ impl Desktop {
     pub fn queue(&mut self, action: Action) {
         self.enqueue(action, None);
     }
+    #[cfg(windows)]
+    pub(crate) fn queue_shortcut(&mut self, action: Action) {
+        if self.pending.len() < 8
+            && let Some(chord) = self.keys.registered(&self.config, action)
+        {
+            self.pending.push_back(QueuedAction {
+                action,
+                shortcut: Some(chord),
+                target: None,
+            });
+        }
+    }
     pub(crate) fn queue_clipboard(&mut self, target: (usize, usize)) {
         self.enqueue(Action::Clipboard, Some(target));
     }
     fn enqueue(&mut self, action: Action, target: Option<(usize, usize)>) {
         if self.pending.len() < 8 {
-            self.pending.push_back(QueuedAction { action, target });
+            self.pending.push_back(QueuedAction {
+                action,
+                target,
+                #[cfg(windows)]
+                shortcut: None,
+            });
         }
     }
     fn refresh_keys(&mut self, cfg: ToolsConfig, hwnd: usize) {
@@ -783,9 +827,21 @@ impl Desktop {
             self.muted = false;
         }
         if !self.recording {
+            // Return any borrowed chords before changing the global bindings.
+            #[cfg(windows)]
+            self.studio.release_session_hotkeys();
             self.keys.update(hwnd, cfg, self.muted);
         }
     }
+    fn session_options(&self, mut cfg: ToolsConfig) -> ToolsConfig {
+        if self.recording || self.muted || !cfg.capture_enabled {
+            cfg.demo_hotkeys.fill(None);
+            return cfg;
+        }
+        cfg.demo_hotkeys = self.keys.session(&cfg);
+        cfg
+    }
+
     pub fn preview_rack(&mut self, visible: bool) {
         self.rack_preview = visible;
     }
@@ -847,7 +903,7 @@ impl Desktop {
         self.studio.set_owner(hwnd);
         self.studio.shortcuts = [Action::Capture, Action::Video, Action::Demo]
             .map(|action| self.keys.registered(&cfg, action));
-        self.studio.options(cfg);
+        self.studio.options(self.session_options(cfg));
         self.config = cfg;
         self.studio.update(app);
         if cfg.capture_enabled && cfg.rack.enabled {
@@ -877,28 +933,47 @@ impl Desktop {
             }
         }
         #[cfg(unix)]
-        for action in self.keys.actions() {
-            if action == Action::Clipboard {
-                self.queue_clipboard(clipboard_target());
+        {
+            let session = if cfg.capture_enabled && !self.recording && !self.muted {
+                self.studio.session_bindings()
             } else {
-                self.queue(action);
+                None
+            };
+            for press in self.keys.actions(session) {
+                match press {
+                    hotkeys::NativePress::Session(chord) => {
+                        if self.studio.demo_shortcut(chord) {
+                            app.waker().wake();
+                        }
+                    }
+                    hotkeys::NativePress::Global(Action::Clipboard) => {
+                        self.queue_clipboard(clipboard_target())
+                    }
+                    hotkeys::NativePress::Global(action) => self.queue(action),
+                }
             }
         }
-        while let Some(QueuedAction { action, target }) = self.pending.pop_front() {
+        while let Some(command) = self.pending.pop_front() {
+            let QueuedAction { action, target, .. } = command;
             if !cfg.allows(action) || self.recording {
                 continue;
             }
-            // Reuse F1/F2 while the canvas is active without firing the global action.
-            if let Some(chord) = self.keys.registered(&cfg, action)
-                && self.studio.demo_shortcut(chord)
-            {
-                app.waker().wake();
-                continue;
+            // Unix routes the actual native key press before queuing global actions.
+            #[cfg(windows)]
+            if let Some(chord) = command.shortcut {
+                if self.keys.registered(&cfg, action) != Some(chord) {
+                    continue;
+                }
+                if self.studio.demo_shortcut(chord) {
+                    app.waker().wake();
+                    continue;
+                }
             }
             match action {
                 Action::ToggleHotkeys => {
                     self.muted = !self.muted;
                     self.refresh_keys(cfg, hwnd);
+                    self.studio.options(self.session_options(cfg));
                     self.studio.hotkey_notice(app, self.muted);
                     app.waker().wake();
                 }
@@ -911,6 +986,8 @@ impl Desktop {
             }
         }
         self.studio.finish_capture_update(app);
+        #[cfg(target_os = "macos")]
+        crate::platform::set_recording_handle(self.studio.recording_handle());
         // A capture requested in this update must also prevent a queued
         // edge visit from opening the strip before the worker reads pixels.
         self.rack.suspend(self.studio.suspend_rack());
@@ -922,10 +999,16 @@ impl Desktop {
             || self.rack.ui(ui, self.studio.envelope_editing())
             || self.studio.ui(ui)
     }
-    pub fn busy(&self) -> bool {
-        self.studio.busy()
+    pub fn blocks_window_management(&self) -> bool {
+        self.studio.blocks_window_management()
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub fn recording_window(&self) -> Option<(usize, [i32; 4])> {
+        self.studio.recording_window()
     }
     pub fn shutdown(&mut self) {
+        #[cfg(target_os = "macos")]
+        crate::platform::set_recording_handle(None);
         self.keys.clear();
         self.rack.stop();
         #[cfg(windows)]
@@ -955,6 +1038,25 @@ mod tests {
             desktop.pending.iter().map(|q| q.target).collect::<Vec<_>>(),
             [Some((11, 12)), None, Some((0, 0))]
         );
+    }
+
+    #[test]
+    fn capture_notice_is_reserved_for_problems_the_user_can_resolve() {
+        let mut desktop = Desktop::default();
+        desktop.config.capture_enabled = true;
+        assert_eq!(desktop.capture_notice(), None);
+        desktop.keys.conflicts.push("F1".into());
+        assert_eq!(
+            desktop.capture_notice(),
+            Some(format!("{} · F1", tr("快捷键冲突")))
+        );
+        desktop.muted = true;
+        assert_eq!(
+            desktop.capture_notice().as_deref(),
+            Some(tr("全局热键已暂停"))
+        );
+        desktop.config.capture_enabled = false;
+        assert_eq!(desktop.capture_notice(), None);
     }
 
     #[test]

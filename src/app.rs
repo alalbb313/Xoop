@@ -93,6 +93,8 @@ struct Settings {
     error: Option<String>,
     monitor_error: Option<String>,
     ready: bool,
+    #[cfg(target_os = "macos")]
+    capture_granted: bool,
     page: Page,
     choice: Choice,
     ui: settings::Ui,
@@ -102,12 +104,6 @@ struct Settings {
 }
 
 impl Settings {
-    fn tool_status(&self, capture: bool) -> String {
-        self.desktop.status(capture)
-    }
-    fn tool_failed(&self, capture: bool) -> bool {
-        self.desktop.failed(capture)
-    }
     fn retry_tool(&mut self, capture: bool, cx: &mut App) {
         if !self.demo {
             self.desktop.retry(capture);
@@ -134,7 +130,20 @@ impl Settings {
         cx.notify();
     }
 
+    #[cfg(target_os = "macos")]
+    fn refresh_capture_permission(&mut self, cx: &App) {
+        let granted = self.demo || platform::screen_capture_allowed();
+        if self.capture_granted != granted {
+            self.capture_granted = granted;
+            cx.notify();
+        }
+    }
+
     fn refresh_permission(&mut self, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        if self.active && self.page == Page::DesktopTools {
+            self.refresh_capture_permission(cx);
+        }
         let ready = self.demo || platform::status().is_ok();
         if self.ready != ready {
             self.ready = ready;
@@ -168,6 +177,8 @@ impl Settings {
             error: None,
             monitor_error: None,
             ready,
+            #[cfg(target_os = "macos")]
+            capture_granted: demo,
             demo,
             page: Page::Icon,
             choice,
@@ -429,7 +440,7 @@ impl Settings {
                         // GetCursorPos may be unavailable briefly at login.
                         s.refresh_permission(cx);
                     }
-                    let paused = paused || s.desktop.busy();
+                    let paused = paused || s.desktop.blocks_window_management();
                     // The settings window can receive its own AppKit events
                     // without permission to control other apps.
                     let can_listen = s.ready || (cfg!(target_os = "macos") && s.active);
@@ -478,7 +489,11 @@ impl Settings {
                         }
                         let monitor = s.monitor.as_mut().unwrap();
                         let mut visual = None;
-                        for mut input in monitor.samples(&s.cfg)? {
+                        #[cfg(any(windows, target_os = "linux"))]
+                        let samples = monitor.samples(&s.cfg, s.desktop.recording_window())?;
+                        #[cfg(target_os = "macos")]
+                        let samples = monitor.samples(&s.cfg)?;
+                        for mut input in samples {
                             // Keep idle mouse and touch samples in settings
                             // out of the global drag and gesture handlers.
                             if s.active && !input.trigger {

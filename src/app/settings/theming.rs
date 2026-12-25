@@ -549,10 +549,17 @@ impl Settings {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColorSlot {
+    Theme(usize),
+    #[cfg(target_os = "linux")]
+    Tool(desktop::ToolColor),
+}
+
 // Hex entry and the color well share the same transaction. Hue is kept even
 // for black and gray so dragging the saturation handle back restores the hue.
 pub(super) struct ColorEdit {
-    slot: usize,
+    slot: ColorSlot,
     picker: bool,
     channel: Option<usize>,
     draft: String,
@@ -567,7 +574,7 @@ impl ColorEdit {
     const WIDTH: u32 = 250;
     const HEIGHT: u32 = 128;
 
-    fn new(slot: usize, color: u32, original: Option<u32>, picker: bool) -> Self {
+    fn new(slot: ColorSlot, color: u32, original: Option<u32>, picker: bool) -> Self {
         let c = rgb(color);
         let brightness = c.r.max(c.g).max(c.b);
         let saturation = if brightness == 0. {
@@ -590,6 +597,15 @@ impl ColorEdit {
 
     fn rgb(&self) -> u32 {
         Self::sample(Self::pure(self.hue), self.saturation, self.brightness)
+    }
+
+    fn preview(&self, cfg: &mut Config, value: u32) {
+        match self.slot {
+            ColorSlot::Theme(slot) => cfg.custom_colors[slot] = Some(value),
+            // Only commit tool settings on confirmation, like the native dialog.
+            #[cfg(target_os = "linux")]
+            ColorSlot::Tool(_) => {}
+        }
     }
 
     fn pure(hue: f32) -> Rgba {
@@ -645,17 +661,57 @@ impl ColorEdit {
 }
 
 impl Settings {
+    // X11 desktops need not have an external GTK or KDE color chooser installed.
+    #[cfg(target_os = "linux")]
+    pub(super) fn open_tool_color(&mut self, target: desktop::ToolColor, color: u32, cx: &mut Cx) {
+        self.ui.color = Some(ColorEdit::new(
+            ColorSlot::Tool(target),
+            color,
+            Some(color),
+            true,
+        ));
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn tool_color_dialog(&self, cx: &mut Cx) -> Option<Div> {
+        let edit = self.ui.color.as_ref()?;
+        if !matches!(edit.slot, ColorSlot::Tool(_)) {
+            return None;
+        }
+        Some(
+            center()
+                .absolute()
+                .size_full()
+                .occlude()
+                .child(self.color_picker(edit, cx)),
+        )
+    }
+
     fn finish_color(&mut self, cancel: bool, cx: &mut Cx) {
         let Some(edit) = self.ui.color.take() else {
             return;
         };
+        let slot = match edit.slot {
+            ColorSlot::Theme(slot) => slot,
+            #[cfg(target_os = "linux")]
+            ColorSlot::Tool(target) => {
+                let value = edit.value().unwrap_or_else(|| edit.rgb());
+                if !cancel && Some(value) != edit.original {
+                    target.set(&mut self.cfg, value);
+                    self.save(cx);
+                }
+                cx.notify();
+                return;
+            }
+        };
         let value = if cancel {
             edit.original
         } else {
-            edit.value().or(self.cfg.custom_colors[edit.slot])
+            edit.value().or(self.cfg.custom_colors[slot])
         };
-        if value != self.cfg.custom_colors[edit.slot] || value != edit.original {
-            self.cfg.custom_colors[edit.slot] = value;
+        if value != self.cfg.custom_colors[slot] || value != edit.original {
+            self.cfg.custom_colors[slot] = value;
             self.save(cx);
         }
         cx.notify();
@@ -722,7 +778,11 @@ impl Settings {
                 c.gradient_color
             }],
         );
-        let current = self.ui.color.as_ref().filter(|edit| edit.slot == slot);
+        let current = self
+            .ui
+            .color
+            .as_ref()
+            .filter(|edit| edit.slot == ColorSlot::Theme(slot));
         let name = match current {
             Some(edit) if !edit.picker => format!("#{}│", edit.draft),
             _ => format!("#{color:06x}"),
@@ -739,7 +799,7 @@ impl Settings {
             .child(name)
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.ui.color = Some(ColorEdit::new(
-                    slot,
+                    ColorSlot::Theme(slot),
                     color,
                     s.cfg.custom_colors[slot],
                     false,
@@ -759,12 +819,23 @@ impl Settings {
             .border_color(self.line())
             .child(div().size(px(22.)).rounded(px(4.)).bg(rgb(color)))
             .on_click(cx.listener(move |s, _, _, cx| {
-                s.ui.color = Some(ColorEdit::new(slot, color, s.cfg.custom_colors[slot], true));
+                s.ui.color = Some(ColorEdit::new(
+                    ColorSlot::Theme(slot),
+                    color,
+                    s.cfg.custom_colors[slot],
+                    true,
+                ));
                 cx.notify();
             }));
         let mut row = self.row().px(px(4.)).relative().child(field).child(well);
         if let Some(edit) = current.filter(|edit| edit.picker) {
-            row = row.child(deferred(self.color_picker(edit, cx)).with_priority(2));
+            let picker = self
+                .color_picker(edit, cx)
+                .absolute()
+                .top(px(40.))
+                .when(crate::i18n::is_rtl(), |d| d.left(px(0.)))
+                .when(!crate::i18n::is_rtl(), |d| d.right(px(0.)));
+            row = row.child(deferred(picker).with_priority(2));
         }
         row
     }
@@ -801,7 +872,7 @@ impl Settings {
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 if let Some(edit) = s.ui.color.as_mut() {
                                     if let Some(rgb) = edit.value() {
-                                        s.cfg.custom_colors[edit.slot] = Some(rgb);
+                                        edit.preview(&mut s.cfg, rgb);
                                         *edit = ColorEdit::new(edit.slot, rgb, edit.original, true);
                                     }
                                     edit.channel = Some(i);
@@ -832,10 +903,6 @@ impl Settings {
             );
         }
         stack()
-            .absolute()
-            .top(px(40.))
-            .when(crate::i18n::is_rtl(), |d| d.left(px(0.)))
-            .when(!crate::i18n::is_rtl(), |d| d.right(px(0.)))
             .w(px(276.))
             .p(px(8.))
             .rounded(px(20.))
@@ -936,7 +1003,7 @@ impl Settings {
             }
             edit.channel = None;
             edit.draft.clear();
-            self.cfg.custom_colors[edit.slot] = Some(edit.rgb());
+            edit.preview(&mut self.cfg, edit.rgb());
             cx.notify();
         }
     }
@@ -959,7 +1026,7 @@ impl Settings {
                 | byte(color.blueComponent());
             let _ = this.update(&mut app.clone(), |s, cx| {
                 if let Some(edit) = &mut s.ui.color {
-                    s.cfg.custom_colors[edit.slot] = Some(value);
+                    edit.preview(&mut s.cfg, value);
                     *edit = ColorEdit::new(edit.slot, value, edit.original, true);
                     cx.notify();
                 }
@@ -972,7 +1039,32 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{ColorEdit, LOCKED_MESSAGES, UNLOCKS, icon, locked_message};
+    use super::{ColorEdit, ColorSlot, LOCKED_MESSAGES, UNLOCKS, icon, locked_message};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tool_picker_commits_only_the_chosen_field_and_cancel_preserves_the_profile() {
+        use super::{App, Config, Settings, desktop::ToolColor};
+        use std::rc::Rc;
+        let owner = Settings::test_window(Config::default());
+        let executor = Rc::new(async_executor::LocalExecutor::new());
+        let mut cx = App::new(&owner, &executor);
+        let mut s = owner.borrow_mut();
+        let mut expected = s.cfg.clone();
+        for cancel in [true, false] {
+            let original = s.cfg.tools.capture_border_color;
+            s.open_tool_color(ToolColor::Border, original, &mut cx);
+            let edit = s.ui.color.as_mut().unwrap();
+            edit.channel = Some(0);
+            edit.draft = "255".into();
+            s.finish_color(cancel, &mut cx);
+            if !cancel {
+                expected.tools.capture_border_color = 0xffc759;
+            }
+            assert_eq!(s.cfg, expected);
+            assert!(s.ui.color.is_none());
+        }
+    }
 
     #[test]
     fn classic_is_the_default_and_white_unlocks_at_400() {
@@ -1001,13 +1093,13 @@ mod tests {
         for color in [
             0x000000, 0xffffff, 0x007aff, 0x14191c, 0xff0000, 0xfcc554, 0x1eb821,
         ] {
-            let edit = ColorEdit::new(0, color, Some(color), true);
+            let edit = ColorEdit::new(ColorSlot::Theme(0), color, Some(color), true);
             assert_eq!(edit.rgb(), color);
         }
     }
     #[test]
     fn hex_and_channel_entries_are_validated() {
-        let mut edit = ColorEdit::new(1, 0xaaffee, None, false);
+        let mut edit = ColorEdit::new(ColorSlot::Theme(1), 0xaaffee, None, false);
         for (input, value) in [
             ("#abc", Some(0xaabbcc)),
             ("00dfC8", Some(0xdfc8)),

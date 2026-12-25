@@ -39,18 +39,33 @@ enum Button {
     Copy,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyIntent {
+    Automatic,
+    Confirm,
+    Shortcut,
+    Button,
+}
+
+pub(super) enum PinText {
+    Pending(Receiver<Result<Document>>),
+    Ready { document: Document, text: String },
+}
+
 #[derive(Default)]
 pub(super) struct Reader {
     #[cfg(windows)]
     overlay: overlay::Overlay,
     pending: Option<(Arc<RgbaImage>, Receiver<Result<Document>>)>,
-    preference: u8,
+    recognition: capture::OcrOptions,
     pristine: Document,
     inline: Option<Inline>,
     targets: translate::target::Picker,
     pub hidden: bool,
     pub(super) reflow: bool,
-    pub(super) image_only: bool,
+    applied_reflow: bool,
+    translation_text: Option<String>,
+    pub(super) auto_copy: bool,
     fresh: bool,
     showing_source: bool,
     pub(super) translate_image: bool,
@@ -69,15 +84,18 @@ pub(super) struct Reader {
 }
 
 impl Reader {
-    pub fn start(pixels: RgbaImage, wake: cpui::Waker) -> Result<Self> {
-        let preference = capture::ocr_preference();
+    pub fn start(
+        pixels: RgbaImage,
+        recognition: capture::OcrOptions,
+        wake: cpui::Waker,
+    ) -> Result<Self> {
         let (send, pending) = mpsc::channel();
         let source = Arc::new(pixels);
         let pixels = Arc::clone(&source);
         thread::Builder::new()
             .name("Xoop OCR".into())
             .spawn(move || {
-                let result = capture::ocr_regions(&pixels)
+                let result = capture::ocr_regions(&pixels, recognition)
                     .map(|layout| Document::from_regions(&pixels, layout));
                 drop(pixels);
                 if send.send(result).is_ok() {
@@ -86,7 +104,7 @@ impl Reader {
             })?;
         Ok(Self {
             pending: Some((source, pending)),
-            preference,
+            recognition,
             scan: Some(Instant::now()),
             ..Self::default()
         })
@@ -94,19 +112,25 @@ impl Reader {
 
     // Keep only the last crop in this board's lifetime. A change to pixels
     // (including annotations) invalidates it even if the rectangle is identical.
-    fn matches(&self, pixels: &RgbaImage) -> bool {
-        self.preference == capture::ocr_preference()
+    fn matches(&self, pixels: &RgbaImage, recognition: capture::OcrOptions) -> bool {
+        self.recognition == recognition
             && self.original.as_ref().is_some_and(|image| {
                 image.size() == pixels.dimensions() && image.rgba() == pixels.as_raw()
             })
     }
 
-    pub fn cached_text(&self, pixels: &RgbaImage) -> Option<String> {
-        self.matches(pixels).then(|| self.pristine.output())
+    pub fn cached_text(
+        &self,
+        pixels: &RgbaImage,
+        recognition: capture::OcrOptions,
+    ) -> Option<String> {
+        self.matches(pixels, recognition)
+            .then(|| self.pristine.output())
     }
 
     pub fn translate_inline(&mut self, preferred: Option<(usize, usize)>) {
         self.showing_source = false;
+        self.translation_text = None;
         self.inline = Some(Inline::new(preferred));
     }
 
@@ -120,6 +144,7 @@ impl Reader {
         }
         self.targets = Default::default();
         self.inline = None;
+        self.translation_text = None;
         self.comparing = false;
         self.showing_source = false;
         self.hidden = true;
@@ -132,11 +157,11 @@ impl Reader {
         self.revealed = None;
     }
 
-    pub fn resume(&mut self, pixels: &RgbaImage) -> bool {
-        if self.preference != capture::ocr_preference() {
+    pub fn resume(&mut self, pixels: &RgbaImage, recognition: capture::OcrOptions) -> bool {
+        if self.recognition != recognition {
             return false;
         }
-        if self.matches(pixels) {
+        if self.matches(pixels, recognition) {
             self.doc = self.pristine.clone();
             self.revealed = Some(Instant::now());
         } else if !self
@@ -148,8 +173,10 @@ impl Reader {
         }
         self.hidden = false;
         self.fresh = true;
+        self.showing_source = false;
         self.targets = Default::default();
         self.inline = None;
+        self.translation_text = None;
         self.drag = None;
         self.pressed = None;
         self.last_press = None;
@@ -202,12 +229,13 @@ impl Reader {
                         .translated_with_fonts(&text, ui.font_system(), self.reflow)
                 {
                     self.doc = doc;
+                    self.translation_text = Some(text);
                     self.fresh = true;
                     self.revealed = Some(Instant::now());
                 } else {
                     self.doc = self.pristine.clone();
                     self.showing_source = true;
-                    self.fresh = false;
+                    self.fresh = true;
                     self.revealed = Some(Instant::now());
                     self.error = Some(tr("翻译失败").to_owned());
                 }
@@ -218,23 +246,18 @@ impl Reader {
                 if !task.running() {
                     self.doc = self.pristine.clone();
                     self.showing_source = true;
-                    self.fresh = false;
+                    self.fresh = true;
                     self.revealed = Some(Instant::now());
                 }
             }
         }
-        // Publish once when the requested view is ready. Inline translation
-        // consumes the intermediate OCR reveal above, so it never writes the
-        // source text while the user is still waiting for a translation.
-        if self.fresh && self.revealed.is_some() {
-            self.fresh = false;
-            if !self.image_only {
-                let _ = history::copy_text(ui, &self.doc.all_text());
-            }
-            if self.reflow {
-                self.doc
-                    .reflow(screen_scale(ui), ui.font_system(), Some(&self.pristine));
-            }
+        // The source shown while waiting for setup or after an error uses
+        // the same layout as OCR, but must never auto-copy as a translation.
+        if self.revealed.is_some()
+            && (self.fresh || self.reflow != self.applied_reflow && ui.input().preedit.is_empty())
+            && self.apply_layout(screen_scale(ui), ui.font_system())
+        {
+            self.copy(ui, CopyIntent::Automatic);
         }
         if self
             .revealed
@@ -250,57 +273,141 @@ impl Reader {
             }
         }
     }
-    pub(super) fn pin_text(&self) -> Option<String> {
-        if self.hidden || self.revealed.is_none() {
+    // Rebuild from source geometry, never from wrapped rows. Only the first
+    // layout of a new result may write to the clipboard. Edited text belongs
+    // to the current session and must survive preference changes.
+    fn apply_layout(&mut self, scale: f32, fonts: &cpui::FontSystem) -> bool {
+        let fresh = std::mem::take(&mut self.fresh);
+        if !fresh {
+            if self.doc.edited || self.drag.is_some() {
+                return false;
+            }
+            self.doc = if let Some(text) = &self.translation_text {
+                let Some(doc) = self
+                    .pristine
+                    .translated_with_fonts(text, fonts, self.reflow)
+                else {
+                    return false;
+                };
+                doc
+            } else {
+                self.pristine.clone()
+            };
+        }
+        if self.reflow {
+            self.doc.reflow(scale, fonts, Some(&self.pristine));
+        }
+        self.applied_reflow = self.reflow;
+        fresh
+    }
+
+    // Both the toolbar and quick-pin shortcut arrive here at dispatch. Transfer
+    // the running job or its result before the board and reader are dropped.
+    pub(super) fn take_pin_text(&mut self, pixels: &RgbaImage) -> Option<PinText> {
+        if self.hidden {
             return None;
         }
-        let text = self.doc.all_text();
-        (!text.is_empty()).then_some(text)
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(image, _)| image.as_ref() == pixels)
+        {
+            return self.pending.take().map(|(_, rx)| PinText::Pending(rx));
+        }
+        let original = self.original.as_ref()?;
+        if original.size() != pixels.dimensions() {
+            return None;
+        }
+        let source = original.rgba() == pixels.as_raw();
+        if !source && !self.copy_translation_image() {
+            return None;
+        }
+        // When pinning the original image, keep its original hit boxes, but
+        // copy the full visible (possibly translated or edited) text.
+        let text = if self.revealed.is_none() {
+            self.pristine.all_text()
+        } else {
+            self.doc.all_text()
+        };
+        if text.trim().is_empty() {
+            return None;
+        }
+        let mut document = if source && (self.applied_reflow || self.inline.is_some()) {
+            std::mem::take(&mut self.pristine)
+        } else {
+            std::mem::take(&mut self.doc)
+        };
+        document.select_box((0., 0.), (0., 0.));
+        Some(PinText::Ready { document, text })
+    }
+
+    fn copy_translation_image(&self) -> bool {
+        self.translate_image
+            && !self.hidden
+            && !self.showing_source
+            && self.inline.is_some()
+            && self.revealed.is_some()
     }
     pub(super) fn translated_pixels(&self) -> Option<RgbaImage> {
-        if self.hidden
-            || self.showing_source
-            || self.inline.is_none()
-            || self.revealed.is_none()
-            || !self.translate_image
-        {
+        if !self.copy_translation_image() {
             return None;
         }
         self.doc.composite(self.original.as_ref()?)
     }
 
-    fn confirm(&mut self, ui: &mut Ui<'_>, fallback: Option<RgbaImage>) -> Response {
-        if let Some(image) = self.translated_pixels() {
-            return Response::Board(Output::Copy(image));
+    fn copy_payload(&self, intent: CopyIntent) -> Option<Content> {
+        if intent == CopyIntent::Automatic && (!self.auto_copy || self.showing_source) {
+            return None;
         }
-        if self.image_only {
-            if let Some(image) = fallback.or_else(|| {
-                let b = self.original.as_ref()?;
-                let (w, h) = b.size();
-                RgbaImage::from_raw(w, h, b.rgba().to_vec())
-            }) {
-                return Response::Board(Output::Copy(image));
-            }
+        let whole = matches!(intent, CopyIntent::Automatic | CopyIntent::Confirm);
+        if (whole || !self.doc.selected()) && self.copy_translation_image() {
+            return self.translated_pixels().map(Content::Image);
         }
-        // Enter, a double click and the toolbar checkmark finish the full
-        // result. Only explicit text-copy actions are selection-aware.
-        self.copy(ui, true, true)
-    }
-    fn copy(&mut self, ui: &mut Ui<'_>, finish: bool, whole: bool) -> Response {
         let text = if whole {
             self.doc.all_text()
         } else {
             self.doc.output()
         };
-        if text.is_empty() {
-            return Response::None;
+        (!text.is_empty()).then_some(Content::Text(text))
+    }
+
+    fn copy(&mut self, ui: &mut Ui<'_>, intent: CopyIntent) -> Response {
+        let response = self.copy_with(intent, |payload| {
+            crate::desktop::window_hwnd(ui)
+                .is_some_and(|owner| history::copy_content(owner as usize, payload).is_ok())
+        });
+        if self.banner.is_some() {
+            ui.request_repaint();
         }
-        let ok = history::copy_text(ui, &text).is_ok();
-        if ok && finish {
+        response
+    }
+
+    fn copy_with(
+        &mut self,
+        intent: CopyIntent,
+        publish: impl FnOnce(&Content) -> bool,
+    ) -> Response {
+        let Some(payload) = self.copy_payload(intent) else {
+            return Response::None;
+        };
+        // Only confirmation applies the capture's save/copy-file policy.
+        // An explicit copy shortcut always publishes the translated image.
+        if intent == CopyIntent::Confirm
+            && let Content::Image(image) = payload
+        {
+            return Response::Board(Output::Copy(image));
+        }
+        let ok = publish(&payload);
+        if ok
+            && (intent == CopyIntent::Confirm
+                || intent == CopyIntent::Shortcut
+                    && (self.doc.selected() || matches!(payload, Content::Image(_))))
+        {
             return Response::Copied;
         }
-        self.banner = Some((Instant::now(), ok));
-        ui.request_repaint();
+        if intent != CopyIntent::Automatic || !ok {
+            self.banner = Some((Instant::now(), ok));
+        }
         Response::None
     }
 
@@ -316,6 +423,8 @@ impl Reader {
             let sel = Rect::new(origin.0 + area.x, origin.1 + area.y, area.w, area.h);
             let work = ui.window_monitor().map_or(sel, |m| m.work_area);
             let frame = compare_frame(sel, work, (w as f32 / scale, h as f32 / scale), 8.);
+            #[cfg(unix)]
+            let frame = comparison_placement(ui, area, (w as f32, h as f32)).unwrap_or(frame);
             // The capture HWND can span several monitors. Place the original
             // against the selection's work area at its physical image size.
             #[cfg(windows)]
@@ -376,15 +485,10 @@ impl Reader {
         let ctrl = |ch| input.shortcuts.contains(&Shortcut::command(ch));
         if input.preedit.is_empty() {
             if key(Key::Enter) {
-                return self.confirm(ui, None);
+                return self.copy(ui, CopyIntent::Confirm);
             }
             if key(Key::Copy) || ctrl('c') {
-                if !self.doc.selected()
-                    && (self.image_only || self.translate_image && self.inline.is_some())
-                {
-                    return self.confirm(ui, None);
-                }
-                return self.copy(ui, self.doc.selected(), false);
+                return self.copy(ui, CopyIntent::Shortcut);
             }
             if key(Key::SelectAll) || ctrl('a') {
                 self.drag = None;
@@ -444,7 +548,7 @@ impl Reader {
                 if let Some((then, prev)) = self.last_press.take()
                     && crate::desktop::board::double_press(now.duration_since(then), prev, pt)
                 {
-                    return self.confirm(ui, None);
+                    return self.copy(ui, CopyIntent::Confirm);
                 }
                 self.last_press = Some((now, pt));
                 let caret = self.doc.hit(pt, false);
@@ -502,7 +606,7 @@ impl Reader {
             {
                 match button {
                     Button::Compare => self.toggle_compare(ui, area),
-                    Button::Copy => return self.copy(ui, false, false),
+                    Button::Copy => return self.copy(ui, CopyIntent::Button),
                 }
             }
         }
@@ -606,7 +710,7 @@ impl Reader {
                     Output::Pin(image) => {
                         Response::Board(Output::Pin(self.translated_pixels().unwrap_or(image)))
                     }
-                    Output::Copy(image) => self.confirm(ui, Some(image)),
+                    Output::Copy(_) => self.copy(ui, CopyIntent::Confirm),
                     Output::Translate(_) => Response::Translate(self.doc.output()),
                     other => Response::Board(other),
                 };
@@ -711,7 +815,7 @@ impl Reader {
             if self.revealed.is_some() {
                 if !blocked {
                     if inside
-                        && (self.inline.is_some() || self.reflow)
+                        && (self.inline.is_some() || self.applied_reflow)
                         && self.drag.is_none()
                         && ui.input().scroll != 0.
                     {
@@ -793,7 +897,7 @@ impl Reader {
                 }
             }
             let tip = if self.pending.is_some()
-                && let Some(message) = capture::downloading_ocr(self.preference)
+                && let Some(message) = capture::downloading_ocr(self.recognition.preference)
             {
                 Some((tr(message), true))
             } else if let Some(error) = self.error.as_deref() {
@@ -922,6 +1026,49 @@ pub(super) fn banner(p: &mut Painter<'_>, area: Rect, text: &str, success: bool)
     };
     p.rounded(Rect::new(x, y, width, 24.), 4., bg.alpha(0.8));
     p.text(font, (x + 8., y + 6.), text, Color::hex(0xffffff));
+}
+
+// The capture window may span the desktop. Match the monitor containing
+// most of the selection, accounting for AppKit points and X11 pixels.
+#[cfg(unix)]
+fn comparison_placement(ui: &Ui<'_>, area: Rect, size: Point) -> Option<Rect> {
+    let (x, y) = ui.window_position()?;
+    let scale = screen_scale(ui);
+    #[cfg(target_os = "linux")]
+    let (x, y) = {
+        let (w, h) = ui.window_size();
+        let parent =
+            crate::platform::refresh::physical_frame(ui, crate::layout::Rect::new(x, y, w, h));
+        (parent.x, parent.y)
+    };
+    let sel = Rect::new(
+        x + area.x * scale,
+        y + area.y * scale,
+        area.w * scale,
+        area.h * scale,
+    );
+    let work = comparison_work_area(sel, &crate::platform::screens().ok()?)?;
+    let frame = compare_frame(sel, work, size, 8. * scale);
+    #[cfg(target_os = "linux")]
+    let frame = crate::platform::refresh::logical_frame(
+        ui,
+        crate::layout::Rect::new(frame.x, frame.y, frame.w, frame.h),
+    );
+    Some(Rect::new(frame.x, frame.y, frame.w, frame.h))
+}
+
+#[cfg(unix)]
+fn comparison_work_area(area: Rect, screens: &[crate::platform::Screen]) -> Option<Rect> {
+    let rect = |r: crate::layout::Rect| Rect::new(r.x, r.y, r.w, r.h);
+    screens
+        .iter()
+        .filter_map(|s| {
+            let hit = rect(s.bounds).intersect(area);
+            (hit.w > 0. && hit.h > 0. && s.work.w > 0. && s.work.h > 0.)
+                .then(|| (hit.w * hit.h, rect(s.work)))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, work)| work)
 }
 
 // CPUI monitor bounds and window origins use logical pixels. Preserve source

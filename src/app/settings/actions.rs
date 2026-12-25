@@ -921,7 +921,7 @@ impl Settings {
             }
             return;
         }
-        if self.page == Accent && self.color_key(e, cx) {
+        if matches!(self.page, Accent | DesktopTools) && self.color_key(e, cx) {
             return;
         }
         let k = e.keystroke.key.as_str();

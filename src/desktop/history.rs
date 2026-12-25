@@ -5,12 +5,67 @@ mod ocr;
 mod panel;
 mod rich;
 mod source;
+#[cfg(target_os = "linux")]
+mod xdnd;
+#[cfg(not(target_os = "linux"))]
+pub(super) use cpui::DragOut;
+#[cfg(target_os = "linux")]
+pub(super) use xdnd::DragOut;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
 use unix::copy_unicode;
 #[cfg(unix)]
 pub(super) use unix::{captured_file, copy_content, copy_pixels, current, pasted_picture};
+
+// On X11 the public window identity includes both the PID and the XID.
+// Reuse both handle slots even on 32-bit hosts, where a usize loses the PID.
+#[cfg(unix)]
+fn split_target(id: u64) -> (usize, usize) {
+    (id as u32 as usize, (id >> 32) as usize)
+}
+
+#[cfg(unix)]
+fn join_target(window: usize, pid: usize) -> u64 {
+    ((pid as u64) << 32) | window as u64
+}
+
+// Keep the app's original AX window (or the PID-checked XID). Enumerating
+// every process again on each paste stalls the UI and omits editor dialogs.
+#[cfg(unix)]
+thread_local! {
+    static PASTE_TARGET: std::cell::RefCell<Option<std::rc::Rc<crate::platform::Target>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(unix)]
+pub(super) fn capture_target() -> (usize, usize) {
+    let target = crate::platform::foreground_target().ok();
+    let id = target.as_ref().map_or(0, crate::platform::public_id);
+    PASTE_TARGET.replace(target.map(std::rc::Rc::new));
+    split_target(id)
+}
+
+#[cfg(unix)]
+pub(super) fn double_click_interval() -> Duration {
+    #[cfg(target_os = "macos")]
+    {
+        let seconds = objc2_app_kit::NSEvent::doubleClickInterval();
+        if (0.01..=5.).contains(&seconds) {
+            return Duration::from_secs_f64(seconds);
+        }
+    }
+    Duration::from_millis(500)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn paste_target_retains_the_process_identity_on_32_bit_hosts() {
+    for id in [0, 0x1234, 0x0123_4567_fedc_ba98, u64::MAX] {
+        let (window, pid) = split_target(id);
+        assert_eq!(join_target(window, pid), id);
+    }
+}
 
 // The portable archive encodes these entries using the same DIB and UTF-16
 // tags on all platforms, independent of the native clipboard formats.
@@ -21,6 +76,28 @@ const CF_DIBV5: u16 = 17;
 #[cfg(unix)]
 const CF_HDROP: u16 = 15;
 pub(in crate::desktop) mod store;
+
+// CPUI detects the drag threshold everywhere but implements dragging to
+// another application only on macOS and Windows.
+pub(super) fn drag_out(
+    ui: &mut Ui<'_>,
+    response: &cpui::Response,
+    payload: impl FnOnce() -> DragOut,
+) {
+    #[cfg(target_os = "linux")]
+    let owner = crate::desktop::window_hwnd(ui).unwrap_or_default() as u32;
+    let _ = ui.drag_out(response, || {
+        #[cfg(target_os = "linux")]
+        {
+            payload().start(owner);
+            cpui::DragOut::default()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            payload()
+        }
+    });
+}
 
 use anyhow::{Context, Result, ensure};
 use cpui::{Bitmap, Ui};

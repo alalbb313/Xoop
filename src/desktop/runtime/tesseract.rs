@@ -32,7 +32,9 @@ fn resolve<T>(allow_download: bool, get: impl Fn(bool) -> Result<T>) -> Result<T
         Err(_) if allow_download => {
             FETCHING.fetch_add(1, Ordering::AcqRel);
             let _progress = Fetch;
-            get(true).context("下载失败，请稍后重试。")
+            let installed = get(true).context("下载失败，请稍后重试。")?;
+            crate::desktop::capture::ocr_assets_updated();
+            Ok(installed)
         }
         result => result,
     }
@@ -161,22 +163,52 @@ fn process(mut cmd: Command, gray: &GrayImage, pgm: bool) -> Result<Lines> {
     Ok(parse_tsv(tsv))
 }
 
-pub(crate) fn recognize(gray: &GrayImage, allow_download: bool) -> Result<Lines> {
-    ensure!(!gray.is_empty(), "请先选择文字区域");
-    let psm = if gray.width() > gray.height().saturating_mul(3) {
+fn segmentation(width: u32, height: u32) -> &'static str {
+    // Full-page layout analysis can discard a single short UI label as
+    // noise. Orientation detection may already have doubled its dimensions.
+    if height <= 128 || width > height.saturating_mul(3) {
         "6"
     } else {
         "3"
-    };
-    let wanted = models::for_locale(crate::i18n::active_code());
-    let executable = installed("tesseract");
-    let available = executable
-        .as_deref()
-        .map(|exe| installed_languages(&language_list(exe), &wanted))
-        .unwrap_or_default();
-    let complete = wanted.iter().all(|model| available.contains(&model.tag));
+    }
+}
+
+// Keep discovery local to this crop. Orientation retries reuse its language
+// list, while the next screenshot can pick up a newly installed engine.
+pub(crate) fn reader(allow_download: bool, locale: &str) -> impl Fn(&GrayImage) -> Result<Lines> {
+    let discovery = std::cell::OnceCell::new();
+    move |gray: &GrayImage| {
+        ensure!(!gray.is_empty(), "请先选择文字区域");
+        let (wanted, executable, available) = discovery.get_or_init(|| {
+            let wanted = models::for_locale(locale);
+            let executable = installed("tesseract");
+            let available = executable
+                .as_deref()
+                .map(|exe| installed_languages(&language_list(exe), &wanted))
+                .unwrap_or_default();
+            (wanted, executable, available)
+        });
+        recognize(
+            gray,
+            allow_download,
+            wanted,
+            executable.as_deref(),
+            available,
+        )
+    }
+}
+
+fn recognize(
+    gray: &GrayImage,
+    allow_download: bool,
+    wanted: &[&Model],
+    executable: Option<&Path>,
+    available: &[&str],
+) -> Result<Lines> {
+    let psm = segmentation(gray.width(), gray.height());
+    let complete = languages_complete(wanted, available);
     if complete
-        && let Some(exe) = &executable
+        && let Some(exe) = executable
         && let Ok(lines) = native(exe, gray, &available.join("+"), psm, None)
     {
         return Ok(lines);
@@ -188,7 +220,7 @@ pub(crate) fn recognize(gray: &GrayImage, allow_download: bool) -> Result<Lines>
             .map(|m| m.obtain(fetch))
             .collect::<Result<Vec<_>>>()
     });
-    let paths = match (paths, &executable) {
+    let paths = match (paths, executable) {
         (Ok(paths), _) => paths,
         (Err(_), Some(exe)) if !complete && !available.is_empty() => {
             // Offline users can still recognize languages that were installed
@@ -198,13 +230,17 @@ pub(crate) fn recognize(gray: &GrayImage, allow_download: bool) -> Result<Lines>
         (Err(e), _) => return Err(e),
     };
     let languages = wanted.iter().map(|m| m.tag).collect::<Vec<_>>().join("+");
-    if let Some(exe) = &executable
-        && let Ok(dir) = local_models(&paths, &wanted)
+    if let Some(exe) = executable
+        && let Ok(dir) = local_models(&paths, wanted)
         && let Ok(lines) = native(exe, gray, &languages, psm, Some(dir.path()))
     {
         return Ok(lines);
     }
     portable(gray, &languages, psm, &paths, allow_download)
+}
+
+fn languages_complete(wanted: &[&Model], available: &[&str]) -> bool {
+    wanted.iter().all(|model| available.contains(&model.tag))
 }
 
 fn parse_tsv(text: &str) -> Vec<(String, [f32; 4])> {
@@ -225,8 +261,14 @@ fn parse_tsv(text: &str) -> Vec<(String, [f32; 4])> {
         if last == Some(key)
             && let Some((line, bounds)) = lines.last_mut()
         {
-            line.push(' ');
-            line.push_str(fields[11].trim());
+            let word = fields[11].trim();
+            if !word.starts_with([
+                ',', '.', ':', ';', '!', '?', ')', ']', '，', '。', '！', '？', '、', '）',
+            ]) && !line.ends_with(['(', '[', '（', '，', '。', '！', '？', '、'])
+            {
+                line.push(' ');
+            }
+            line.push_str(word);
             let [a, c, x, y] = *bounds;
             *bounds = [a.min(l), c.min(t), x.max(r), y.max(b)];
         } else {
@@ -280,6 +322,44 @@ mod tests {
             ["eng", "chi_sim"]
         );
         assert!(super::installed_languages("foo+bar\nosd", &wanted).is_empty());
+        assert_eq!(
+            super::installed_languages("eng\nukr\nchi_sim", &super::models::for_locale("uk")),
+            ["ukr", "eng"]
+        );
+    }
+
+    #[test]
+    fn english_alone_cannot_satisfy_a_requested_source_language() {
+        for (locale, tag) in [
+            ("uk", "ukr"),
+            ("ms", "msa"),
+            ("fa", "fas"),
+            ("cs", "ces"),
+            ("sv", "swe"),
+            ("da", "dan"),
+            ("fi", "fin"),
+            ("no", "nor"),
+            ("el", "ell"),
+            ("he", "heb"),
+            ("hu", "hun"),
+            ("ro", "ron"),
+        ] {
+            let wanted = super::models::for_locale(locale);
+            assert!(!super::languages_complete(&wanted, &["eng"]));
+            assert!(!super::languages_complete(&wanted, &[tag]));
+            assert!(super::languages_complete(&wanted, &[tag, "eng"]));
+        }
+    }
+
+    #[test]
+    fn short_labels_use_block_segmentation_and_keep_attached_punctuation() {
+        assert_eq!(super::segmentation(88, 52), "6");
+        assert_eq!(super::segmentation(1200, 900), "3");
+        let rows = "5\t1\t1\t1\t1\t1\t7\t5\t16\t12\t99\tHi\n5\t1\t1\t1\t1\t2\t24\t5\t2\t12\t98\t!";
+        assert_eq!(
+            super::parse_tsv(rows),
+            vec![("Hi!".to_owned(), [7., 5., 26., 17.])]
+        );
     }
 
     #[test]

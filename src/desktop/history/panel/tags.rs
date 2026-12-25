@@ -118,7 +118,7 @@ impl Editor {
         let fallback = Rect::new(x, y, w, h);
         let (panel, work) = native_owner(ui)
             .ok()
-            .and_then(|owner| preview::geometry(owner).ok())
+            .and_then(|owner| preview::geometry(ui, owner).ok())
             .map(|(panel, work)| {
                 let [panel, work] = [panel, work].map(|r| {
                     Rect::new(

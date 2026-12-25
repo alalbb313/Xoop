@@ -44,6 +44,7 @@ pub enum TrayEvent {
     Rack,
     Clipboard((usize, usize)),
     Tool(crate::desktop::Action),
+    Shortcut(crate::desktop::Action),
 }
 
 // The HWND and CPUI run on the same thread. Reserve one extra slot for a
@@ -171,7 +172,7 @@ impl Tray {
             let count = pending
                 .iter()
                 .take(8)
-                .take_while(|e| matches!(e, TrayEvent::Tool(a) if *a != Action::Settings))
+                .take_while(|e| matches!(e, TrayEvent::Tool(a) | TrayEvent::Shortcut(a) if *a != Action::Settings))
                 .count()
                 .max(1);
             let events = pending.drain(..count).collect();
@@ -466,7 +467,7 @@ unsafe extern "system" fn subclass(
             }
             WM_HOTKEY => {
                 if let Some(action) = crate::desktop::hotkey(w) {
-                    emit(TrayEvent::Tool(action));
+                    emit(TrayEvent::Shortcut(action));
                     return 0;
                 }
             }
@@ -840,7 +841,7 @@ mod tests {
             assert_eq!(wakes.swap(0, Ordering::Relaxed), 1);
             assert_eq!(Tray::take_events(), [TrayEvent::Hide]);
             assert_eq!(wakes.swap(0, Ordering::Relaxed), 1);
-            assert_eq!(Tray::take_events(), [TrayEvent::Tool(capture); 2]);
+            assert_eq!(Tray::take_events(), [TrayEvent::Shortcut(capture); 2]);
             assert!(Tray::take_events().is_empty());
             // Alt+V has no native popup and still takes its target at dispatch.
             let clipboard = crate::desktop::Action::Clipboard;
@@ -848,7 +849,7 @@ mod tests {
                 .find(|&id| crate::desktop::hotkey(id) == Some(clipboard))
                 .unwrap();
             SendMessageW(hwnd, WM_HOTKEY, id, 0);
-            expect(TrayEvent::Tool(clipboard));
+            expect(TrayEvent::Shortcut(clipboard));
             assert_eq!(IsWindowVisible(hwnd), 0);
             Tray::set_capture_active(true);
             SendMessageW(hwnd, TRAY_EVENT, ID as usize, WM_LBUTTONUP as LPARAM);

@@ -265,6 +265,31 @@ impl Settings {
             .h(px(38.))
             .flex_none()
     }
+    pub(super) fn permission_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        ready: bool,
+        badge: Div,
+    ) -> Div {
+        self.row()
+            .id(id)
+            .pr(px(4.))
+            .justify_start()
+            .gap(px(7.))
+            .when(ready, |row| {
+                row.child(symbol(
+                    "checkmark.seal.fill",
+                    "M12 2l3 2 4 .5.6 4L22 12l-2.4 3.5-.6 4-4 .5-3 2-3-2-4-.5-.6-4L2 12l2.4-3.5.6-4L9 4z M8 12l3 3 5-6",
+                    0x31d158,
+                    14.,
+                ))
+            })
+            .child(label)
+            .child(div().flex_1())
+            .child(if ready { badge } else { self.pill(tr("请求…")) })
+    }
+
     pub(super) fn caption(&self, txt: impl Into<SharedString>) -> Div {
         div()
             .text_size(px(11.5))

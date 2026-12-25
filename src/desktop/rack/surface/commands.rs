@@ -1,6 +1,7 @@
 use super::*;
-use cpui::{DragOut, FileDialog, FileDialogOutcome};
+use cpui::{FileDialog, FileDialogOutcome};
 use frame::{Frame, Place};
+use history::DragOut;
 #[cfg(windows)]
 use windows_sys::Win32::UI::{
     Input::KeyboardAndMouse::GetDoubleClickTime,
@@ -426,7 +427,7 @@ impl Shelf {
                     #[cfg(windows)]
                     let delay = Duration::from_millis(unsafe { GetDoubleClickTime() } as u64 + 30);
                     #[cfg(unix)]
-                    let delay = Duration::from_millis(530);
+                    let delay = history::double_click_interval() + Duration::from_millis(30);
                     self.pending.copy = Some((id, now + delay));
                     ui.request_repaint_after(delay);
                 }
@@ -636,10 +637,10 @@ impl Shelf {
         if pressed {
             // CPUI registers the pointer origin on the initial press, with
             // the very same canvas response used at the vertical threshold.
-            let _ = ui.drag_out(&response, DragOut::default);
+            let _ = ui.drag_out(&response, cpui::DragOut::default);
         }
         if let Some(id) = self.pending.dragging {
-            if ui.drag_out(&response, DragOut::default).is_some() || !down {
+            if ui.drag_out(&response, cpui::DragOut::default).is_some() || !down {
                 self.pending.dragging = None;
                 if at.0 >= 0. && at.0 <= f.line.width && at.1 >= 0. && at.1 <= f.line.bottom {
                     self.slots.entry(id).or_default().shake(now);
@@ -715,7 +716,7 @@ impl Shelf {
             {
                 self.pending.dragging = Some(id);
                 pass_pointer(ui, true);
-                let _ = ui.drag_out(&response, || {
+                history::drag_out(ui, &response, || {
                     if let Part::Chip(i, _) = press.part
                         && let Some(c) = card.palette.get(i)
                     {

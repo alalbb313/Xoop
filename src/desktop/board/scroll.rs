@@ -310,9 +310,8 @@ impl Board {
         self.render(r)
     }
     pub(in crate::desktop) fn session_key(&mut self, a: Action) -> bool {
-        if self.primary == Tool::Record && self.selected.is_some() && a == Action::Video {
-            return self.video_command(Tool::Record);
-        }
+        // A selected recorder uses its configured Record binding. The
+        // global Video action must not revive a cleared or rebound shortcut.
         if self.primary != Tool::Long || self.selected.is_none() {
             return false;
         }

@@ -39,8 +39,8 @@ impl Action {
                 },
                 s.recording(),
             ),
-            Self::Mic => ('\u{e63b}', "录制麦克风", s.mic),
-            Self::Audio => ('\u{e644}', "录制系统声音", s.system),
+            Self::Mic => ('\u{e63b}', "录制麦克风", !s.gif && s.mic),
+            Self::Audio => ('\u{e644}', "录制系统声音", !s.gif && s.system),
             Self::Gif => (
                 match s.gif_format.extension() {
                     "png" => '\u{e6a5}',

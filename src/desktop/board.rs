@@ -1097,6 +1097,7 @@ pub(super) struct Board {
     remembered: Option<ToolStyle>,
     style_dirty: bool,
     selection_style: SelectionStyle,
+    capture_border: Color,
     selection_dirty: bool,
     hover: Option<Region>,
     hover_display: Option<(Rect, Instant)>,
@@ -1223,6 +1224,7 @@ impl Board {
             remembered: None,
             style_dirty: false,
             selection_style: SelectionStyle::default(),
+            capture_border: Color::hex(super::DEFAULT_CAPTURE_BORDER),
             selection_dirty: false,
             hover: None,
             hover_display: None,
@@ -1399,9 +1401,26 @@ impl Board {
         }
     }
 
+    // Apply to both new and open selections without resetting the active tool,
+    // edits, or the encoder settings frozen at the start of recording.
+    pub(super) fn configure_capture(&mut self, cfg: &super::ToolsConfig) {
+        self.auto_qr = cfg.auto_qr;
+        self.find_elements = cfg.find_elements;
+        self.configure_recording(cfg);
+        self.set_demo_effects(
+            cfg.demo_trail.min(3),
+            cfg.demo_click.min(3),
+            cfg.demo_color & 0xFF_FFFF,
+        );
+        self.configure_toolbar(cfg);
+    }
+
     pub(super) fn configure_toolbar(&mut self, cfg: &super::ToolsConfig) {
         use super::ToolbarKind::*;
+        self.sync_tool_memory(cfg);
         self.confirm_cancel = cfg.confirm_cancel;
+        // The selection outline is independent of remembered shadow and pen colors.
+        self.capture_border = Color::hex(cfg.capture_border_color & 0xFF_FFFF);
         let capture = cfg.bar_style(if self.demo { Demo } else { Capture });
         self.video_appearance = cfg.bar_style(Video);
         // Recording annotations inherit the same initial forms as capture.
@@ -1493,9 +1512,17 @@ impl Board {
         result
     }
 
-    fn render_until(&self, r: Region, limit: usize, filters: &mosaic::Cache) -> RgbaImage {
+    fn frame_crop(&self, r: Region) -> RgbaImage {
+        // A live recording normally covers this entire render. Avoid reading
+        // the frozen desktop just to overwrite it again with the current frame.
+        if let Some((area, bitmap)) = &self.media.frame
+            && *area == r
+            && bitmap.size() == (r.w, r.h)
+        {
+            return RgbaImage::from_raw(r.w, r.h, bitmap.rgba().to_vec())
+                .expect("recording bitmap matches its dimensions");
+        }
         let mut result = self.original_crop(r);
-        let stride = r.w as usize * 4;
         if let Some((area, bitmap)) = &self.media.frame {
             let left = area.x.max(r.x);
             let right = (area.x + area.w).min(r.x + r.w);
@@ -1509,6 +1536,12 @@ impl Board {
                 }
             }
         }
+        result
+    }
+
+    fn render_until(&self, r: Region, limit: usize, filters: &mosaic::Cache) -> RgbaImage {
+        let mut result = self.frame_crop(r);
+        let stride = r.w as usize * 4;
         if self.show_cursor
             && let Some((x, y, pixels)) = &self.cursor
         {
@@ -2491,10 +2524,11 @@ impl Board {
                 && self.tracking_drag();
             // Inside the live aperture Windows sends mouse moves directly to
             // the target. CPUI can still report the last point on the toolbar.
-            let live_scroll = self.scroll.as_ref().is_some_and(|s| s.active())
+            let live_desktop = (self.scroll.as_ref().is_some_and(|s| s.active())
+                || self.video_desktop_open())
                 && !input.pressed
                 && !input.released;
-            if !tracking && !live_scroll && !self.dock.through && input.pointer.is_some() {
+            if !tracking && !live_desktop && !self.dock.through && input.pointer.is_some() {
                 return input.pointer;
             }
             // F1 can also open the window before the first mouse message.
@@ -3130,6 +3164,7 @@ impl Board {
         }
         let selecting_background = interactive && self.demo && self.background_ui(ui);
         let size = ui.window_size();
+        self.apply_demo_edge(size);
         if size.0 < 1. || size.1 < 1. {
             return None;
         }
@@ -3224,6 +3259,13 @@ impl Board {
         } else {
             bar
         };
+        if self.primary == Tool::Record && !self.file {
+            self.sync_video_input(ui, view, &bar, pointer);
+        }
+        #[cfg(target_os = "linux")]
+        if self.primary != Tool::Record {
+            self.reset_recording_input();
+        }
         let (w, h) = size;
         ui.container(Style::stack().fill()).children(|ui| {
             if self.file {
@@ -3234,18 +3276,23 @@ impl Board {
             if self.demo && self.paint_background(ui, view) {
                 // A whiteboard or slide supplies its own backing layer.
             } else if self.live
-                || (cfg!(unix)
-                    && self.primary == Tool::Record
-                    && self.selected.is_some()
-                    && !self.file)
+                || self.live_video()
                 || (self.primary == Tool::Long && self.selected.is_some() && !self.file)
             {
-                // A zero-alpha layered window would pass clicks through to the
-                // desktop. Keep the crop adjustable until scrolling starts,
-                // with the real page visible both inside and outside the crop.
+                // Never replay captured pixels onto the live desktop. Give
+                // Win32 just enough alpha for the controls that accept input.
                 if cfg!(windows) || self.primary == Tool::Long {
-                    ui.canvas(w, h)
-                        .paint(|p| p.rect(r, Color::hex(0).alpha(1. / 255.)));
+                    ui.canvas(w, h).paint(|p| {
+                        let hit = Color::hex(0).alpha(1. / 255.);
+                        #[cfg(windows)]
+                        if self.video_desktop_open() {
+                            for control in self.video_controls(view, &bar) {
+                                p.rect(control, hit);
+                            }
+                            return;
+                        }
+                        p.rect(r, hit);
+                    });
                 }
             } else {
                 ui.container(Style::row().absolute().left(r.x).top(r.y).size(r.w, r.h))
@@ -3254,50 +3301,45 @@ impl Board {
                     });
             }
             #[cfg(windows)]
-            if let Some((area, frame)) = &self.media.frame
-                && self.selected == Some(*area)
-            {
-                let r = view.rect(*area);
-                ui.container(Style::row().absolute().left(r.x).top(r.y).size(r.w, r.h))
-                    .children(|ui| {
-                        ui.image(frame).size(r.w, r.h);
-                    });
-            }
-            if self.tool == Tool::Patina && !self.live {
-                self.preview_patina(ui, view);
+            let separate = self.video_surface_active();
+            #[cfg(not(windows))]
+            let separate = false;
+            if separate {
+                // Keep CPUI's input canvas for toolbar grabs and hover. Only
+                // the passive window paints the marks and samples effects.
+                ui.canvas(w, h).track_pointer().paint(|_| {});
+                self.info.set(None);
             } else {
-                self.watermark
-                    .preview(ui, self.full(), r, self.tool == Tool::Watermark);
-            }
-            let filtered = self.draw_filters(ui, view);
-            ui.container(Style::row().absolute().left(0.).top(0.).size(w, h))
-                .children(|ui| {
-                    let canvas = ui.canvas(w, h);
-                    let canvas = if interactive {
-                        canvas.track_pointer()
-                    } else {
-                        canvas.pointer_events_none()
-                    };
-                    let canvas = if interactive
-                        && (self.tool == Tool::Text
-                            || self.typography.serial.is_some()
-                            || self.watermark.focused())
-                    {
-                        canvas.ime()
-                    } else {
-                        canvas
-                    };
-                    canvas.paint(|p| {
-                        self.draw(p, view, filtered);
-                    });
-                });
-            self.draw_preview(ui, view);
-            if self.demo || self.primary == Tool::Record && self.selected.is_some() {
-                self.demo_fx(ui, view, &bar, pointer);
+                self.paint_annotations(ui, view, interactive);
+                if self.demo || self.primary == Tool::Record && self.selected.is_some() {
+                    self.demo_fx(ui, view, pointer);
+                }
             }
             let recording_video =
                 cfg!(target_os = "linux") && self.primary == Tool::Record && self.media.recording();
-            if !recording_video && (!self.demo || self.current() != Some(self.full())) {
+            #[cfg(target_os = "linux")]
+            {
+                if recording_video && let Some(area) = self.selected {
+                    // X11 captures the composited root. Keep the complete
+                    // stroke outside the movie, including at fractional DPI.
+                    let r = view.rect(area);
+                    let scale = self.dock.screen(size, false, r).scale;
+                    let extra = 2. * scale + view.scale.0.max(view.scale.1);
+                    selection::border(
+                        ui,
+                        r.inset(-extra, -extra),
+                        false,
+                        0.,
+                        false,
+                        scale,
+                        self.capture_border,
+                    );
+                    self.info.set(None);
+                }
+                self.paint_recording_keys(ui, view);
+            }
+            if !separate && !recording_video && (!self.demo || self.current() != Some(self.full()))
+            {
                 selection::draw(ui, self, view, pointer, bar.bounds());
                 if self.primary == Tool::Long
                     && self.drag.is_none()
@@ -3343,25 +3385,29 @@ impl Board {
                     self.layout_media(ui, &bar);
                 }
                 #[cfg(target_os = "linux")]
-                let paint_bar = !(recording_video
+                // X11 samples the composited root. Keep the controls usable
+                // on hover but hide the whole strip, including its panel,
+                // while recording the unobstructed desktop.
+                let paint_bar = !((recording_video || self.demo && self.live)
                     && self.media.hide_toolbar()
                     && self.drag.is_none()
-                    && self.selected.is_some_and(|region| {
-                        let overlap = bar.bounds().intersect(view.rect(region));
-                        overlap.w > 0. && overlap.h > 0.
-                    })
-                    && !pointer.is_some_and(|p| bar.contains(p)));
+                    && (self.demo
+                        || self.selected.is_some_and(|region| {
+                            let overlap = bar.bounds().intersect(view.rect(region));
+                            overlap.w > 0. && overlap.h > 0.
+                        }))
+                    && !pointer.is_some_and(|p| self.on_panel(p, size, &bar)));
                 #[cfg(not(target_os = "linux"))]
                 let paint_bar = true;
                 if paint_bar {
                     bar.paint(ui, self, pointer, reading);
-                }
-                if self.demo && !self.dock.hidden && !self.dock.collapsed {
-                    self.paint_board_panel(ui);
-                }
-                // The reader paints its confirmation after the OCR text layer.
-                if self.demo || self.media.confirm && !reading {
-                    self.media_paint(ui, pointer);
+                    if self.demo && !self.dock.hidden && !self.dock.collapsed {
+                        self.paint_board_panel(ui);
+                    }
+                    // The reader paints its confirmation after the OCR text layer.
+                    if self.demo || self.media.confirm && !reading {
+                        self.media_paint(ui, pointer);
+                    }
                 }
             }
             if interactive && !self.media.confirm && self.drag.is_none() {
@@ -3370,6 +3416,40 @@ impl Board {
             }
         });
         None
+    }
+
+    fn paint_annotations(&mut self, ui: &mut Ui<'_>, view: View, interactive: bool) {
+        let (w, h) = ui.window_size();
+        let r = view.bounds;
+        if self.tool == Tool::Patina && !self.live {
+            self.preview_patina(ui, view);
+        } else {
+            self.watermark
+                .preview(ui, self.full(), r, self.tool == Tool::Watermark);
+        }
+        let filtered = self.draw_filters(ui, view);
+        ui.container(Style::row().absolute().left(0.).top(0.).size(w, h))
+            .children(|ui| {
+                let canvas = ui.canvas(w, h);
+                let canvas = if interactive {
+                    canvas.track_pointer()
+                } else {
+                    canvas.pointer_events_none()
+                };
+                let canvas = if interactive
+                    && (self.tool == Tool::Text
+                        || self.typography.serial.is_some()
+                        || self.watermark.focused())
+                {
+                    canvas.ime()
+                } else {
+                    canvas
+                };
+                canvas.paint(|p| {
+                    self.draw(p, view, filtered);
+                });
+            });
+        self.draw_preview(ui, view);
     }
 
     fn draw(&self, p: &mut Painter<'_>, view: View, filtered: bool) {
@@ -4564,6 +4644,38 @@ mod tests {
         };
         assert_eq!(image.dimensions(), (120, 36_000));
         assert_eq!(image[(119, 35_999)], Rgba([1, 2, 3, 255]));
+    }
+
+    #[test]
+    fn selecting_video_clears_the_frozen_desktop_and_never_replays_sampled_pixels() {
+        let mut app = Harness(board(Action::Video), None);
+        let mut target = cpui::Offscreen::new_transparent(800., 600., 1.).unwrap();
+        let mut ctx = cpui::Context::new(cpui::Theme::dark());
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(target.snapshot().pixels[200 * 800 + 200] >> 24, 255);
+        let crop = Region {
+            x: 100,
+            y: 120,
+            w: 360,
+            h: 220,
+        };
+        app.0.select(crop);
+        let sample = RgbaImage::from_pixel(crop.w, crop.h, Rgba([200, 30, 70, 255]));
+        app.0.media.frame = Some((
+            crop,
+            Bitmap::from_rgba(crop.w, crop.h, sample.clone().into_raw()).unwrap(),
+        ));
+        for through in [false, true, false] {
+            app.0.dock.through = through;
+            ctx.frame(&mut target, &mut app);
+            let image = target.snapshot();
+            // The encoder sees the frame. The composited board must not
+            // duplicate it inside the selection or freeze the area outside.
+            assert_eq!(app.0.frame_crop(crop), sample);
+            for x in [50, 200, 600] {
+                assert!(image.pixels[200 * 800 + x] >> 24 <= 1);
+            }
+        }
     }
 
     #[test]

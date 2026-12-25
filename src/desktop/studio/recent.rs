@@ -36,18 +36,13 @@ impl Trail {
         history: &Recent,
         cfg: &crate::desktop::ToolsConfig,
     ) -> bool {
+        let mut fresh = false;
         if back {
             let page = if let Some(page) = self.older.pop() {
                 page
             } else if let Some(row) = history.0.get(self.newer.len()) {
-                let mut page = Board::from_recall(row.image.clone());
-                page.configure_toolbar(cfg);
-                page.auto_qr = cfg.auto_qr;
-                if cfg.remember_tool_style {
-                    page.restore_tool_style(cfg.tool_style);
-                }
-                page.configure_initial();
-                page
+                fresh = true;
+                Board::from_recall(row.image.clone())
             } else {
                 return false;
             };
@@ -56,6 +51,15 @@ impl Trail {
             self.older.push(std::mem::replace(current, page));
         } else {
             return false;
+        }
+        // A cached page may have missed changes while another page was open.
+        // Refresh live preferences but keep its current tool and edits.
+        current.configure_capture(cfg);
+        if fresh {
+            if cfg.remember_tool_style {
+                current.restore_tool_style(cfg.tool_style);
+            }
+            current.configure_initial();
         }
         true
     }
@@ -255,14 +259,19 @@ mod tests {
         .unwrap();
         current.preselect([-80, 30, 50, 45]);
         let mut trail = Trail::default();
-        let cfg = Default::default();
+        let mut cfg = crate::desktop::ToolsConfig::default();
         assert!(trail.navigate(&mut current, true, &history, &cfg));
         current.preselect([10, 10, 20, 20]);
         assert!(trail.navigate(&mut current, true, &history, &cfg));
         assert!(!trail.navigate(&mut current, true, &history, &cfg));
         assert_eq!(current.pin_selection().unwrap().dimensions(), (80, 60));
+        cfg.auto_qr = !cfg.auto_qr;
         assert!(trail.navigate(&mut current, false, &history, &cfg));
+        assert_eq!(current.auto_qr, cfg.auto_qr);
         assert_eq!(current.pin_selection().unwrap().dimensions(), (20, 20));
+        assert!(trail.navigate(&mut current, true, &history, &cfg));
+        assert_eq!(current.auto_qr, cfg.auto_qr);
+        assert_eq!(current.pin_selection().unwrap().dimensions(), (80, 60));
         trail.reset(Some(&mut current));
         assert_eq!(current.screen_rect(), Some([-80, 30, 50, 45]));
         assert!(!trail.browsing());

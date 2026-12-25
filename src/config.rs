@@ -1444,6 +1444,8 @@ mod tests {
         tools.translation = Some((0, 1));
         tools.translation_provider = 4;
         tools.demo_magnifier = true;
+        tools.capture_border_color = 0xff00cc;
+        tools.demo_color = 0x020405;
         tools.video_hardware = false;
         tools.hotkeys.fill(None);
         tools.demo_hotkeys.fill(None);

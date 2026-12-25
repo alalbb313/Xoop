@@ -50,8 +50,8 @@ fn settings_window() -> Option<Retained<NSWindow>> {
     HOST.with_borrow(|host| host.as_ref().map(|h| h.target.ivars().clone()))
 }
 
-// AppKit and CPUI track visibility independently. Order the window in/out
-// immediately, then suspend or resume CPUI drawing on its next update.
+// Route requests to reopen through the capture guard before ordering MAIN
+// front. A close still orders it out immediately.
 fn set_visibility(visible: bool) {
     VISIBILITY.set(Some(visible));
     HOST.with_borrow(|h| {
@@ -99,7 +99,6 @@ pub(super) fn show_settings() {
         window.deminiaturize(None);
     }
     window.makeKeyAndOrderFront(None);
-    set_visibility(true);
 }
 
 pub(super) fn close_settings(show_dock: bool) {
@@ -216,7 +215,7 @@ define_class!(
         }
         #[unsafe(method(openXoopSettings:))]
         fn settings(&self,_sender:&NSMenuItem){
-            show_settings();
+            set_visibility(true);
         }
         #[unsafe(method(runXoopTool:))]
         fn tool(&self,sender:&NSMenuItem) {
@@ -228,7 +227,7 @@ define_class!(
         #[unsafe(method(checkXoopUpdates:))]
         fn updates(&self,_sender:&NSMenuItem){
             CHECK_PENDING.set(true);
-            show_settings();
+            set_visibility(true);
         }
         // A direct terminate: action gives only this row an automatic icon
         // on newer macOS, reserving an icon column across the whole menu.

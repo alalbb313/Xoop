@@ -22,27 +22,32 @@ pub(super) fn monitors() -> Vec<[i32; 4]> {
 }
 
 pub(in crate::desktop::capture) fn top_level_frames() -> Vec<WindowHit> {
-    crate::platform::windows()
+    frames(None)
+}
+
+pub(in crate::desktop) fn live_hit(x: i32, y: i32) -> Option<WindowHit> {
+    frames(Some((x, y))).into_iter().next()
+}
+
+fn frames(at: Option<(i32, i32)>) -> Vec<WindowHit> {
+    crate::platform::screenshot_windows(at)
         .unwrap_or_default()
         .into_iter()
-        .map(|target| {
-            let r = target.frame;
-            WindowHit {
-                frame: (
-                    r.x as i32,
-                    r.y as i32,
-                    (r.x + r.w) as i32,
-                    (r.y + r.h) as i32,
-                ),
-                hwnd: target.id as u32 as usize,
-                pid: (target.id >> 32) as u32,
-            }
+        .map(|(win, pid, r)| WindowHit {
+            frame: (
+                r.x as i32,
+                r.y as i32,
+                (r.x + r.w) as i32,
+                (r.y + r.h) as i32,
+            ),
+            hwnd: win as usize,
+            pid,
         })
         .collect()
 }
 
 pub(super) fn focused() -> Option<[i32; 4]> {
-    let r = crate::platform::capture(false).ok()?.frame;
+    let r = crate::platform::focused_screenshot().ok()?;
     Some([r.x as i32, r.y as i32, r.w as i32, r.h as i32])
 }
 

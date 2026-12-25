@@ -72,17 +72,26 @@ impl Inline {
             self.done = true;
             return;
         }
-        self.missing = services::missing(self.provider, route, &text);
-        if self.missing == 0 {
+        let changed = self.update_service(services::selected(), route, &text);
+        if !changed && self.missing == 0 {
             self.launch(text, wake);
         }
+    }
+
+    // Re-evaluate the install/retry action when switching services during
+    // OCR. Do not send the crop to a newly selected service without a click.
+    fn update_service(&mut self, provider: u8, route: Route, text: &str) -> bool {
+        let changed = self.provider != provider;
+        self.provider = provider;
+        self.missing = services::missing(provider, route, text);
+        self.error = None;
+        changed
     }
 
     fn launch(&mut self, text: String, wake: cpui::Waker) {
         let Some(route) = self.route else { return };
         if online::missing_credentials(self.provider) {
             self.error = Some("请先配置翻译服务");
-            self.done = true;
             return;
         }
         self.job = Job::launch(self.provider, route, text, self.missing != 0, wake).ok();
@@ -120,7 +129,11 @@ impl Inline {
                     self.missing = services::missing(self.provider, route, "");
                 }
                 if self.provider == 0 && err.is::<engine::NeedsRepair>() {
+                    // The native runtime may have installed correctly but
+                    // need a second package for this host. Ask before fetching.
                     self.missing = self.missing.max(1);
+                    self.error = None;
+                    return None;
                 }
                 self.error = Some(if err.is::<engine::NeedsNode>() {
                     "Node.js ≥ 18"
@@ -165,6 +178,13 @@ impl Inline {
         text: impl FnOnce() -> String,
     ) {
         let Some(route) = self.route else { return };
+        let selected = services::selected();
+        if !self.done && self.job.is_none() && self.provider != selected {
+            self.update_service(selected, route, &text());
+            ui.waker().wake();
+            ui.request_repaint();
+            return;
+        }
         let Some(bounds) = self.prompt(ui.window_size(), area, bar) else {
             return;
         };
@@ -247,6 +267,37 @@ mod tests {
         for old in [None, Some((1, 1)), Some((usize::MAX, 0))] {
             assert_eq!(direction("Hello!", old), initial("Hello!"));
         }
+    }
+
+    #[test]
+    fn switching_service_discards_previous_download_and_requires_an_explicit_retry() {
+        let mut task = Inline::new(Some((0, 1)));
+        task.provider = 0;
+        task.route = Some(Route(0, 1));
+        task.missing = 42000;
+        task.error = Some("下载失败");
+        assert!(task.update_service(3, Route(0, 1), "Hello"));
+        assert_eq!(task.provider, 3);
+        assert_eq!(task.missing, 0);
+        assert!(task.error.is_none());
+        assert!(!task.running() && !task.done);
+    }
+
+    #[test]
+    fn a_missing_fallback_prompts_instead_of_reporting_a_failed_download() {
+        let mut task = Inline::new(Some((0, 1)));
+        task.provider = 0;
+        task.route = Some(Route(0, 1));
+        let (tx, recv) = mpsc::channel();
+        task.job = Some(Job {
+            stop: Arc::new(AtomicBool::new(false)),
+            recv,
+            install: true,
+        });
+        tx.send(Err(engine::NeedsRepair.into())).unwrap();
+        assert!(task.poll().is_none());
+        assert!(task.error.is_none() && !task.running() && !task.done);
+        assert!(task.missing > 0);
     }
 
     #[test]

@@ -11,6 +11,8 @@ mod native;
 #[path = "unix/apple.rs"]
 mod native;
 
+#[cfg(target_os = "linux")]
+pub(in crate::desktop) use native::live_hit;
 #[cfg(target_os = "macos")]
 pub(super) use native::system_audio::SystemAudio;
 pub(super) use native::top_level_frames;
@@ -90,25 +92,26 @@ pub(super) fn system_read(
     image: &RgbaImage,
     mode: orientation::Mode,
     regions: Option<&mut Vec<Option<OcrRegion>>>,
-    preference: u8,
+    options: super::OcrOptions,
 ) -> Result<String> {
+    let tesseract = crate::desktop::runtime::tesseract::reader(
+        mode == orientation::Mode::Capture,
+        options.locale,
+    );
     let (text, mapped) = orientation::read_mapped(image, 6144, mode, |gray, projection| {
         let mut lines = Vec::new();
         let mut boxes = Vec::new();
-        let tesseract = || {
-            crate::desktop::runtime::tesseract::recognize(gray, mode == orientation::Mode::Capture)
-        };
         #[cfg(target_os = "macos")]
-        let recognized = if preference == 4 {
-            tesseract()?
+        let recognized = if options.preference == 4 {
+            tesseract(gray)?
+        } else if options.preference == 0 && !native::supports_language(options.locale) {
+            // Only Auto may select another engine. Passive reads never fetch.
+            tesseract(gray).or_else(|_| native::recognize(gray, options.locale))?
         } else {
-            native::recognize(gray)?
+            native::recognize(gray, options.locale)?
         };
         #[cfg(target_os = "linux")]
-        let recognized = {
-            let _ = preference;
-            tesseract()?
-        };
+        let recognized = tesseract(gray)?;
         for (text, rect) in recognized {
             let part = text.trim();
             if part.is_empty() {
@@ -162,7 +165,10 @@ mod tests {
             &pixels,
             super::orientation::Mode::AutoPin,
             Some(&mut regions),
-            1,
+            super::super::OcrOptions {
+                preference: 1,
+                locale: "en",
+            },
         )
         .unwrap();
         assert_eq!(

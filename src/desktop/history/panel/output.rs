@@ -4,6 +4,8 @@
 use super::delivery::{self, Target};
 use super::*;
 
+const LINE_BREAK: &str = if cfg!(windows) { "\r\n" } else { "\n" };
+
 #[derive(Clone)]
 pub(super) struct Part {
     pub format: u16,
@@ -30,7 +32,7 @@ impl Part {
 
     fn string(&self) -> Result<String> {
         if self.format == CF_HDROP {
-            return Ok(decode_files(&self.data).context("files")?.join("\r\n"));
+            return Ok(decode_files(&self.data).context("files")?.join(LINE_BREAK));
         }
         ensure!(self.format == CF_UNICODETEXT);
         let mut units = words(&self.data);
@@ -44,6 +46,12 @@ pub(super) struct Batch {
     pub html: Option<Vec<u8>>,
 }
 
+#[cfg(unix)]
+pub(super) enum Payload<'a> {
+    Native(Content),
+    Html(&'a str, Option<String>),
+}
+
 impl Batch {
     fn one(part: Part) -> Self {
         let html = part.rich.as_ref().map(|doc| html_block(&doc.fragment));
@@ -51,6 +59,32 @@ impl Batch {
             parts: vec![part],
             html,
         }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn payload(&self) -> Result<Payload<'_>> {
+        let part = self.parts.first().context("clipboard data")?;
+        // A merged image-only batch keeps just its first bitmap for Windows'
+        // DIB fallback. Only the HTML contains every image, including when
+        // pasting a previously merged entry from history.
+        if let Some(html) = &self.html
+            && matches!(part.format, CF_UNICODETEXT | CF_DIBV5)
+        {
+            let fragment = rich::fragment(html).context("clipboard HTML")?;
+            let text = (part.format == CF_UNICODETEXT)
+                .then(|| part.string())
+                .transpose()?;
+            return Ok(Payload::Html(fragment, text));
+        }
+        let raw = match part.format {
+            CF_UNICODETEXT => Raw::Text(part.data.to_vec()),
+            CF_DIBV5 => Raw::Dib(part.data.to_vec()),
+            CF_HDROP => Raw::Files(part.data.to_vec()),
+            _ => anyhow::bail!("clipboard data"),
+        };
+        Ok(Payload::Native(
+            Content::decode(raw).context("clipboard data")?,
+        ))
     }
 }
 
@@ -123,7 +157,7 @@ fn merge(parts: Vec<Part>) -> Result<Batch> {
             html.push_str(&doc.fragment);
             if part.format == CF_UNICODETEXT {
                 if !text.is_empty() {
-                    text.push_str("\r\n");
+                    text.push_str(LINE_BREAK);
                 }
                 text.push_str(&part.string()?);
                 ensure!(text.len() <= 4 << 20);
@@ -141,7 +175,7 @@ fn merge(parts: Vec<Part>) -> Result<Batch> {
         } else {
             let value = part.string()?;
             if !text.is_empty() {
-                text.push_str("\r\n");
+                text.push_str(LINE_BREAK);
             }
             text.push_str(&value);
             ensure!(text.len() <= 4 << 20);
@@ -293,7 +327,14 @@ mod tests {
         .unwrap();
         assert_eq!(out.parts.len(), 1);
         assert!(out.html.is_none());
-        assert_eq!(out.parts[0].string().unwrap(), "先\r\n第二\r\nlast");
+        assert_eq!(
+            out.parts[0].string().unwrap(),
+            if cfg!(windows) {
+                "先\r\n第二\r\nlast"
+            } else {
+                "先\n第二\nlast"
+            }
+        );
         let out = merge(vec![file("C:\\b"), file("D:\\a")]).unwrap();
         assert_eq!(out.parts[0].format, CF_HDROP);
         assert_eq!(
@@ -312,7 +353,14 @@ mod tests {
             Part::text("二"),
         ])
         .unwrap();
-        assert_eq!(out.parts[0].string().unwrap(), "一<test>&\r\n二");
+        assert_eq!(
+            out.parts[0].string().unwrap(),
+            if cfg!(windows) {
+                "一<test>&\r\n二"
+            } else {
+                "一<test>&\n二"
+            }
+        );
         assert_eq!(out.parts[1].data, item.data);
         let html = String::from_utf8(out.html.unwrap()).unwrap();
         let offsets: Vec<usize> = html
@@ -327,5 +375,22 @@ mod tests {
         assert!(fragment.find("一&lt;test&gt;&amp;").unwrap() < img);
         assert!(fragment.find("二").unwrap() > img);
         assert_eq!(offsets[1] + 1, html.len());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn image_only_merge_delivers_all_images_but_single_paste_stays_native() {
+        let image = RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]));
+        let item = Item::from_content(1, &Content::Image(image));
+        let part = Part::entry(&item);
+        assert!(matches!(
+            Batch::one(part.clone()).payload().unwrap(),
+            Payload::Native(Content::Image(_))
+        ));
+        let out = merge(vec![part.clone(), part]).unwrap();
+        let Payload::Html(html, None) = out.payload().unwrap() else {
+            panic!("expected all images in one rich selection")
+        };
+        assert_eq!(html.matches("data:image/png;base64,").count(), 2);
     }
 }

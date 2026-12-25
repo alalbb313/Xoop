@@ -320,9 +320,24 @@ impl Placement {
     }
     fn options(self, owner: Window) -> Options {
         let rect = self.frame;
+        #[cfg(target_os = "linux")]
+        let (x, y) = {
+            let r = crate::platform::refresh::initial_frame(
+                crate::layout::Rect::new(
+                    rect.x as f32,
+                    rect.y as f32,
+                    rect.w as f32,
+                    rect.h as f32,
+                ),
+                self.dpi,
+            );
+            (r.x, r.y)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (x, y) = (rect.x as f32 / self.dpi, rect.y as f32 / self.dpi);
         Options::new(tr("贴图"))
             .parent(owner)
-            .position(rect.x as f32 / self.dpi, rect.y as f32 / self.dpi)
+            .position(x, y)
             .size(rect.w as f32 / self.dpi, rect.h as f32 / self.dpi)
             .min_size(1., 1.)
             .decorations(false)

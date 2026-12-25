@@ -35,6 +35,9 @@ impl Settings {
         let reset = self
             .button("reset-capture-toolbar", tr("重置"), cx, move |s, cx| {
                 *s.cfg.tools.bar_style_mut(kind) = kind.defaults();
+                if matches!(kind, ToolbarKind::Capture | ToolbarKind::Demo) {
+                    s.cfg.tools.remembered_style_mut(demo).reset_tools();
+                }
                 s.ui.tools.initial_form = None;
                 s.save(cx)
             })
@@ -278,7 +281,11 @@ impl Settings {
     fn initial_editor(&self, config: ToolbarStyle, demo: bool, cx: &mut Cx) -> Div {
         let kind = self.ui.tools.toolbar_kind;
         let defaults = config.initial;
-        let picked = self.ui.tools.initial_tool;
+        let picked = self
+            .ui
+            .tools
+            .initial_tool
+            .filter(|t| t.slot(demo).is_some());
         let dark = self.cfg.dark;
         let mut bar = center().gap(px(2.));
         let mut tools = Property::ALL;
@@ -287,7 +294,7 @@ impl Settings {
                 .and_then(|id| config.order().iter().position(|&i| i == id))
                 .unwrap_or(100)
         });
-        for t in tools {
+        for t in tools.into_iter().filter(|t| t.slot(demo).is_some()) {
             let on = picked == Some(t);
             let f = defaults.form(t);
             bar = bar.child(
@@ -378,6 +385,9 @@ impl Settings {
                     .drag_over(self.accent().alpha(0.25))
                     .on_drop(cx.listener(move |s, source: &FormDrag, _, cx| {
                         if source.0 == tool && source.1 != i {
+                            if source.1 == 0 || i == 0 {
+                                s.cfg.tools.remembered_style_mut(demo).forget_form(tool);
+                            }
                             s.cfg
                                 .tools
                                 .bar_style_mut(kind)
@@ -444,6 +454,10 @@ impl Settings {
                             .w(41);
                         if value != old {
                             let _ = owner.update(&mut c, |s, cx| {
+                                s.cfg
+                                    .tools
+                                    .remembered_style_mut(demo)
+                                    .forget_value(tool, key);
                                 s.cfg.tools.bar_style_mut(kind).initial.set(key, value);
                                 s.save(cx)
                             });

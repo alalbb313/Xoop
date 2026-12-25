@@ -5,18 +5,18 @@ use crate::desktop::artifact::{locked, verify};
 use anyhow::{Context, Result, ensure};
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
 use std::{
     ffi::{CStr, CString, c_char, c_void},
     fs::{self, File},
-    io::{self, Read, Seek, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
 };
+#[cfg(windows)]
+use std::{io::Seek, os::windows::ffi::OsStrExt};
 use tempfile::NamedTempFile;
 #[cfg(windows)]
 use windows_sys::Win32::{
@@ -27,7 +27,7 @@ use windows_sys::Win32::{
     },
 };
 
-#[cfg(any(target_os = "linux", all(windows, not(target_arch = "x86_64"))))]
+#[cfg(any(unix, all(windows, not(target_arch = "x86_64"))))]
 mod compat;
 
 const PACKAGE: &str = "https://api.nuget.org/v3-flatcontainer/bergamottranslatorsharp/0.5.1/bergamottranslatorsharp.0.5.1.nupkg";
@@ -37,11 +37,20 @@ const PACKAGE_HASH: &str = "c4a814ac48ccd998b057e19cf640d1bc40881d378d4232b3ab20
 // Use the existing verified WebAssembly backend on those targets.
 enum Backend {
     Native(&'static str, &'static str, u64, &'static str),
-    #[cfg(any(target_os = "linux", all(windows, not(target_arch = "x86_64"))))]
+    #[cfg(any(unix, all(windows, not(target_arch = "x86_64"))))]
     Portable,
 }
 
+// A compatible glibc version does not guarantee that the host provides
+// libstdc++ or that the dynamic loader will accept the verified library.
+#[cfg(unix)]
+static NATIVE_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
+
 fn backend() -> Backend {
+    #[cfg(unix)]
+    if NATIVE_UNAVAILABLE.load(Ordering::Acquire) {
+        return Backend::Portable;
+    }
     #[cfg(target_os = "linux")]
     if compat::required() {
         return Backend::Portable;
@@ -77,9 +86,9 @@ fn backend() -> Backend {
             12_702_600,
             "a0619f6193d4db42c5b01da728ed8216b5faf040671d6f39bdcc533376bca4b4",
         ),
-        #[cfg(any(target_os = "linux", all(windows, not(target_arch = "x86_64"))))]
+        #[cfg(any(unix, all(windows, not(target_arch = "x86_64"))))]
         _ => Backend::Portable,
-        #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
+        #[cfg(all(windows, target_arch = "x86_64"))]
         _ => unreachable!("unsupported translation target"),
     }
 }
@@ -89,9 +98,11 @@ const GCS: &str =
 const CONFIG: &str = "config.intgemm8bitalpha.yml";
 
 fn root() -> Result<PathBuf> {
-    Ok(crate::config::Config::path()?
-        .with_file_name("translation")
-        .join("0.5.1"))
+    #[cfg(unix)]
+    let dir = crate::desktop::artifact::directory("translation")?;
+    #[cfg(windows)]
+    let dir = crate::config::Config::path()?.with_file_name("translation");
+    Ok(dir.join("0.5.1"))
 }
 
 // A UI hint only. The worker verifies every actual input, including assets
@@ -112,7 +123,7 @@ pub(super) fn missing(route: Route) -> u64 {
                 PACKAGE_BYTES
             }
         }
-        #[cfg(any(target_os = "linux", all(windows, not(target_arch = "x86_64"))))]
+        #[cfg(any(unix, all(windows, not(target_arch = "x86_64"))))]
         Backend::Portable => compat::missing(&dir),
     };
     for pair in route.pairs() {
@@ -138,6 +149,12 @@ fn verified_previous(path: &Path, model: &Asset) -> Option<File> {
     verify(locked(path).ok()?, previous.bytes, &previous.sha256).ok()
 }
 
+#[cfg(unix)]
+fn download(dir: &Path, url: &str, bytes: u64, stop: &AtomicBool) -> Result<File> {
+    crate::desktop::runtime::download_with_cancel(dir, url, bytes, Some(stop))
+}
+
+#[cfg(windows)]
 fn download(dir: &Path, url: &str, bytes: u64, stop: &AtomicBool) -> Result<File> {
     ensure!(!stop.load(Ordering::Relaxed));
     let mut file = tempfile::tempfile_in(dir)?;
@@ -221,7 +238,7 @@ pub(super) fn run(route: Route, text: &str, install: bool, stop: &AtomicBool) ->
                 Ok(())
             })?
         }
-        #[cfg(any(target_os = "linux", all(windows, not(target_arch = "x86_64"))))]
+        #[cfg(any(unix, all(windows, not(target_arch = "x86_64"))))]
         Backend::Portable => compat::prepare(&dir, install, stop)?,
     };
     let mut held = Vec::new();
@@ -258,7 +275,7 @@ pub(super) fn run(route: Route, text: &str, install: bool, stop: &AtomicBool) ->
         configs.push(CString::new(path.to_str().context("model path")?)?);
     }
     ensure!(!stop.load(Ordering::Relaxed));
-    #[cfg(any(target_os = "linux", all(windows, not(target_arch = "x86_64"))))]
+    #[cfg(any(unix, all(windows, not(target_arch = "x86_64"))))]
     if matches!(backend, Backend::Portable) {
         return compat::run(&dir, route, module, text, install, stop);
     }
@@ -284,6 +301,15 @@ pub(super) fn run(route: Route, text: &str, install: bool, stop: &AtomicBool) ->
     // Keep the verified descriptor or Windows lock through dlclose/FreeLibrary.
     let result = translate(&library, configs, text, stop);
     drop(module);
+    #[cfg(unix)]
+    if result.as_ref().is_err_and(|e| e.is::<libloading::Error>()) && !stop.load(Ordering::Relaxed)
+    {
+        NATIVE_UNAVAILABLE.store(true, Ordering::Release);
+        // Reuse cached WASM immediately, but require a new confirmation for
+        // any additional downloads. Never send offline input to a provider.
+        let package = compat::prepare(&dir, false, stop)?;
+        return compat::run(&dir, route, package, text, false, stop);
+    }
     result
 }
 
@@ -372,6 +398,24 @@ mod tests {
     }
 
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn only_a_loader_failure_can_trigger_the_portable_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let attempt = |text| {
+            translate(
+                &dir.path().join("unavailable"),
+                vec![CString::new("config").unwrap()],
+                text,
+                &AtomicBool::new(false),
+            )
+            .unwrap_err()
+        };
+        assert!(attempt("test").is::<libloading::Error>());
+        assert!(!attempt("bad\0text").is::<libloading::Error>());
+        assert!(compat::prepare(dir.path(), false, &AtomicBool::new(false)).is_err());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
     #[test]
     fn previous_model_is_verified_even_if_the_size_matches() {
         let dir = tempfile::tempdir().unwrap();

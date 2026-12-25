@@ -88,7 +88,6 @@ pub(crate) fn node(allow_download: bool) -> Result<Command> {
 
 // The settings UI only estimates bytes. Version and integrity checks belong
 // to the worker, which can still request repair for a stale installation.
-#[cfg(target_os = "linux")]
 pub(crate) fn missing_bytes() -> u64 {
     let Some(pkg) = package() else {
         return 0;

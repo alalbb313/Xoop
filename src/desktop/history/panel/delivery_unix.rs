@@ -1,8 +1,20 @@
 //! Deliver only to the same application window captured before opening the panel.
-use super::{output::Batch, *};
+use super::{
+    output::{Batch, Payload},
+    *,
+};
 use crate::platform;
 pub(super) fn sequence() -> u32 {
     unix::sequence()
+}
+
+fn idle() -> bool {
+    let held = platform::recording_keys();
+    ![0x10, 0x11, 0x12, 0x5b, 0x5c, 0x56]
+        .into_iter()
+        .any(|key| crate::desktop::unix::pressed(key, &held))
+        && platform::desktop_pointer()
+            .is_some_and(|(_, _, left, right, middle)| !left && !right && !middle)
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Target {
@@ -11,70 +23,48 @@ pub(super) struct Target {
 }
 impl Target {
     pub fn from_history(history: &History) -> Option<Self> {
-        let id = history.paste_target as u64;
+        let id = super::super::join_target(history.paste_target, history.paste_focus);
         if id == 0 {
             return None;
         }
-        let selected = platform::windows()
-            .ok()?
-            .into_iter()
-            .find(|t| platform::public_id(t) == id)?;
-        Some(Self {
+        let selected = PASTE_TARGET.with_borrow(Clone::clone)?;
+        (platform::public_id(&selected) == id).then_some(Self {
             id,
             identity: selected.id,
         })
     }
-    fn live(self) -> Option<platform::Target> {
-        platform::windows()
-            .ok()?
-            .into_iter()
-            .find(|t| t.id == self.identity && platform::public_id(t) == self.id)
+    fn live(self, action: impl FnOnce(&platform::Target) -> bool) -> bool {
+        // AppKit activation can re-enter the event loop. Hold a reference
+        // to the target, but release the thread-local borrow before focusing.
+        PASTE_TARGET.with_borrow(Clone::clone).is_some_and(|t| {
+            t.id == self.identity
+                && platform::public_id(&t) == self.id
+                && platform::current_frame(&t).is_ok()
+                && action(&t)
+        })
     }
     pub fn ready(self, owner: usize) -> bool {
-        owner != 0 && panel_active(owner) && self.live().is_some()
+        owner != 0 && panel_active(owner) && self.live(|_| true)
     }
     pub fn refocus(self, owner: usize) -> bool {
-        owner != 0
-            && panel_active(owner)
-            && self.live().is_some_and(|t| platform::focus(&t).is_ok())
+        owner != 0 && panel_active(owner) && self.live(|t| platform::focus(t).is_ok())
     }
     pub fn restoring(self, owner: usize) -> bool {
         panel_active(owner)
     }
     pub fn focused(self) -> bool {
-        platform::capture(false)
+        platform::foreground_target()
             .is_ok_and(|t| t.id == self.identity && platform::public_id(&t) == self.id)
     }
     pub fn send(self, owner: usize, previous: u32, batch: &Batch) -> Result<Option<u32>> {
-        let part = batch.parts.first().context("clipboard data")?;
-        let data = match part.format {
-            CF_UNICODETEXT => Content::decode(Raw::Text(part.data.to_vec())),
-            CF_DIBV5 => Content::decode(Raw::Dib(part.data.to_vec())),
-            CF_HDROP => Content::decode(Raw::Files(part.data.to_vec())),
-            _ => None,
-        }
-        .context("clipboard data")?;
-        ensure!(owner != 0 && sequence() == previous && self.focused());
-        ensure!(
-            ![0x10, 0x11, 0x12, 0x5b, 0x5c, 0x56]
-                .into_iter()
-                .any(crate::desktop::key_down)
-        );
-        if let Some(html) = &batch.html
-            && let Content::Text(text) = &data
-        {
-            let raw = std::str::from_utf8(html)?.trim_end_matches('\0');
-            let fragment = raw
-                .split_once("<!--StartFragment-->")
-                .and_then(|(_, s)| s.split_once("<!--EndFragment-->"))
-                .context("clipboard HTML")?
-                .0;
-            unix::copy_html(fragment, text)?;
-        } else {
-            copy_content(owner, &data)?;
+        let payload = batch.payload()?;
+        ensure!(owner != 0 && sequence() == previous && idle() && self.focused());
+        match payload {
+            Payload::Html(fragment, text) => unix::copy_html(fragment, text.as_deref())?,
+            Payload::Native(data) => copy_content(owner, &data)?,
         }
         let (written, owned) = unix::last_write();
-        ensure!(owned && self.focused());
+        ensure!(owned && written != previous && idle() && self.focused() && sequence() == written);
         paste()?;
         Ok(Some(written))
     }

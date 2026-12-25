@@ -133,8 +133,14 @@ impl OptionRow {
         let names = |items: &[&str]| items.iter().map(|name| tr(name).to_owned()).collect();
         match self {
             Finish => (
-                cfg.on_finish as usize,
-                super::Finish::ALL.map(|v| v.label().to_owned()).to_vec(),
+                super::Finish::ALL
+                    .iter()
+                    .position(|&v| v == cfg.on_finish.supported())
+                    .unwrap(),
+                super::Finish::ALL
+                    .iter()
+                    .map(|v| v.label().to_owned())
+                    .collect(),
             ),
             OcrLayout => (
                 usize::from(cfg.ocr_reflow),

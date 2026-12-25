@@ -1,8 +1,8 @@
 //! WinPin keeps selection and hover controls above the image in an owned
 //! transparent window. The owner handles hit testing so a drag can cross
 //! from text to bare pixels without switching capture or keyboard focus.
+use super::{Behavior, Frame, PinText, Pins, panel};
 use super::{Duration, Instant, Key, Payload, Pin, Point, Shortcut, Ui, View, history, tr};
-use super::{Frame, Pins, panel};
 use crate::desktop::{
     capture,
     studio::reader::lines::{Caret, Document},
@@ -15,7 +15,9 @@ const HINT: &str = "识别完成，文字可直接拖选复制，图片保持原
 
 #[derive(Default)]
 pub(super) struct Layer {
-    pub auto: bool,
+    queued: bool,
+    on_pin: bool,
+    copy_on_open: Option<String>,
     pending: Option<Receiver<Result<Document>>>,
     requested_model: Option<u8>,
     doc: Option<Document>,
@@ -149,6 +151,7 @@ impl Pin {
             });
         self.view.text = Layer::default();
         if task.is_ok() {
+            self.view.text.on_pin = automatic;
             self.view.text.pending = Some(receive);
             self.view.text.requested_model = (!automatic)
                 .then(capture::ocr_preference)
@@ -159,10 +162,16 @@ impl Pin {
     }
 
     pub(super) fn poll_ocr(&mut self, ui: &mut Ui<'_>) {
+        if let Some(text) = self.view.text.copy_on_open.take()
+            && self.view.behavior.copy_ocr
+            && history::copy_text(ui, &text).is_err()
+        {
+            self.view.text.status(ui, "操作失败");
+        }
         // PNG and WebP files may be animated. Wait for the decoder before
         // treating a still poster as the source for an automatic request.
-        if self.view.text.auto && !self.motion.loading() {
-            self.view.text.auto = false;
+        if self.view.text.queued && !self.motion.loading() {
+            self.view.text.queued = false;
             self.start_ocr(ui, true);
         }
         let layer = &mut self.view.text;
@@ -184,11 +193,17 @@ impl Pin {
                     if text.trim().is_empty() {
                         layer.status(ui, "未识别到文字");
                     } else {
-                        if self.view.behavior.copy_ocr {
-                            let _ = history::copy_text(ui, &text);
+                        let copied = layer
+                            .should_copy(self.view.behavior)
+                            .then(|| history::copy_text(ui, &text).is_ok());
+                        if !layer.on_pin || self.view.behavior.auto_ocr {
+                            layer.doc = Some(doc);
                         }
-                        layer.doc = Some(doc);
-                        layer.status(ui, HINT);
+                        if copied == Some(false) {
+                            layer.status(ui, "操作失败");
+                        } else if layer.doc.is_some() {
+                            layer.status(ui, HINT);
+                        }
                     }
                 }
                 Err(error) => layer.status(ui, &error.to_string()),
@@ -295,6 +310,56 @@ impl View {
 }
 
 impl Layer {
+    fn should_copy(&self, behavior: Behavior) -> bool {
+        if self.on_pin {
+            behavior.copy_ocr
+        } else {
+            behavior.ocr_auto_copy
+        }
+    }
+
+    pub(super) fn reconfigure(&mut self, behavior: Behavior) {
+        // Turning off automatic recognition must not dismiss a manually
+        // opened OCR layer, or let a late pin job overwrite the clipboard.
+        if !self.on_pin {
+            return;
+        }
+        if !behavior.copy_ocr {
+            self.copy_on_open = None;
+        }
+        if !behavior.auto_ocr {
+            if !behavior.copy_ocr {
+                *self = Self::default();
+            } else {
+                self.doc = None;
+                self.drag = None;
+                self.placement = None;
+                self.hint = None;
+            }
+        }
+    }
+
+    pub(super) fn on_open(behavior: Behavior, cached: Option<PinText>) -> Self {
+        // Copying on pin does not require the selectable text overlay. A
+        // cached result (including a translation) is consumed only once.
+        if !behavior.auto_ocr && !behavior.copy_ocr {
+            return Self::default();
+        }
+        let mut layer = Self {
+            on_pin: true,
+            ..Self::default()
+        };
+        match cached {
+            Some(PinText::Pending(rx)) => layer.pending = Some(rx),
+            Some(PinText::Ready { document, text }) => {
+                layer.copy_on_open = behavior.copy_ocr.then_some(text);
+                layer.doc = behavior.auto_ocr.then_some(document);
+            }
+            None => layer.queued = true,
+        }
+        layer
+    }
+
     pub(super) fn ready(&self) -> bool {
         self.doc.is_some() && self.hidden_until.is_none()
     }
@@ -366,6 +431,75 @@ impl Layer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn copying_pin_text_does_not_require_a_selectable_overlay_or_repeat_cached_ocr() {
+        for auto_ocr in [false, true] {
+            for copy_ocr in [false, true] {
+                let behavior = Behavior {
+                    auto_ocr,
+                    copy_ocr,
+                    ..Default::default()
+                };
+                let fresh = Layer::on_open(behavior, None);
+                assert_eq!(fresh.queued, auto_ocr || copy_ocr);
+                if fresh.queued {
+                    assert_eq!(fresh.should_copy(behavior), copy_ocr);
+                }
+                let image = image::RgbaImage::new(32, 32);
+                let mut cached = Layer::on_open(
+                    behavior,
+                    Some(PinText::Ready {
+                        document: Document::from_ocr(&image, ("original".into(), vec![])),
+                        text: "translation".into(),
+                    }),
+                );
+                assert!(!cached.queued && cached.pending.is_none());
+                assert_eq!(cached.ready(), auto_ocr);
+                assert_eq!(
+                    cached.copy_on_open.take().as_deref(),
+                    copy_ocr.then_some("translation")
+                );
+                assert!(cached.copy_on_open.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn manual_ocr_uses_recognition_preferences_and_retains_its_layer() {
+        for copy_ocr in [true, false] {
+            let behavior = Behavior {
+                copy_ocr,
+                ocr_auto_copy: !copy_ocr,
+                ..Default::default()
+            };
+            let mut layer = Layer {
+                doc: Some(Document::default()),
+                ..Default::default()
+            };
+            layer.reconfigure(behavior);
+            assert!(layer.ready());
+            assert_eq!(layer.should_copy(behavior), !copy_ocr);
+        }
+    }
+
+    #[test]
+    fn disabling_pin_ocr_disconnects_its_reply_only_when_copy_is_also_off() {
+        let (send, receive) = mpsc::channel();
+        let mut behavior = Behavior {
+            auto_ocr: true,
+            copy_ocr: true,
+            ..Default::default()
+        };
+        let mut layer = Layer::on_open(behavior, Some(PinText::Pending(receive)));
+        behavior.auto_ocr = false;
+        layer.reconfigure(behavior);
+        assert!(layer.active() && layer.should_copy(behavior));
+        behavior.copy_ocr = false;
+        layer.reconfigure(behavior);
+        assert!(!layer.active());
+        assert!(send.send(Ok(Document::default())).is_err());
+    }
+
     #[test]
     fn overlay_is_owned_per_pin_and_resize_preserves_the_document() {
         let a = Window::named(("xoop-pin", 1_u64));

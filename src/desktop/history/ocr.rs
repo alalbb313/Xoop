@@ -1,5 +1,6 @@
 //! Session-only OCR text for clipboard search. Never persisted or pasted.
 use super::{CF_DIBV5, Filter, Item, decode_dib};
+use crate::desktop::capture::{OcrOptions, ocr_revision};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -16,6 +17,10 @@ const MAX_CHARS: usize = 20_000;
 // WinRT OCR can still be finishing a call after the panel has closed. Never
 // admit a second image until it returns, including across panel sessions.
 static RUNNING: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+const START_ERROR: &str = "无法启动 Windows 文字识别";
+#[cfg(unix)]
+const START_ERROR: &str = "文字识别失败";
 
 struct Permit;
 impl Permit {
@@ -68,6 +73,7 @@ fn recognize(bytes: Arc<[u8]>) -> ResultText {
 
 #[derive(Default)]
 pub(super) struct Index {
+    preference: Option<(OcrOptions, usize)>,
     // One entry per live image. Empty strings cache completed misses.
     texts: HashMap<u32, String>,
     pending: Option<(u32, Receiver<ResultText>)>,
@@ -108,7 +114,23 @@ impl Index {
         }
     }
 
+    fn sync_engine(&mut self, options: OcrOptions, revision: usize) {
+        let preference = (options, revision);
+        if self
+            .preference
+            .replace(preference)
+            .is_some_and(|p| p != preference)
+        {
+            // Text, misses and initialization errors all belong to the old
+            // engine. Disconnect any outstanding reply before polling it.
+            self.texts.clear();
+            self.pending = None;
+            self.unavailable = None;
+        }
+    }
+
     fn poll(&mut self) {
+        self.sync_engine(OcrOptions::default(), ocr_revision());
         let Some((id, rx)) = &self.pending else {
             return;
         };
@@ -117,7 +139,7 @@ impl Index {
                 self.texts.insert(*id, text);
             }
             Ok(ResultText::Unavailable(message)) => self.unavailable = Some(message),
-            Err(TryRecvError::Disconnected) => self.unavailable = Some("无法启动 Windows 文字识别"),
+            Err(TryRecvError::Disconnected) => self.unavailable = Some(START_ERROR),
             Err(TryRecvError::Empty) => return,
         }
         self.pending = None;
@@ -145,7 +167,7 @@ impl Index {
                 })
                 .is_err()
             {
-                self.unavailable = Some("无法启动 Windows 文字识别");
+                self.unavailable = Some(START_ERROR);
                 return None;
             }
             self.pending = Some((item.id, rx));
@@ -288,6 +310,56 @@ mod tests {
         assert!(index.texts.contains_key(&4));
         let disabled = index.search(&items, Filter::All, "图片", now, false);
         assert!(disabled.retry.is_none() && disabled.rows.is_empty());
+        assert!(index.texts.is_empty());
+    }
+
+    #[test]
+    fn changing_ocr_engine_retries_misses_and_discards_late_results() {
+        let mut index = Index::default();
+        let options = OcrOptions {
+            preference: 1,
+            locale: "en",
+        };
+        index.sync_engine(options, 0);
+        index.texts.insert(1, "previous".into());
+        index.texts.insert(2, String::new());
+        index.unavailable = Some("unavailable");
+        let (tx, rx) = mpsc::sync_channel(1);
+        index.pending = Some((3, rx));
+        index.sync_engine(options, 0);
+        assert_eq!(index.texts.len(), 2);
+        assert!(index.pending.is_some());
+        index.sync_engine(
+            OcrOptions {
+                preference: 2,
+                ..options
+            },
+            0,
+        );
+        assert!(index.texts.is_empty());
+        assert!(index.unavailable.is_none());
+        assert!(tx.send(ResultText::Indexed("late".into())).is_err());
+    }
+
+    #[test]
+    fn installing_models_and_changing_locale_retry_passive_misses() {
+        let mut index = Index::default();
+        let options = OcrOptions {
+            preference: 1,
+            locale: "en",
+        };
+        index.sync_engine(options, 0);
+        index.texts.insert(42, String::new());
+        index.sync_engine(options, 1);
+        assert!(index.texts.is_empty());
+        index.texts.insert(42, String::new());
+        index.sync_engine(
+            OcrOptions {
+                locale: "ja",
+                ..options
+            },
+            1,
+        );
         assert!(index.texts.is_empty());
     }
 

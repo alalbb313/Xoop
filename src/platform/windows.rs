@@ -210,6 +210,10 @@ pub(crate) fn cloaked(hwnd: HWND) -> bool {
 fn frames(hwnd: HWND) -> Result<(Rect, Rect)> {
     let mut outer = RECT::default();
     checked(unsafe { GetWindowRect(hwnd, &mut outer) }).context("GetWindowRect")?;
+    Ok((rect(outer), rect(visible_frame(hwnd, outer))))
+}
+
+fn visible_frame(hwnd: HWND, outer: RECT) -> RECT {
     let mut visible = RECT::default();
     let result = unsafe {
         DwmGetWindowAttribute(
@@ -222,7 +226,7 @@ fn frames(hwnd: HWND) -> Result<(Rect, Rect)> {
     if result < 0 || visible.right <= visible.left || visible.bottom <= visible.top {
         visible = outer;
     }
-    Ok((rect(outer), rect(visible)))
+    visible
 }
 
 fn window_at_pointer() -> Result<HWND> {
@@ -231,6 +235,105 @@ fn window_at_pointer() -> Result<HWND> {
 
 fn window_at(point: POINT) -> HWND {
     unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) }
+}
+
+// Only the recording canvas and its passive overlays may obscure a gesture.
+// Other applications and points outside the crop keep their native hit.
+fn recording_hit(hit: HWND, point: POINT, recording: Option<(usize, [i32; 4])>) -> HWND {
+    let Some((board, [x, y, w, h])) = recording else {
+        return hit;
+    };
+    if board == 0
+        || point.x < x
+        || point.x >= x.saturating_add(w)
+        || point.y < y
+        || point.y >= y.saturating_add(h)
+        || window_pid(hit) != std::process::id()
+    {
+        return hit;
+    }
+    if hit as usize != board {
+        // A window lookup can report the visual overlay even when mouse
+        // messages pass through it. Only skip the current board's own layer.
+        let passive = WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE;
+        if unsafe { GetWindow(hit, GW_OWNER) } as usize != board
+            || unsafe { GetWindowLongW(hit, GWL_EXSTYLE) } as u32 & passive != passive
+            || window_pid(board as HWND) != std::process::id()
+        {
+            return hit;
+        }
+    }
+
+    struct Search {
+        point: POINT,
+        hit: HWND,
+        below: bool,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> i32 {
+        // EnumWindows visits top-level windows synchronously in Z order.
+        let search = unsafe { &mut *(param as *mut Search) };
+        if !search.below {
+            search.below = hwnd == search.hit;
+        } else if covers_point(hwnd, search.point) {
+            // Stop even for an excluded application. The normal window policy
+            // decides whether to accept this hit, never a window behind it.
+            search.hit = hwnd;
+            return 0;
+        }
+        1
+    }
+    let mut search = Search {
+        point,
+        hit: board as HWND,
+        below: false,
+    };
+    unsafe { EnumWindows(Some(visit), (&raw mut search) as LPARAM) };
+    search.hit
+}
+
+fn covers_point(hwnd: HWND, point: POINT) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion,
+    };
+
+    // Keep the keyboard hook independent of other applications' event loops.
+    // Only query metadata, and check cheap bounds before DWM or GDI calls.
+    let mut outer = RECT::default();
+    let (x, y) = (point.x as f32, point.y as f32);
+    if !visible(hwnd)
+        || unsafe { GetWindowRect(hwnd, &mut outer) } == 0
+        || !rect(outer).contains(x, y)
+    {
+        return false;
+    }
+    let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+    if style & WS_EX_TRANSPARENT != 0
+        || cloaked(hwnd)
+        || !rect(visible_frame(hwnd, outer)).contains(x, y)
+    {
+        return false;
+    }
+    if style & WS_EX_LAYERED != 0 {
+        let (mut alpha, mut flags) = (0, 0);
+        if unsafe { GetLayeredWindowAttributes(hwnd, null_mut(), &mut alpha, &mut flags) } != 0
+            && flags & LWA_ALPHA != 0
+            && alpha == 0
+        {
+            return false;
+        }
+    }
+    // A window with no explicit region uses its frame. For a shaped window
+    // the region is relative to the outer window, including its nonclient area.
+    unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        if region.is_null() {
+            return true;
+        }
+        let covered = GetWindowRgn(hwnd, region) == 0
+            || PtInRegion(region, point.x - outer.left, point.y - outer.top) != 0;
+        DeleteObject(region);
+        covered
+    }
 }
 
 pub fn capture_at(x: f32, y: f32) -> Result<Target> {
@@ -455,6 +558,90 @@ pub fn overlay(handle: RawWindowHandle, bounds: Rect) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_sees_the_first_window_under_the_crop_even_without_mouse_passthrough() {
+        use windows_sys::{
+            Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn},
+            w,
+        };
+        struct Window(HWND);
+        impl Drop for Window {
+            fn drop(&mut self) {
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+        let create_with_owner = |style, owner| {
+            // Use real top-level HWNDs without moving the cursor or taking focus.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TOPMOST | style,
+                    w!("STATIC"),
+                    null(),
+                    WS_POPUP,
+                    32,
+                    32,
+                    160,
+                    120,
+                    owner,
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            Window(hwnd)
+        };
+        let create = |style| create_with_owner(style, null_mut());
+        let bottom = create(0);
+        let visible = create(0);
+        let shaped = create(0);
+        let invisible = create(WS_EX_LAYERED);
+        let transparent = create(WS_EX_TRANSPARENT);
+        let board = create(0);
+        unsafe {
+            let corner = CreateRectRgn(0, 0, 32, 32);
+            assert!(!corner.is_null());
+            // USER32 takes ownership on success.
+            assert_ne!(SetWindowRgn(shaped.0, corner, 0), 0);
+            assert_ne!(SetLayeredWindowAttributes(invisible.0, 0, 0, LWA_ALPHA), 0);
+            let mut after = HWND_TOPMOST;
+            for win in [&board, &transparent, &invisible, &shaped, &visible, &bottom] {
+                assert_ne!(
+                    SetWindowPos(
+                        win.0,
+                        after,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
+                    ),
+                    0
+                );
+                after = win.0;
+            }
+        }
+        let crop = Some((board.0 as usize, [40, 40, 80, 60]));
+        let center = POINT { x: 90, y: 80 };
+        assert_eq!(recording_hit(board.0, center, None), board.0);
+        assert_eq!(recording_hit(transparent.0, center, crop), transparent.0);
+        for (x, y) in [(39, 80), (120, 80), (90, 39), (90, 100)] {
+            assert_eq!(recording_hit(board.0, POINT { x, y }, crop), board.0);
+        }
+        assert_eq!(
+            recording_hit(board.0, POINT { x: 40, y: 40 }, crop),
+            shaped.0
+        );
+        assert_eq!(recording_hit(board.0, center, crop), visible.0);
+        let unrelated = create(WS_EX_LAYERED | WS_EX_TRANSPARENT);
+        assert_eq!(recording_hit(unrelated.0, center, crop), unrelated.0);
+        let ink = create_with_owner(WS_EX_LAYERED | WS_EX_TRANSPARENT, board.0);
+        assert_eq!(recording_hit(ink.0, center, crop), visible.0);
+        assert_eq!(recording_hit(ink.0, POINT { x: 39, y: 80 }, crop), ink.0);
+        unsafe { ShowWindow(visible.0, SW_HIDE) };
+        assert_eq!(recording_hit(board.0, center, crop), bottom.0);
+    }
 
     #[test]
     fn hidden_borders_are_outside_the_visible_target() {

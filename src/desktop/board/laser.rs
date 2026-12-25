@@ -130,10 +130,21 @@ impl Laser {
         self.lines.clear();
         self.drawing = false;
     }
+    fn sample_follow(&mut self, pos: Point, now: Instant) {
+        // Laser is the default demo tool, even during click-through.
+        // Suppress a second trail only while drawing a fading stroke.
+        if self.trail == 1 && !self.drawing {
+            self.follow
+                .get_or_insert_with(|| Trail::new(5., self.rgb, 240, 0.5))
+                .sample(pos, now);
+        } else {
+            self.follow = None;
+        }
+    }
     pub fn toggle_magnifier(&mut self) {
         self.lens.override_on = Some(!self.magnifying());
     }
-    fn magnifying(&self) -> bool {
+    pub(super) fn magnifying(&self) -> bool {
         self.lens
             .override_on
             .unwrap_or(self.recording && self.trail == 3)
@@ -205,8 +216,7 @@ fn fraction(now: Instant, start: Instant, life: Duration) -> f32 {
 impl Board {
     pub(in crate::desktop) fn set_demo_effects(&mut self, trail: u8, click: u8, rgb: u32) {
         let fx = &mut self.laser;
-        // The F3 startup lens is independent of the trail selected for
-        // recording. configure_demo applies the lens before these settings.
+        // The F3 startup lens is independent of the recording trail.
         if fx.trail != trail || fx.rgb != rgb {
             fx.follow = None;
         }
@@ -265,13 +275,7 @@ impl Board {
         )
     }
 
-    pub(super) fn demo_fx(
-        &mut self,
-        ui: &mut Ui<'_>,
-        view: View,
-        _bar: &Toolbar,
-        pointer: Option<Point>,
-    ) {
+    pub(super) fn demo_fx(&mut self, ui: &mut Ui<'_>, view: View, pointer: Option<Point>) {
         let now = Instant::now();
         let recording = self.media.recording();
         let active = recording && (self.laser.trail != NONE || self.laser.click != NONE);
@@ -311,13 +315,7 @@ impl Board {
         }
         if active {
             if let Some(p) = pos {
-                if fx.trail == 1 && self.tool != Tool::Laser {
-                    fx.follow
-                        .get_or_insert_with(|| Trail::new(5., fx.rgb, 240, 0.5))
-                        .sample(body.unwrap_or(p), now);
-                } else {
-                    fx.follow = None;
-                }
+                fx.sample_follow(body.unwrap_or(p), now);
                 if fx.click != NONE && buttons & !fx.pressed != 0 {
                     fx.clicks.push_back((p, now));
                     if fx.clicks.len() > 8 {
@@ -367,12 +365,33 @@ impl Board {
             }
             _ => (view, &self.source),
         };
+        // X11 recordings already contain the visible marks and therefore
+        // never populate media.frame. Read the current desktop, including
+        // for an F1 selection which began as a frozen screenshot.
+        #[cfg(target_os = "linux")]
+        let (lens_view, lens_origin, lens_live) = if self.mounted != 0
+            && self.primary == Tool::Record
+            && let Some(area) = self.selected
+        {
+            (
+                View {
+                    bounds: view.rect(area),
+                    ..view
+                },
+                (self.origin.0 + area.x as i32, self.origin.1 + area.y as i32),
+                true,
+            )
+        } else {
+            (lens_view, self.origin, self.live)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (lens_origin, lens_live) = (self.origin, self.live && !recording);
         fx.lens.update(
             ui,
             if magnify { body } else { None },
             lens_view,
-            self.origin,
-            self.live && !recording,
+            lens_origin,
+            lens_live,
             lens_bitmap,
         );
         for ((x, y), r, width, alpha) in fx.ripples(now) {
@@ -488,6 +507,26 @@ fn paint(rgb: u32, alpha: f32) -> sk::Paint<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn default_laser_only_suppresses_the_follow_effect_during_a_stroke() {
+        let mut fx = Laser {
+            trail: 1,
+            ..Laser::default()
+        };
+        let now = Instant::now();
+        let pos = (5., 8.);
+        fx.sample_follow(pos, now);
+        assert!(fx.follow.is_some());
+        fx.begin(pos, 4., 0xff0000, 1.);
+        fx.sample_follow(pos, now);
+        assert!(fx.follow.is_none());
+        fx.clear();
+        fx.sample_follow(pos, now);
+        assert!(fx.follow.is_some());
+        fx.trail = NONE;
+        fx.sample_follow(pos, now);
+        assert!(fx.follow.is_none());
+    }
     #[test]
     fn startup_lens_survives_recording_trail_selection() {
         for trail in 0..=3 {

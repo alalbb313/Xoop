@@ -151,7 +151,59 @@ pub(super) fn window_hit(x: i32, y: i32) -> Option<WindowHit> {
     FRAMES.with_borrow(|frames| hit_frame(frames.as_deref().unwrap_or_default(), x, y))
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+pub(crate) fn recording_client_at(x: i32, y: i32, recorder: usize) -> Option<(i32, u32)> {
+    client_below_recorder(&top_level_frames(), x, y, recorder)
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn client_below_recorder(
+    frames: &[WindowHit],
+    x: i32,
+    y: i32,
+    recorder: usize,
+) -> Option<(i32, u32)> {
+    let hit = frames.iter().find(|win| {
+        let (l, t, r, b) = win.frame;
+        win.hwnd != recorder && l <= x && x < r && t <= y && y < b
+    })?;
+    // Never tunnel through another Xoop surface (settings, pin, dialog).
+    (hit.pid > 0 && hit.pid != std::process::id()).then_some((hit.pid as i32, hit.hwnd as u32))
+}
+
+#[test]
+fn recording_skips_only_the_board_and_never_tunnels_through_settings() {
+    let own = std::process::id();
+    let client = if own == 21 { 22 } else { 21 };
+    let board = WindowHit {
+        frame: (-700, 0, 500, 300),
+        hwnd: 3,
+        pid: own,
+    };
+    let settings = WindowHit {
+        frame: (-400, 0, 100, 200),
+        hwnd: 5,
+        pid: own,
+    };
+    let document = WindowHit {
+        hwnd: 7,
+        pid: client,
+        ..board
+    };
+    let frames = [board, settings, document];
+    assert_eq!(
+        client_below_recorder(&frames, -650, 88, 3),
+        Some((client as i32, 7))
+    );
+    assert_eq!(client_below_recorder(&frames, -380, 88, 3), None);
+    assert_eq!(client_below_recorder(&frames, -650, 88, 9), None);
+    assert_eq!(client_below_recorder(&frames, 500, 12, 3), None);
+}
+
+#[cfg(target_os = "linux")]
+pub(super) use unix::live_hit;
+
+#[cfg(target_os = "macos")]
 pub(super) fn live_hit(x: i32, y: i32) -> Option<WindowHit> {
     top_level_frames().into_iter().find(|win| {
         let (l, t, r, b) = win.frame;
@@ -729,6 +781,18 @@ mod orientation;
 mod tiny;
 
 static OCR_PREFERENCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static OCR_REVISION: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+// Passive recognition never downloads assets. Its cached misses become
+// stale when a foreground recognition installs a previously missing model.
+pub(super) fn ocr_revision() -> usize {
+    OCR_REVISION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(any(unix, xoop_ppocr))]
+pub(super) fn ocr_assets_updated() {
+    OCR_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
 
 // These indices are persisted in existing portable settings. Keep the
 // platform default at 1 and both PP models at the same indices as Windows.
@@ -813,23 +877,56 @@ pub(super) fn downloading_ocr(preference: u8) -> Option<&'static str> {
     }
 }
 
-pub(super) fn ocr(image: &RgbaImage) -> Result<String> {
-    ocr_regions(image).map(|(text, _)| text)
+// Snapshot the engine and recognition language before starting the worker.
+// The same crop must be recognized again after either setting changes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct OcrOptions {
+    pub preference: u8,
+    pub locale: &'static str,
+}
+
+impl Default for OcrOptions {
+    fn default() -> Self {
+        Self {
+            preference: ocr_preference(),
+            locale: crate::i18n::active_code(),
+        }
+    }
+}
+
+pub(super) fn ocr(image: &RgbaImage, options: OcrOptions) -> Result<String> {
+    ocr_regions(image, options).map(|(text, _)| text)
 }
 
 pub(super) fn clipboard_ocr(image: &RgbaImage) -> Result<String> {
-    recognize(image, orientation::Mode::Clipboard, None)
+    recognize(
+        image,
+        orientation::Mode::Clipboard,
+        None,
+        OcrOptions::default(),
+    )
 }
 
 /// Use the winning candidate's inverse mapping before sampling text and
 /// background colors. A reflowed vertical row maps back to its source column.
-pub(super) fn ocr_regions(image: &RgbaImage) -> Result<(String, Vec<Option<OcrRegion>>)> {
-    mapped_ocr(image, false)
+pub(super) fn ocr_regions(
+    image: &RgbaImage,
+    options: OcrOptions,
+) -> Result<(String, Vec<Option<OcrRegion>>)> {
+    mapped_ocr_with(image, false, options)
 }
 
 pub(super) fn mapped_ocr(
     image: &RgbaImage,
     automatic: bool,
+) -> Result<(String, Vec<Option<OcrRegion>>)> {
+    mapped_ocr_with(image, automatic, OcrOptions::default())
+}
+
+fn mapped_ocr_with(
+    image: &RgbaImage,
+    automatic: bool,
+    options: OcrOptions,
 ) -> Result<(String, Vec<Option<OcrRegion>>)> {
     let mut bounds = Vec::new();
     let mode = if automatic {
@@ -837,7 +934,7 @@ pub(super) fn mapped_ocr(
     } else {
         orientation::Mode::Capture
     };
-    let text = recognize(image, mode, Some(&mut bounds))?;
+    let text = recognize(image, mode, Some(&mut bounds), options)?;
     ocr_geometry::clamp_lines(&mut bounds, image.height());
     Ok(ocr_geometry::merge_fragments(
         text,
@@ -846,29 +943,57 @@ pub(super) fn mapped_ocr(
     ))
 }
 
+#[cfg(any(xoop_ppocr, test))]
+fn allow_ppocr(preference: u8, interactive: bool, supported: bool) -> Result<bool> {
+    // A manually selected native engine must never pick up a cached model.
+    // On unsupported CPUs, explicit foreground requests surface the failure.
+    if matches!(preference, 2 | 3) && interactive {
+        ensure!(supported, "本机不可用");
+    }
+    Ok(supported && !matches!(preference, 1 | 4))
+}
+
+#[test]
+fn explicit_native_ocr_does_not_depend_on_cached_models() {
+    for interactive in [true, false] {
+        for preference in [1, 4] {
+            assert!(!allow_ppocr(preference, interactive, true).unwrap());
+        }
+        assert!(allow_ppocr(0, interactive, true).unwrap());
+        assert!(!allow_ppocr(0, interactive, false).unwrap());
+    }
+    for preference in [2, 3] {
+        assert!(allow_ppocr(preference, true, true).unwrap());
+        assert!(allow_ppocr(preference, true, false).is_err());
+        assert!(!allow_ppocr(preference, false, false).unwrap());
+    }
+}
+
 fn recognize(
     image: &RgbaImage,
     mode: orientation::Mode,
     regions: Option<&mut Vec<Option<OcrRegion>>>,
+    options: OcrOptions,
 ) -> Result<String> {
     ensure!(!image.is_empty(), "请先选择文字区域");
-    let preference = ocr_preference();
     #[cfg(xoop_ppocr)]
-    if tiny::supported() && !(cfg!(unix) && matches!(preference, 1 | 4)) {
-        let interactive = mode == orientation::Mode::Capture;
-        let prefer_system = preference == 1
-            || (preference == 0
-                && matches!(
-                    crate::i18n::active_code(),
-                    "ja" | "ko" | "ru" | "th" | "ar" | "uk" | "hi" | "he" | "fa" | "el"
-                ));
+    let preference = options.preference;
+    #[cfg(xoop_ppocr)]
+    let interactive = mode == orientation::Mode::Capture;
+    #[cfg(xoop_ppocr)]
+    if allow_ppocr(preference, interactive, tiny::supported())? {
+        let prefer_system = preference == 0
+            && matches!(
+                options.locale,
+                "ja" | "ko" | "ru" | "th" | "ar" | "uk" | "hi" | "he" | "fa" | "el"
+            );
         let system = || {
             let mut mapped = Vec::new();
             let text = system_read(
                 image,
                 mode,
                 regions.is_some().then_some(&mut mapped),
-                preference,
+                options,
             )?;
             Ok::<_, anyhow::Error>((text, mapped))
         };
@@ -883,8 +1008,9 @@ fn recognize(
             )?
         } else {
             match tiny::models::acquire(preference, interactive) {
-                // An explicit choice must not fetch another engine on failure.
-                Ok(Some(pack)) if cfg!(unix) && preference != 0 => tiny::read(image, &pack)?,
+                // Manual recognition honors the selected engine. Automatic
+                // requests never install models; see models::acquire.
+                Ok(Some(pack)) if preference != 0 => tiny::read(image, &pack)?,
                 Ok(Some(pack)) => {
                     tiny::read(image, &pack).or_else(|first| system().map_err(|_| first))?
                 }
@@ -902,7 +1028,7 @@ fn recognize(
         }
         return Ok(text);
     }
-    let text = system_read(image, mode, regions, preference)?;
+    let text = system_read(image, mode, regions, options)?;
     ensure!(!text.trim().is_empty(), "未识别到文字");
     Ok(text)
 }
@@ -929,7 +1055,7 @@ fn system_read(
     image: &RgbaImage,
     mode: orientation::Mode,
     regions: Option<&mut Vec<Option<OcrRegion>>>,
-    _preference: u8,
+    _options: OcrOptions,
 ) -> Result<String> {
     // All WinRT objects are destroyed before the matching RoUninitialize.
     // Recognition uses the user's installed language packs, never a service.
@@ -1122,6 +1248,6 @@ mod tests {
 
     #[test]
     fn empty_ocr_input_never_starts_an_engine() {
-        assert!(ocr(&RgbaImage::new(0, 0)).is_err());
+        assert!(ocr(&RgbaImage::new(0, 0), OcrOptions::default()).is_err());
     }
 }

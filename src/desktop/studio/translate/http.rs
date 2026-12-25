@@ -262,7 +262,8 @@ pub(super) fn post(
         "data-raw = \"{}\"\n",
         quoted(std::str::from_utf8(body)?)
     ));
-    let mut child = std::process::Command::new("/usr/bin/curl")
+    let executable = crate::desktop::unix::installed("curl").context("curl")?;
+    let mut child = std::process::Command::new(executable)
         .args([
             "-q",
             "--silent",

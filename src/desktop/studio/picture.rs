@@ -245,15 +245,34 @@ end run"#;
 }
 
 #[cfg(target_os = "linux")]
-fn dialog(filename: Option<&str>, desktop: bool) -> Result<Option<PathBuf>> {
+fn desktop_directory() -> Option<PathBuf> {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
-    let mut name = PathBuf::new();
-    if desktop && let Some(home) = std::env::var_os("HOME") {
-        let path = PathBuf::from(home).join("Desktop");
-        if path.is_dir() {
-            name = path;
+    // A localized or relocated desktop need not be ~/Desktop. Pass the
+    // path as one native argument, including for non-UTF-8 home directories.
+    if let Some(program) = crate::desktop::unix::installed("xdg-user-dir")
+        && let Ok(output) = std::process::Command::new(program).arg("DESKTOP").output()
+        && output.status.success()
+    {
+        let mut bytes = output.stdout;
+        if bytes.last() == Some(&b'\n') {
+            bytes.pop();
+        }
+        let dir = PathBuf::from(OsString::from_vec(bytes));
+        if dir.is_absolute() && dir.is_dir() {
+            return Some(dir);
         }
     }
+    let dir = PathBuf::from(std::env::var_os("HOME")?).join("Desktop");
+    (dir.is_absolute() && dir.is_dir()).then_some(dir)
+}
+
+#[cfg(target_os = "linux")]
+fn dialog(filename: Option<&str>, desktop: bool) -> Result<Option<PathBuf>> {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    let mut name = desktop
+        .then(desktop_directory)
+        .flatten()
+        .unwrap_or_default();
     if let Some(file) = filename {
         name.push(file)
     }

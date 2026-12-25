@@ -206,7 +206,20 @@ fn convert(text: &str, to: usize) -> Result<String> {
 }
 
 #[cfg(target_os = "linux")]
+mod icu;
+
+#[cfg(target_os = "linux")]
 fn convert(text: &str, to: usize) -> Result<String> {
+    if text.is_empty() {
+        return Ok(String::new());
+    }
+    // Many distributions install the ICU runtime without its CLI tools.
+    // Both paths use the same local transliterator and preserve line breaks.
+    icu::convert(text, transform(to)).or_else(|_| uconv(text, to))
+}
+
+#[cfg(target_os = "linux")]
+fn uconv(text: &str, to: usize) -> Result<String> {
     use std::{io::Write, process::Stdio};
     // Keep source text off the command line. Drain the output while writing
     // because a large multi-line OCR result may exceed the pipe capacity.

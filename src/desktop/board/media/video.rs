@@ -38,17 +38,6 @@ impl State {
         }
     }
     pub(in crate::desktop::board) fn video_icon(&self, c: Control) -> (char, &'static str, bool) {
-        if self.gif && matches!(c, Control::Audio | Control::Mic) {
-            return (
-                if c == Control::Audio {
-                    '\u{e644}'
-                } else {
-                    '\u{e63b}'
-                },
-                c.label(),
-                false,
-            );
-        }
         c.button().map_or((' ', "", false), |b| b.glyph(self))
     }
     pub(in crate::desktop::board) fn clock_text(&self) -> String {
@@ -78,7 +67,58 @@ fn record_shortcut(
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn input_rect(view: View, bounds: Region, r: Rect) -> Option<[u32; 4]> {
+    let (left, top) = view.pixel((r.x, r.y));
+    let (right, bottom) = view.pixel((r.right(), r.bottom()));
+    let pixels = Region::between(
+        bounds.clamp((left.floor(), top.floor())),
+        bounds.clamp((right.ceil(), bottom.ceil())),
+    )?;
+    Some([pixels.x, pixels.y, pixels.w, pixels.h])
+}
+
 impl Board {
+    // Recording owns the capture session, but an idle board is not a
+    // modal editor. A paused recorder still has a live desktop behind it.
+    pub(in crate::desktop) fn allows_window_management(&self) -> bool {
+        self.media.recording()
+            && (self.live_video() || (self.demo && self.dock.through))
+            && !self.media.blocks_through()
+            && !self.media.exit
+            && self.drag.is_none()
+            && self.text.is_none()
+            && self.number.is_none()
+            && !self.watermark.focused()
+            && self.typography.popup.is_none()
+            && self.typography.serial.is_none()
+            && !self.palette
+            && !self.backdrop.open
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::desktop) fn recording_handle(&self) -> Option<usize> {
+        (self.mounted != 0 && self.allows_window_management()).then_some(self.mounted)
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(in crate::desktop) fn recording_window(&self) -> Option<(usize, [i32; 4])> {
+        if self.mounted == 0 || !self.live_video() || !self.media.recording() {
+            return None;
+        }
+        Some((self.mounted, self.screen_rect()?))
+    }
+
+    pub(in crate::desktop::board) fn live_video(&self) -> bool {
+        self.primary == Tool::Record && self.selected.is_some() && !self.file
+    }
+
+    pub(in crate::desktop::board) fn video_desktop_open(&self) -> bool {
+        self.live_video()
+            && (self.media.recording() || self.dock.through)
+            && !self.media.panel_open()
+    }
+
     pub(in crate::desktop::board) fn video_locked(&self) -> bool {
         self.primary == Tool::Record
             && (self.media.recording() || self.media.dialog || self.dock.through)
@@ -164,43 +204,154 @@ impl Board {
             self.media_action(ui, action);
         }
         let busy = consumed || self.media_input(ui, bar, pos);
+        busy || self.media.closing.is_some()
+    }
+
+    #[cfg(any(windows, target_os = "linux", test))]
+    pub(in crate::desktop::board) fn video_controls<'a>(
+        &self,
+        view: View,
+        bar: &'a Toolbar,
+    ) -> impl Iterator<Item = Rect> + 'a {
+        let ink = self
+            .selected
+            .filter(|_| !self.dock.through)
+            .map(|r| view.rect(r));
+        bar.control_rects().chain(ink)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(in crate::desktop::board) fn reset_recording_input(&mut self) {
+        if let Some((id, _)) = self.media.input_region.take()
+            && self.mounted == id
+        {
+            let _ = crate::platform::recording_input(id, None);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sync_recording_input(&mut self, view: View, bar: &Toolbar) -> bool {
+        if self.mounted == 0 {
+            return false;
+        }
+        let areas = self
+            .video_controls(view, bar)
+            .filter_map(|r| input_rect(view, self.full(), r))
+            .collect::<Vec<_>>();
+        if self
+            .media
+            .input_region
+            .as_ref()
+            .is_some_and(|(id, old)| *id == self.mounted && *old == areas)
+        {
+            return true;
+        }
+        if crate::platform::recording_input(self.mounted, Some(&areas)).is_err() {
+            self.reset_recording_input();
+            return false;
+        }
+        self.media.input_region = Some((self.mounted, areas));
+        true
+    }
+
+    // Reconcile hit testing *after* handle() has moved the strip, changed
+    // tools or opened a confirmation. Never expose the previous frame's gap.
+    pub(in crate::desktop::board) fn sync_video_input(
+        &mut self,
+        ui: &mut Ui<'_>,
+        view: View,
+        bar: &Toolbar,
+        pointer: Option<Point>,
+    ) {
         #[cfg(windows)]
         {
+            if self.mounted == 0 {
+                return;
+            }
             let full = self.full();
-            let scale = View::new(ui.window_size(), full, false, 0.).scale;
-            let open = if self.dock.through {
-                self.selected
-            } else {
-                None
-            };
+            let open = self.video_desktop_open().then_some(full);
+            self.update_video_surface(ui, view, open.is_some());
+            // An OS that refuses to exclude the second window must not
+            // record the border. Reuse the protected board in that case.
+            let fallback = open.is_some() && self.dock.through && !self.video_surface_active();
+            let pass = fallback && self.drag.is_none() && !pointer.is_some_and(|p| bar.contains(p));
+            let input_ready = self.dock.keys.pass(pass);
+            if fallback {
+                ui.request_repaint_after(Duration::from_millis(8));
+            }
+            // The owned strip is passive. In fallback mode the parent also
+            // paints the tips, but only controls get a hit-test background.
+            let mut controls = Vec::new();
+            if open.is_some() {
+                controls.extend(self.video_controls(view, bar));
+                controls.extend(self.bar_host.inline_frame(bar, ui));
+                if fallback
+                    && input_ready
+                    && let Some(crop) = self.selected
+                {
+                    controls.push(view.rect(crop));
+                }
+            }
             if !self
                 .aperture
-                .show(self.mounted, full, open, scale, &[bar.bounds()])
+                .show(self.mounted, full, open, view.scale, &controls)
             {
+                self.aperture
+                    .show(self.mounted, full, None, view.scale, &[]);
+                self.dock.keys.pass(false);
                 self.dock.through = false;
+                self.update_video_surface(ui, view, false);
                 self.copy_error = Some(tr("操作失败").into());
-            }
-            if self.media.closing.is_some() {
-                return true;
             }
         }
         #[cfg(unix)]
         {
-            let open = self.dock.through
-                && self.selected.is_some_and(|r| {
-                    let view = View::new(ui.window_size(), self.full(), false, 0.);
-                    pos.is_some_and(|at| inside(view.rect(r), at) && !bar.contains(at))
-                });
-            ui.set_click_through(open);
-            if self.dock.through {
+            let live = self.video_desktop_open();
+            if live {
                 ui.request_repaint_after(Duration::from_millis(8));
+                // Native X11 hit testing works even when a click arrives
+                // between two pointer samples or the frame rate drops.
+                #[cfg(target_os = "linux")]
+                if self.sync_recording_input(view, bar) {
+                    return;
+                }
+            } else {
+                #[cfg(target_os = "linux")]
+                self.reset_recording_input();
             }
-            if self.media.closing.is_some() {
-                return true;
-            }
+            let pass = live
+                && self.drag.is_none()
+                && pointer.is_some_and(|at| {
+                    !bar.contains(at)
+                        && (self.dock.through
+                            || !self.selected.is_some_and(|r| inside(view.rect(r), at)))
+                });
+            ui.set_click_through(pass);
         }
-        busy
     }
+}
+
+#[test]
+fn recording_input_rounds_outward_and_clips_at_the_monitor_edge() {
+    let full = Region {
+        x: 0,
+        y: 0,
+        w: 2000,
+        h: 1200,
+    };
+    let view = View::new((1000., 600.), full, false, 0.);
+    assert_eq!(
+        input_rect(view, full, Rect::new(-1., 0.25, 30.25, 40.)),
+        Some([0, 0, 59, 81])
+    );
+    assert_eq!(
+        input_rect(view, full, Rect::new(998., 596., 40., 20.)),
+        Some([1996, 1192, 4, 8])
+    );
+    assert_eq!(
+        input_rect(view, full, Rect::new(1001., 50., 40., 20.)),
+        None
+    );
 }
 
 #[test]

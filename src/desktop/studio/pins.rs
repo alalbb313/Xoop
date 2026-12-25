@@ -10,6 +10,7 @@ use super::{
     Output, Request, bitmap,
     history::{self, Content},
     load_image, panel,
+    reader::PinText,
 };
 use crate::{
     desktop::{
@@ -67,6 +68,7 @@ struct Behavior {
     fit: bool,
     auto_ocr: bool,
     copy_ocr: bool,
+    ocr_auto_copy: bool,
 }
 
 impl Default for Behavior {
@@ -83,6 +85,7 @@ impl From<&ToolsConfig> for Behavior {
             fit: cfg.pin_auto_fit,
             auto_ocr: cfg.pin_auto_ocr,
             copy_ocr: cfg.pin_copy_ocr,
+            ocr_auto_copy: cfg.ocr_auto_copy,
         }
     }
 }
@@ -92,6 +95,10 @@ struct View {
     wheel: crate::desktop::board::Wheel,
     #[cfg(windows)]
     wheel_mounted: bool,
+    #[cfg(unix)]
+    pending_scroll: f32,
+    #[cfg(target_os = "linux")]
+    initial_pixels: Option<crate::layout::Rect>,
     opacity_by_wheel: bool,
     text: ocr::Layer,
     original: Option<Frame>,
@@ -112,6 +119,10 @@ impl Default for View {
             wheel: Default::default(),
             #[cfg(windows)]
             wheel_mounted: false,
+            #[cfg(unix)]
+            pending_scroll: 0.,
+            #[cfg(target_os = "linux")]
+            initial_pixels: None,
             opacity_by_wheel: false,
             text: Default::default(),
             original: None,
@@ -232,6 +243,7 @@ impl Pins {
         for (_, pin) in &mut self.open {
             pin.ink.configure(style);
             pin.view.behavior = behavior;
+            pin.view.text.reconfigure(behavior);
         }
     }
 
@@ -251,7 +263,7 @@ impl Pins {
     ) -> Result<()> {
         let (payload, source) = Payload::from_content(content);
         self.reserve(payload.bytes())?;
-        self.add(app, payload, None, source, anchor);
+        self.add(app, payload, None, source, anchor, None);
         Ok(())
     }
     pub(super) fn image(
@@ -259,8 +271,9 @@ impl Pins {
         app: &mut AppControl<'_>,
         image: Bitmap,
         selection: Option<[i32; 4]>,
+        text: Option<PinText>,
     ) {
-        self.add(app, Payload::Image(image), selection, None, None);
+        self.add(app, Payload::Image(image), selection, None, None, text);
     }
 
     fn add(
@@ -270,8 +283,18 @@ impl Pins {
         selection: Option<[i32; 4]>,
         source: Option<animation::Source>,
         anchor: Option<(i32, i32)>,
+        text: Option<PinText>,
     ) {
-        let (size, position) = placement(&payload, selection, anchor, self.behavior.fit);
+        let (size, position, _dpi) = placement(&payload, selection, anchor, self.behavior.fit);
+        #[cfg(target_os = "linux")]
+        let initial_pixels = position.map(|(x, y)| {
+            crate::layout::Rect::new(x * _dpi, y * _dpi, size.0 * _dpi, size.1 * _dpi)
+        });
+        #[cfg(target_os = "linux")]
+        let position = initial_pixels.map(|pixels| {
+            let r = crate::platform::refresh::initial_frame(pixels, _dpi);
+            (r.x, r.y)
+        });
         self.show(
             app,
             Pin {
@@ -281,13 +304,20 @@ impl Pins {
                 palette: Default::default(),
                 position,
                 size,
-                view: View::default(),
+                view: View {
+                    #[cfg(target_os = "linux")]
+                    initial_pixels,
+                    ..View::default()
+                },
             },
+            text,
         );
     }
-    fn show(&mut self, app: &mut AppControl<'_>, mut pin: Pin) {
+    fn show(&mut self, app: &mut AppControl<'_>, mut pin: Pin, text: Option<PinText>) {
         pin.view.behavior = self.behavior;
-        pin.view.text.auto = self.behavior.auto_ocr && matches!(pin.payload, Payload::Image(_));
+        if matches!(pin.payload, Payload::Image(_)) {
+            pin.view.text = ocr::Layer::on_open(self.behavior, text);
+        }
         if let Some(style) = self.appearance {
             pin.ink.configure(style);
         }
@@ -318,7 +348,7 @@ impl Pins {
         let pin = self.last.as_ref().context("没有可恢复的贴图")?;
         self.reserve(pin.bytes())?;
         let pin = self.last.take().unwrap();
-        self.show(app, pin);
+        self.show(app, pin, None);
         Ok(())
     }
     pub(super) fn toggle(&mut self, app: &mut AppControl<'_>) {
@@ -429,6 +459,32 @@ impl Pins {
         pin.size = ui.window_size();
         if let Some(position) = ui.window_position() {
             pin.position = Some(position)
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(pixels) = pin.view.initial_pixels.take() {
+            // Correct only a newly created pin. Restoring a pin must retain a
+            // user drag, zoom or thumbnail size from its previous lifetime.
+            let r = crate::platform::refresh::logical_frame(ui, pixels);
+            let size = if matches!(&pin.payload, Payload::Image(_)) {
+                (r.w.max(1.), r.h.max(1.))
+            } else {
+                pin.size
+            };
+            if pin
+                .position
+                .is_none_or(|(x, y)| (r.x - x).abs() >= 1. || (r.y - y).abs() >= 1.)
+                || (pin.size.0 - size.0).abs() >= 1.
+                || (pin.size.1 - size.1).abs() >= 1.
+            {
+                pin.set_frame(
+                    ui,
+                    Frame {
+                        origin: (r.x, r.y),
+                        size,
+                    },
+                );
+                ui.request_repaint();
+            }
         }
         let id = ui.window();
         let image = matches!(&pin.payload, Payload::Image(_));
@@ -698,8 +754,14 @@ impl Pin {
             && self.view.original.is_none()
         {
             let direct = direct_zoom(ui);
+            #[cfg(unix)]
+            let steps = delta as f32 / 120.;
             if direct {
-                self.zoom(ui, pos, 1.1_f32.powi(delta.signum() as i32), true);
+                #[cfg(windows)]
+                let factor = 1.1_f32.powi(delta.signum() as i32);
+                #[cfg(unix)]
+                let factor = 1.1_f32.powf(steps);
+                self.zoom(ui, pos, factor, true);
             } else if self.view.behavior.wheel == 2 {
                 self.view.adjust_opacity(delta);
             } else {
@@ -708,6 +770,7 @@ impl Pin {
                 } else {
                     pos
                 };
+                #[cfg(windows)]
                 let steps = delta as f32 / 120. * super::screen_scale(ui);
                 self.zoom(ui, anchor, 1.1_f32.powf(steps), false);
             }
@@ -832,6 +895,9 @@ impl Pin {
                             ))));
                         }
                     };
+                    #[cfg(unix)]
+                    history::captured_file(owner, &file, false)?;
+                    #[cfg(windows)]
                     history::copy_content(
                         owner,
                         &Content::Files(vec![file.to_string_lossy().into_owned()]),
@@ -915,12 +981,18 @@ fn screen_cursor() -> Option<Point> {
 
 #[cfg(unix)]
 fn direct_zoom(ui: &Ui<'_>) -> bool {
-    ui.input().command || crate::desktop::key_down(0x11)
+    if ui.input().command {
+        return true;
+    }
+    let down = crate::platform::recording_keys();
+    down("left-control")
+        || down("right-control")
+        || cfg!(target_os = "macos") && (down("left-command") || down("right-command"))
 }
 
 #[cfg(unix)]
 fn double_click(elapsed: Duration, prev: Point, now: Point) -> bool {
-    elapsed <= Duration::from_millis(500)
+    elapsed <= history::double_click_interval()
         && (prev.0 - now.0).abs() <= 4.
         && (prev.1 - now.1).abs() <= 4.
 }
@@ -932,7 +1004,7 @@ fn placement(
     selection: Option<[i32; 4]>,
     anchor: Option<(i32, i32)>,
     fit: bool,
-) -> (Point, Option<Point>) {
+) -> (Point, Option<Point>, f32) {
     let area = selection
         .map(|[x, y, w, h]| crate::layout::Rect::new(x as f32, y as f32, w as f32, h as f32));
     let anchor = anchor.map(|(x, y)| (x as f32, y as f32));
@@ -953,14 +1025,11 @@ fn placement(
         Payload::Note(_) => (384., 220.),
     };
     let position = if let Some(area) = area {
-        let (x, y) = (area.x / dpi, area.y / dpi);
-        match work {
-            Some(w) if fit && (area.w > w.w || area.h > w.h) => Some((
-                x.clamp(w.x / dpi, w.x / dpi + (w.w / dpi - size.0).max(0.)),
-                y.clamp(w.y / dpi, w.y / dpi + (w.h / dpi - size.1).max(0.)),
-            )),
-            _ => Some((x, y)),
-        }
+        let origin = (area.x / dpi, area.y / dpi);
+        Some(
+            work.filter(|_| fit)
+                .map_or(origin, |w| fit_origin(origin, size, w, dpi)),
+        )
     } else {
         work.map(|work| {
             if let Some(at) = anchor {
@@ -971,21 +1040,25 @@ fn placement(
             }
         })
     };
-    (size, position)
+    (size, position, dpi)
 }
 
 fn image_size((w, h): (u32, u32), dpi: f32, work: Option<crate::layout::Rect>) -> Point {
     let (w, h) = (w as f32, h as f32);
-    let scale = work.map_or(1., |r| (r.w / w).min(r.h / h).clamp(0.1, 1.));
+    // A stitched image can be more than ten work areas tall.
+    let scale = work.map_or(1., |r| (r.w / w).min(r.h / h).min(1.));
     let side = |n: f32| ((n * scale).round() / dpi).max(1.);
     (side(w), side(h))
 }
 
 fn anchor_origin(size: Point, at: Point, work: crate::layout::Rect, scale: f32) -> Point {
+    let origin = (at.0 / scale - size.0 / 2., at.1 / scale);
+    fit_origin(origin, size, work, scale)
+}
+
+fn fit_origin((x, y): Point, size: Point, work: crate::layout::Rect, scale: f32) -> Point {
     let left = work.x / scale;
     let top = work.y / scale;
-    let x = at.0 / scale - size.0 / 2.;
-    let y = at.1 / scale;
     (
         x.clamp(left, left + (work.w / scale - size.0).max(0.)),
         y.clamp(top, top + (work.h / scale - size.1).max(0.)),
@@ -1072,6 +1145,13 @@ mod tests {
         assert_eq!(image_size((2000, 4000), 1.5, work), (360., 720.));
         assert_eq!(image_size((600, 300), 1.5, work), (400., 200.));
         assert_eq!(image_size((4000, 2000), 2., None), (2000., 1000.));
+        assert_eq!(image_size((1000, 20000), 1.5, work), (36., 720.));
+        assert_eq!(image_size((1000, 20000), 1.5, None).0, 1000. / 1.5);
+        // Even a small selection may cross a monitor boundary or a taskbar.
+        assert_eq!(
+            fit_origin((-80., 700.), (120., 80.), work.unwrap(), 1.5),
+            (-120., 640.)
+        );
     }
     #[test]
     fn rack_pin_uses_top_center_on_the_display_that_owns_the_clip() {

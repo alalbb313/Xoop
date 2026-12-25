@@ -14,7 +14,50 @@ pub(crate) struct ToolStyle {
     points: Option<u8>,
 }
 
+impl ToolStyle {
+    pub(crate) fn reset_tools(&mut self) {
+        *self = Self {
+            selection: self.selection,
+            ..Default::default()
+        };
+    }
+
+    // An explicit change in Initial properties takes precedence over just
+    // that remembered value. Keep other tools and selection effects intact.
+    pub(crate) fn forget_form(&mut self, prop: Prop) {
+        if let Some(form) = self.forms.get_mut(prop as usize) {
+            *form = None;
+        }
+    }
+
+    pub(crate) fn forget_value(&mut self, prop: Prop, key: usize) {
+        if key == prop.key() {
+            self.sizes[initial_icon(prop, 0, true).width_index()] = None;
+            if prop == Prop::Number {
+                self.emoji = None;
+            }
+        } else if prop == Prop::Rect {
+            match key {
+                10 => self.sides = None,
+                11 => self.points = None,
+                _ => {}
+            }
+        }
+    }
+}
+
 impl Board {
+    pub(super) fn sync_tool_memory(&mut self, cfg: &crate::desktop::ToolsConfig) {
+        if !cfg.remember_tool_style {
+            self.remembered = None;
+            self.style_dirty = false;
+        } else if !self.style_dirty {
+            // Cached pages and open editors can miss a toggle or an edit in
+            // settings. Refresh their baseline without restyling existing marks.
+            self.remembered = Some(cfg.remembered_style(self.demo));
+        }
+    }
+
     pub(in crate::desktop) fn restore_tool_style(&mut self, style: ToolStyle) {
         self.restore_selection_style(style.selection);
         self.remembered = Some(style);
@@ -140,6 +183,38 @@ mod tests {
         b.width = value;
         b.widths[b.tool.width_index()] = value;
         b.finish(None);
+    }
+
+    #[test]
+    fn wheel_adjustments_and_explicit_initial_edits_share_the_correct_slot() {
+        let mut b = board(None);
+        let mut cfg = crate::desktop::ToolsConfig {
+            remember_tool_style: true,
+            ..Default::default()
+        };
+        b.sync_tool_memory(&cfg);
+        b.command(Tool::Pen);
+        let region = b.full();
+        let view = View::new((120., 80.), region, false, 0.);
+        b.wheel(view, region, (40., 40.), -1.);
+        cfg.tool_style = b.take_tool_style().unwrap();
+        assert_eq!(cfg.tool_style.sizes[Tool::Pen.width_index()], Some(5));
+        cfg.tool_style.sides = Some(8);
+        cfg.tool_style.forms[Prop::Rect as usize] = Some(3);
+        cfg.tool_style.forget_value(Prop::Pen, Prop::Pen.key());
+        cfg.tool_style.forget_form(Prop::Rect);
+        assert_eq!(cfg.tool_style.sides, Some(8));
+        assert_eq!(cfg.tool_style.sizes[Tool::Pen.width_index()], None);
+        assert_eq!(cfg.tool_style.forms[Prop::Rect as usize], None);
+        cfg.tool_style.selection.shadow = true;
+        cfg.remembered_style_mut(false).reset_tools();
+        assert_eq!(cfg.tool_style.sides, None);
+        assert_eq!(cfg.remembered_style(true).sides, Some(8));
+        assert!(cfg.tool_style.selection.shadow);
+        cfg.remember_tool_style = false;
+        b.sync_tool_memory(&cfg);
+        b.wheel(view, region, (40., 40.), -1.);
+        assert!(b.take_tool_style().is_none());
     }
 
     #[test]

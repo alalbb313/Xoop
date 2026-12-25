@@ -23,6 +23,22 @@ enum CapturePage {
     Clipboard,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolColor {
+    Border,
+    Mouse,
+}
+
+impl ToolColor {
+    pub(super) fn set(self, cfg: &mut Config, value: u32) {
+        let value = value & 0xFF_FFFF;
+        match self {
+            Self::Border => cfg.tools.capture_border_color = value,
+            Self::Mouse => cfg.tools.demo_color = value,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
     Capture(CapturePage),
@@ -269,6 +285,67 @@ impl Settings {
         nav
     }
 
+    fn capture_permission_row(&self, cx: &mut Cx) -> Div {
+        #[cfg(target_os = "macos")]
+        {
+            self.permission_row(
+                "capture-permission",
+                tr("截图权限"),
+                self.capture_granted,
+                self.pill(tr("已授权")),
+            )
+            .when(!self.capture_granted, |row| {
+                row.cursor_pointer().on_click(cx.listener(|s, _, _, cx| {
+                    if !s.demo && !platform::request_screen_capture() {
+                        cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+                    }
+                    s.refresh_capture_permission(cx);
+                }))
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            // GDI and X11 do not have a separate screen recording grant.
+            let _ = cx;
+            self.permission_row(
+                "capture-permission",
+                tr("截图权限"),
+                true,
+                self.pill(tr("无需授权")),
+            )
+        }
+    }
+
+    fn tool_status_row(&self, capture: bool, message: String, cx: &mut Cx) -> Div {
+        let row = self
+            .row()
+            .h_auto()
+            .py(px(8.))
+            .gap(px(8.))
+            .child(self.caption(message).min_w_0().flex_1());
+        if capture && self.desktop.muted() {
+            row.child(
+                self.button("resume-hotkeys", tr("恢复热键"), cx, |s, cx| {
+                    s.tool_action(ToolAction::ToggleHotkeys, cx)
+                })
+                .flex_none()
+                .px(px(8.))
+                .bg(self.fill()),
+            )
+        } else if capture || self.desktop.taskbar_failed() {
+            row.child(
+                self.button("retry-tool", tr("重试"), cx, move |s, cx| {
+                    s.retry_tool(capture, cx)
+                })
+                .flex_none()
+                .px(px(10.))
+                .bg(self.fill()),
+            )
+        } else {
+            row
+        }
+    }
+
     pub(super) fn desktop_tools_page(&self, cx: &mut Cx) -> Div {
         let capture = match self.ui.tools.tab {
             Tab::Capture(CapturePage::Hotkeys) => return column().child(self.capture_hotkeys(cx)),
@@ -308,37 +385,18 @@ impl Settings {
             )
         };
         let xaml = !capture && self.desktop.xaml();
-        let mut status = self
-            .row()
-            .h_auto()
-            .py(px(8.))
-            .gap(px(8.))
-            .child(self.caption(self.tool_status(capture)).min_w_0().flex_1());
-        if capture && self.desktop.muted() {
-            status = status.child(
-                self.button("resume-hotkeys", tr("恢复热键"), cx, |s, cx| {
-                    s.tool_action(ToolAction::ToggleHotkeys, cx)
-                })
-                .flex_none()
-                .px(px(8.))
-                .bg(self.fill()),
-            );
-        } else if self.tool_failed(capture) {
-            status = status.child(
-                self.button("retry-tool", tr("重试"), cx, move |s, cx| {
-                    s.retry_tool(capture, cx)
-                })
-                .flex_none()
-                .px(px(10.))
-                .bg(self.fill()),
-            );
-        }
         let switches = if capture {
-            self.rows([toggle, status])
+            let mut rows = vec![toggle, self.capture_permission_row(cx)];
+            if self.cfg.tools.capture_enabled
+                && let Some(message) = self.desktop.capture_notice()
+            {
+                rows.push(self.tool_status_row(true, message, cx));
+            }
+            self.rows(rows)
         } else {
             self.rows([
                 toggle,
-                status,
+                self.tool_status_row(false, self.desktop.taskbar_status(), cx),
                 self.toggle(
                     tr("显示网速"),
                     self.cfg.tools.show_speed,
@@ -371,6 +429,7 @@ impl Settings {
                         |c| c.tools.remember_tool_style ^= true,
                         cx,
                     ),
+                    self.tool_color(ToolColor::Border, cx),
                     self.toggle(
                         tr("截图时隐藏设置窗口"),
                         cfg.hide_settings,
@@ -382,19 +441,26 @@ impl Settings {
                         cfg.auto_save_on_close,
                         |c| c.tools.auto_save_on_close ^= true,
                         cx,
-                    ),
+                    )
+                    .tooltip(tr(
+                        "关闭已框选的截图时自动保存。选择「仅复制图片」时不写入文件。",
+                    )),
                     self.toggle(
                         tr("「取消」弹窗"),
                         cfg.confirm_cancel,
                         |c| c.tools.confirm_cancel ^= true,
                         cx,
-                    ),
+                    )
+                    .tooltip(tr("已有标注时，点击「×」需要确认。")),
                     self.toggle(
                         tr("静默截图"),
                         cfg.silent_capture,
                         |c| c.tools.silent_capture ^= true,
                         cx,
-                    ),
+                    )
+                    .tooltip(tr(
+                        "启用后，全屏、重复和焦点窗口截图会直接复制。关闭后先进入标注。",
+                    )),
                     self.toggle(
                         tr("自动识别二维码"),
                         cfg.auto_qr,
@@ -492,7 +558,7 @@ impl Settings {
                             ),
                             self.tool_choice(OptionRow::DemoTrail, cx),
                             self.tool_choice(OptionRow::DemoClick, cx),
-                            self.demo_color(cx),
+                            self.tool_color(ToolColor::Mouse, cx),
                         ]),
                     ))
                     .child(
@@ -650,34 +716,49 @@ impl Settings {
         )
     }
 
-    fn demo_color(&self, cx: &mut Cx) -> Div {
-        let color = self.cfg.tools.demo_color & 0xFFFFFF;
+    fn tool_color(&self, target: ToolColor, cx: &mut Cx) -> Div {
+        let (id, label, value) = match target {
+            ToolColor::Border => (
+                "capture-border-color",
+                tr("选区边框颜色"),
+                self.cfg.tools.capture_border_color,
+            ),
+            ToolColor::Mouse => (
+                "demo-effect-color",
+                tr("鼠标效果颜色"),
+                self.cfg.tools.demo_color,
+            ),
+        };
+        let color = value & 0xFF_FFFF;
+        let hover = self.fill();
         self.row()
-            .child(self.title(tr("鼠标效果颜色")))
-            .child(div().flex_1())
+            .id(id)
+            .h_auto()
+            .min_h(px(38.))
+            .py(px(6.))
+            .gap(px(8.))
+            .cursor_pointer()
+            .hover(move |d| d.bg(hover))
+            .child(div().min_w_0().flex_1().child(label))
             .child(
-                self.button(
-                    "demo-effect-color",
-                    format!("#{color:06X}"),
-                    cx,
-                    move |s, cx| {
-                        #[cfg(unix)]
-                        let owner = 0usize;
-                        #[cfg(windows)]
-                        let owner = unsafe {
-                            windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow()
-                        };
-                        if let Some(value) = crate::desktop::pick_color(owner as usize, color) {
-                            s.cfg.tools.demo_color = value;
-                            s.save(cx)
-                        }
-                    },
-                )
-                .h(px(26.))
-                .gap(px(7.))
-                .bg(self.fill())
-                .child(div().size(px(14.)).rounded(px(4.)).bg(rgb(color))),
+                self.selector_pill(format!("#{color:06X}"))
+                    .child(div().size(px(14.)).rounded(px(4.)).bg(rgb(color))),
             )
+            .on_click(cx.listener(move |s, _, _, cx| {
+                #[cfg(target_os = "linux")]
+                s.open_tool_color(target, color, cx);
+                #[cfg(target_os = "macos")]
+                let owner = 0usize;
+                #[cfg(windows)]
+                let owner =
+                    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
+                #[cfg(not(target_os = "linux"))]
+                if let Some(value) = crate::desktop::pick_color(owner as usize, color) {
+                    target.set(&mut s.cfg, value);
+                    s.save(cx)
+                }
+                cx.notify()
+            }))
     }
     fn taskbar_color(&self, cx: &mut Cx) -> Div {
         let color = u32::from_be_bytes(self.cfg.tools.bar.color);
@@ -731,6 +812,28 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn border_and_mouse_colors_round_trip_independently() {
+        let mut config = Config::default();
+        let original = config.clone();
+        assert_eq!(config.tools.capture_border_color, 0x34c759);
+        ToolColor::Border.set(&mut config, 0x0044ff);
+        assert_eq!(config.tools.demo_color, original.tools.demo_color);
+        ToolColor::Mouse.set(&mut config, 0x3000ca);
+        let loaded: Config =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(loaded.tools.capture_border_color, 0x0044ff);
+        assert_eq!(loaded.tools.demo_color, 0x3000ca);
+        assert_eq!(loaded.custom_colors, original.custom_colors);
+        let legacy: crate::desktop::ToolsConfig =
+            serde_json::from_str(r#"{"demo_color":7}"#).unwrap();
+        assert_eq!(
+            legacy.capture_border_color,
+            original.tools.capture_border_color
+        );
+        assert_eq!(legacy.demo_color, 7);
+    }
 
     #[test]
     fn hovering_the_selected_tools_tab_keeps_its_fill_and_corners() {
@@ -867,6 +970,11 @@ mod tests {
             // interacting with the desktop, clipboard, or stored preferences.
             click(&mut ctx, &mut frame, &mut client, 580., 161.);
             assert!(owner.borrow().cfg.tools.capture_enabled);
+            // The granted / not-required badge is independent of the switch.
+            let enabled = owner.borrow().cfg.clone();
+            click(&mut ctx, &mut frame, &mut client, 580., 200.);
+            assert_eq!(owner.borrow().cfg, enabled);
+            assert!(owner.borrow().ui.sheet.is_none());
             assert!(!owner.borrow().cfg.tools.history);
             click(&mut ctx, &mut frame, &mut client, 580., 422.);
             assert!(owner.borrow().cfg.tools.recall);

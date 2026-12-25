@@ -154,6 +154,10 @@ impl X11 {
     }
 
     fn window_at(&self, x: f32, y: f32) -> Result<Window> {
+        self.window_at_except(x, y, None)
+    }
+
+    fn window_at_except(&self, x: f32, y: f32, skip: Option<Window>) -> Result<Window> {
         // The root child may be a window-manager decoration, not a client.
         // Look up visible EWMH clients from top to bottom instead.
         for win in self
@@ -161,7 +165,8 @@ impl X11 {
             .into_iter()
             .rev()
         {
-            if self.viewable(win).unwrap_or(false)
+            if Some(win) != skip
+                && self.viewable(win).unwrap_or(false)
                 && self.frame(win).is_ok_and(|frame| frame.contains(x, y))
             {
                 return Ok(win);
@@ -400,13 +405,19 @@ pub fn capture_id(id: u64) -> Result<Target> {
 
 pub fn capture(under_pointer: bool) -> Result<Target> {
     status()?;
+    if under_pointer {
+        return display(|x| x.target(x.pointer_target()?));
+    }
+    foreground_target()
+}
+
+// Reading focus for the clipboard, quick translation or fullscreen detection
+// does not require the window manager to implement _NET_MOVERESIZE_WINDOW.
+pub(crate) fn foreground_target() -> Result<Target> {
     display(|x| {
-        let atoms = &x.atoms;
-        let win = if under_pointer {
-            x.pointer_target()?
-        } else {
-            x.first(x.root, atoms._NET_ACTIVE_WINDOW)?
-                .context("没有前台窗口")?
+        let win = match x.first(x.root, x.atoms._NET_ACTIVE_WINDOW)? {
+            Some(win) if win > 1 && win != x.root => win,
+            _ => x.input_client()?,
         };
         x.target(win)
     })
@@ -451,6 +462,108 @@ impl X11 {
             })
             .unwrap_or_default())
     }
+}
+
+// A visible X11 client can be captured without permission to move it.
+// Keep the settings window eligible even though it is not a tiling target.
+impl X11 {
+    fn screenshot_client(&self, win: Window, desktop: Option<u32>) -> Result<(Window, u32, Rect)> {
+        ensure!(win > 1 && win != self.root, "没有前台窗口");
+        // Pipeline the independent queries. Long capture checks the target
+        // before and after each read, including on remote X11 sessions.
+        let attr = self.conn.get_window_attributes(win)?;
+        let prop = |atom| {
+            self.conn
+                .get_property(false, win, atom, AtomEnum::ANY, 0, 1)
+        };
+        let kind = prop(self.atoms._NET_WM_WINDOW_TYPE)?;
+        let workspace = prop(self.atoms._NET_WM_DESKTOP)?;
+        let pid = prop(self.atoms._NET_WM_PID)?;
+        let attr = attr.reply()?;
+        ensure!(
+            attr.map_state == MapState::VIEWABLE && !attr.override_redirect,
+            "窗口不可见"
+        );
+        if let Some(kind) = kind.reply()?.value32().and_then(|mut values| values.next()) {
+            ensure!(
+                kind == self.atoms._NET_WM_WINDOW_TYPE_NORMAL
+                    || kind == self.atoms._NET_WM_WINDOW_TYPE_DIALOG,
+                "未找到前台窗口"
+            );
+        }
+        if let Some(current) = desktop
+            && let Some(workspace) = workspace
+                .reply()?
+                .value32()
+                .and_then(|mut values| values.next())
+        {
+            ensure!(workspace == current || workspace == u32::MAX, "窗口不可见");
+        }
+        let pid = if win as usize == settings_window() {
+            std::process::id()
+        } else {
+            pid.reply()?
+                .value32()
+                .and_then(|mut values| values.next())
+                .unwrap_or_default()
+        };
+        Ok((win, pid, self.frame(win)?))
+    }
+
+    fn input_client(&self) -> Result<Window> {
+        let mut win = self.conn.get_input_focus()?.reply()?.focus;
+        // Without EWMH the focus may point to a text field in a client.
+        for _ in 0..32 {
+            ensure!(win > 1 && win != self.root, "没有前台窗口");
+            let tree = self.conn.query_tree(win)?.reply()?;
+            if tree.parent == self.root || self.first(win, self.atoms._NET_WM_PID)?.is_some() {
+                return Ok(win);
+            }
+            win = tree.parent;
+        }
+        bail!("未找到前台窗口")
+    }
+}
+
+pub(crate) fn screenshot_windows(at: Option<(i32, i32)>) -> Result<Vec<(Window, u32, Rect)>> {
+    display(|x| {
+        let desktop = x.first(x.root, x.atoms._NET_CURRENT_DESKTOP)?;
+        let mut clients = x.prop(x.root, x.atoms._NET_CLIENT_LIST_STACKING)?;
+        if clients.is_empty() {
+            clients = x.conn.query_tree(x.root)?.reply()?.children;
+        }
+        Ok(clients
+            .into_iter()
+            .rev()
+            .filter_map(|win| x.screenshot_client(win, desktop).ok())
+            .filter(|(_, pid, frame)| {
+                at.is_none_or(|(px, py)| {
+                    *pid != std::process::id() && frame.contains(px as f32, py as f32)
+                })
+            })
+            .take(if at.is_some() { 1 } else { usize::MAX })
+            .collect())
+    })
+}
+
+pub(crate) fn focused_screenshot() -> Result<Rect> {
+    display(|x| {
+        let desktop = x.first(x.root, x.atoms._NET_CURRENT_DESKTOP)?;
+        let client = |win| -> Result<Rect> {
+            let (_, pid, frame) = x.screenshot_client(win, desktop)?;
+            ensure!(
+                pid != std::process::id() || win as usize == settings_window(),
+                "未找到前台窗口"
+            );
+            Ok(frame)
+        };
+        if let Some(win) = x.first(x.root, x.atoms._NET_ACTIVE_WINDOW)?
+            && let Ok(frame) = client(win)
+        {
+            return Ok(frame);
+        }
+        client(x.input_client()?)
+    })
 }
 
 pub fn windows() -> Result<Vec<Target>> {
@@ -658,6 +771,43 @@ fn xid(handle: RawWindowHandle) -> Result<Window> {
         RawWindowHandle::Xlib(h) => Ok(h.window as Window),
         _ => bail!("需要 X11 窗口"),
     }
+}
+
+/// Limit the recording overlay's input independently of its visual shape.
+/// A None mask restores the window's normal hit testing.
+pub(crate) fn recording_input(window: usize, areas: Option<&[[u32; 4]]>) -> Result<()> {
+    let win = Window::try_from(window)?;
+    display(|x| {
+        if let Some(areas) = areas {
+            let rects = areas
+                .iter()
+                .map(|&[left, top, width, height]| {
+                    Ok(x11rb::protocol::xproto::Rectangle {
+                        x: left.try_into()?,
+                        y: top.try_into()?,
+                        width: width.try_into()?,
+                        height: height.try_into()?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            x.conn
+                .shape_rectangles(
+                    SO::SET,
+                    SK::INPUT,
+                    ClipOrdering::UNSORTED,
+                    win,
+                    0,
+                    0,
+                    &rects,
+                )?
+                .check()?;
+        } else {
+            x.conn
+                .shape_mask(SO::SET, SK::INPUT, win, 0, 0, 0u32)?
+                .check()?;
+        }
+        Ok(())
+    })
 }
 
 pub fn overlay(handle: RawWindowHandle, bounds: Rect) -> Result<()> {

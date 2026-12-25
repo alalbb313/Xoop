@@ -489,6 +489,16 @@ impl Long {
         }
         if self.pending {
             match self.worker.as_ref().map(|w| w.rx.try_recv()) {
+                // X11 samples the composited root. A read racing with the
+                // inspection overlay may contain the preview or controls.
+                // Keep scroll acknowledgements, but re-read the pixels once
+                // the transparent aperture has reopened.
+                #[cfg(target_os = "linux")]
+                Some(Ok((_, Ok(Some(_))))) if self.interrupted && !self.stepping => {
+                    self.pending = false;
+                    self.interrupted = false;
+                    self.probe = true;
+                }
                 Some(Ok((at, frame))) => self.receive(frame, at),
                 Some(Err(TryRecvError::Empty)) => {}
                 _ => {
@@ -727,6 +737,16 @@ mod tests {
             .unwrap();
         capture.poll();
     }
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn preview_opened_during_x11_read_discards_only_the_old_pixels() {
+        let mut c = scene();
+        c.interrupted = true;
+        inject(&mut c, Ok(Some(capture::Page::new(RgbaImage::new(36, 80)))));
+        assert_eq!(c.page().image.height(), 64);
+        assert!(!c.pending && !c.interrupted && c.probe);
+    }
+
     #[test]
     fn delayed_ui_poll_uses_worker_timestamp_but_a_preview_hold_does_not_time_out() {
         let mut c = scene();

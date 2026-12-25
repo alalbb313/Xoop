@@ -1,12 +1,15 @@
 //! CPUI reports logical scroll distance, scaled by the system line count
 //! and the font. Keep the actual signed WM_MOUSEWHEEL units for forwarding.
+#[cfg(any(not(target_os = "macos"), test))]
 use std::cell::Cell;
 #[cfg(windows)]
 use std::rc::Rc;
 
+#[cfg(any(not(target_os = "macos"), test))]
 #[derive(Default)]
 struct Pending(Cell<Option<i32>>);
 
+#[cfg(any(not(target_os = "macos"), test))]
 impl Pending {
     #[cfg(any(windows, test))]
     fn push(&self, wparam: usize) {
@@ -41,15 +44,24 @@ impl Pending {
 pub(in crate::desktop) struct Wheel {
     #[cfg(windows)]
     pending: Rc<Pending>,
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     pending: Pending,
+    #[cfg(target_os = "macos")]
+    remainder: f32,
     pub(in crate::desktop) delta: Option<i16>,
 }
 
 impl Wheel {
     pub(in crate::desktop) fn frame(&mut self, cpui: f32) {
         // Drain every frame, including selection, dragging and toolbar use.
-        self.delta = self.pending.take(cpui);
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.delta = self.pending.take(cpui);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.delta = pixel_scroll(cpui, &mut self.remainder);
+        }
     }
 
     #[cfg(windows)]
@@ -91,6 +103,19 @@ impl Wheel {
             }
         }
     }
+}
+
+// CoreGraphics forwards pixel distances. Preserve fractional trackpad
+// motion across frames instead of sending a full notch for every event.
+#[cfg(any(target_os = "macos", test))]
+fn pixel_scroll(distance: f32, remainder: &mut f32) -> Option<i16> {
+    if !distance.is_finite() || distance == 0. {
+        return None;
+    }
+    let pixels = *remainder - distance;
+    *remainder = pixels.fract();
+    let whole = pixels as i16;
+    (whole != 0).then_some(whole)
 }
 
 #[cfg(test)]
@@ -149,6 +174,17 @@ mod tests {
         assert_eq!(Rc::strong_count(&wheel.pending), 1);
         wheel.frame(0.);
         assert_eq!(wheel.delta, None);
+    }
+
+    #[test]
+    fn trackpad_scroll_does_not_inflate_fractional_pixel_deltas() {
+        let mut remainder = 0.;
+        assert_eq!(pixel_scroll(0.75, &mut remainder), None);
+        assert_eq!(pixel_scroll(0., &mut remainder), None);
+        assert_eq!(pixel_scroll(0.5, &mut remainder), Some(-1));
+        assert_eq!(pixel_scroll(-2.25, &mut remainder), Some(2));
+        assert_eq!(pixel_scroll(f32::NAN, &mut remainder), None);
+        assert_eq!(remainder, 0.);
     }
 
     #[test]

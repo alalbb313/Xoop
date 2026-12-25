@@ -3,11 +3,17 @@
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Codec {
+    Avc,
+    Hevc,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::desktop) struct Quality {
     max_height: i32,
     align: i32,
     pub(in crate::desktop) fps: u32,
-    pub(super) hevc: bool,
+    pub(super) codec: Option<Codec>,
     pub(super) hardware: bool,
     bitrate_preset: u8,
 }
@@ -18,14 +24,18 @@ impl Quality {
             max_height: [480, 720, 1080, 1440, 2160][height.min(4) as usize],
             align: 4,
             fps: [24, 30, 60, 15, 10, 5][rate.min(5) as usize],
-            hevc: false,
+            codec: None,
             hardware: true,
             bitrate_preset: 1,
         }
     }
     pub(in crate::desktop) fn configured(cfg: &crate::desktop::ToolsConfig) -> Self {
         Self {
-            hevc: cfg.video_encoder == 2,
+            codec: match cfg.video_encoder {
+                0 => None,
+                1 => Some(Codec::Avc),
+                _ => Some(Codec::Hevc),
+            },
             hardware: cfg.video_hardware,
             bitrate_preset: cfg.video_bitrate.min(2),
             ..Self::video(cfg.video_quality, cfg.video_fps)
@@ -37,7 +47,7 @@ impl Quality {
             max_height: [480, 720, 1080][height.min(2) as usize],
             align: 2,
             fps: [10, 15, 24][rate.min(2) as usize],
-            hevc: false,
+            codec: None,
             hardware: false,
             bitrate_preset: 1,
         }
@@ -55,6 +65,17 @@ impl Quality {
     }
     pub(in crate::desktop) fn interval(self) -> Duration {
         Duration::from_nanos(1_000_000_000 / u64::from(self.fps))
+    }
+    // Prefer broadly playable AVC in Auto mode. A forced choice must never
+    // produce a file with a different video codec.
+    pub(super) fn choose_codec<T, E>(
+        self,
+        mut open: impl FnMut(Codec) -> Result<T, E>,
+    ) -> Result<T, E> {
+        if let Some(codec) = self.codec {
+            return open(codec);
+        }
+        open(Codec::Avc).or_else(|error| open(Codec::Hevc).map_err(|_| error))
     }
     // CapVideo chooses a fixed quantizer first and a quality score for
     // encoders that cannot pin the quantizer.
@@ -116,7 +137,7 @@ mod tests {
     fn recording_codec_and_bitrate_defaults_survive_old_profiles() {
         let mut cfg: crate::desktop::ToolsConfig = serde_json::from_str("{}").unwrap();
         let defaults = Quality::configured(&cfg);
-        assert!(defaults.hardware && !defaults.hevc && cfg.video_exclude_toolbar);
+        assert!(defaults.hardware && defaults.codec.is_none() && cfg.video_exclude_toolbar);
         assert!(!cfg.video_through && !cfg.video_peek && !cfg.video_mic_disabled);
         assert_eq!(defaults.bitrate(1920, 1080), 7_962_000);
         cfg.video_hardware = false;
@@ -124,8 +145,30 @@ mod tests {
         for (index, expected) in [(0, 4_478_000), (1, 7_962_000), (2, 12_939_000)] {
             cfg.video_bitrate = index;
             let q = Quality::configured(&cfg);
-            assert!(q.hevc && !q.hardware);
+            assert_eq!(q.codec, Some(Codec::Hevc));
+            assert!(!q.hardware);
             assert_eq!(q.bitrate(1920, 1080), expected);
+        }
+    }
+
+    #[test]
+    fn only_automatic_mode_can_change_codecs() {
+        for (setting, expected, available) in [
+            (0, vec![Codec::Avc, Codec::Hevc], true),
+            (1, vec![Codec::Avc], false),
+            (2, vec![Codec::Hevc], true),
+        ] {
+            let q = Quality::configured(&crate::desktop::ToolsConfig {
+                video_encoder: setting,
+                ..Default::default()
+            });
+            let mut attempted = Vec::new();
+            let chosen = q.choose_codec(|codec| {
+                attempted.push(codec);
+                (codec == Codec::Hevc).then_some(codec).ok_or(())
+            });
+            assert_eq!(attempted, expected);
+            assert_eq!(chosen.is_ok(), available);
         }
     }
 

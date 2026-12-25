@@ -49,7 +49,13 @@ fn recognition() -> Result<()> {
     let image = source();
     for pref in [2, 3, TESSERACT] {
         set_ocr_preference(pref);
-        let (text, regions) = ocr_regions(&image)?;
+        let (text, regions) = ocr_regions(
+            &image,
+            OcrOptions {
+                preference: pref,
+                locale: "zh",
+            },
+        )?;
         let compact = text.split_whitespace().collect::<String>().to_lowercase();
         let count = regions.iter().flatten().count();
         println!(
@@ -87,7 +93,11 @@ fn recording() -> Result<()> {
     ensure!(Path::new(tool.get_program()).starts_with(root.join("runtime")));
     for hevc in [false, true] {
         let mut quality = Quality::video(0, 0);
-        quality.hevc = hevc;
+        quality.codec = Some(if hevc {
+            quality::Codec::Hevc
+        } else {
+            quality::Codec::Avc
+        });
         quality.hardware = false;
         let path = root.join(if hevc { "hevc.mp4" } else { "avc.mp4" });
         let writer = mp4::Encoder::with_sources(&path, 161, 91, false, false, quality)?;

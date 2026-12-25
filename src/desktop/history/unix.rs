@@ -86,12 +86,15 @@ fn read(picture_only: bool, rich_text: bool) -> Option<(Content, Option<rich::Do
             if let Ok(files) = clip.get().file_list()
                 && (1..=256).contains(&files.len())
             {
-                let paths: Vec<_> = files
+                let paths: Option<Vec<_>> = files
                     .into_iter()
-                    .filter(|p| p.is_absolute())
-                    .map(|p| p.to_string_lossy().into_owned())
+                    .map(|p| {
+                        p.is_absolute()
+                            .then(|| p.into_os_string().into_string().ok())
+                            .flatten()
+                    })
                     .collect();
-                if !paths.is_empty()
+                if let Some(paths) = paths
                     && paths.iter().map(|p| p.len() + 1).sum::<usize>() < MAX_TEXT_BYTES / 2
                 {
                     return Ok((Some(Content::Files(paths)), None));
@@ -149,8 +152,16 @@ pub(in crate::desktop) fn pasted_picture() -> Option<Content> {
 }
 
 fn publish(f: impl FnOnce(&mut Clipboard) -> Result<()>) -> Result<()> {
+    // Start the XFixes subscription before claiming the selection, including
+    // when history is disabled. Observe the change before recording the ID.
+    #[cfg(target_os = "linux")]
+    let _ = sequence();
     clipboard(f)?;
-    WRITTEN.store(sequence(), Ordering::Release);
+    #[cfg(target_os = "linux")]
+    let written = x11::after_write();
+    #[cfg(target_os = "macos")]
+    let written = sequence();
+    WRITTEN.store(written, Ordering::Release);
     Ok(())
 }
 
@@ -162,8 +173,8 @@ pub(super) fn copy_unicode(_: usize, text: &str) -> Result<()> {
     publish(|clip| Ok(clip.set_text(text)?))
 }
 
-pub(super) fn copy_html(html: &str, text: &str) -> Result<()> {
-    publish(|clip| Ok(clip.set_html(html, Some(text))?))
+pub(super) fn copy_html(html: &str, text: Option<&str>) -> Result<()> {
+    publish(|clip| Ok(clip.set_html(html, text)?))
 }
 pub(in crate::desktop) fn copy_pixels(_: usize, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
     let pixels = u64::from(w) * u64::from(h);
@@ -197,14 +208,14 @@ pub(in crate::desktop) fn copy_content(owner: usize, content: &Content) -> Resul
     }
 }
 
-pub(in crate::desktop) fn captured_file(
-    _: usize,
-    path: &std::path::Path,
-    _cut: bool,
-) -> Result<()> {
-    // Finder supports moving the copied file with Option-Command-V. A
-    // portable text/uri-list must never delete the just-created capture.
+pub(in crate::desktop) fn captured_file(_: usize, path: &std::path::Path, cut: bool) -> Result<()> {
     ensure!(path.is_absolute() && path.is_file());
+    #[cfg(target_os = "linux")]
+    if cut {
+        return publish(|_| x11::cut_file(path));
+    }
+    #[cfg(target_os = "macos")]
+    let _ = cut; // Finder moves the copied file with Option-Command-V.
     publish(|clip| Ok(clip.set().file_list(&[path])?))
 }
 
@@ -212,10 +223,10 @@ impl Watch {
     pub(super) fn new() -> std::io::Result<Self> {
         let (cancel, stop) = mpsc::channel::<()>();
         let (tx, items) = mpsc::sync_channel(1);
+        let mut last = sequence();
         thread::Builder::new()
             .name("Xoop clipboard".into())
             .spawn(move || {
-                let mut last = sequence();
                 if last == 0 {
                     return;
                 }
@@ -252,36 +263,19 @@ impl History {
             return copy_text(ui, line);
         }
         let item = self.entries.get(index).context("clipboard item")?;
+        if let Some(doc) = &item.rich
+            && item.format == CF_DIBV5
+        {
+            return copy_html(&doc.fragment, None);
+        }
         let content = item.content().context("clipboard item")?;
         if let Some(doc) = &item.rich
             && let Content::Text(text) = &content
         {
-            return copy_html(&doc.fragment, text);
+            return copy_html(&doc.fragment, Some(text));
         }
         copy_content(native_owner(ui)?, &content)
     }
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn window_rect(owner: usize) -> Option<(crate::layout::Rect, f32)> {
-    use objc2_app_kit::{NSScreen, NSWindow};
-    let mtm = objc2::MainThreadMarker::new()?;
-    let height = NSScreen::screens(mtm).firstObject()?.frame().size.height;
-    // The owner token is a live NSWindow from window_hwnd during the frame.
-    let window = unsafe { (owner as *const NSWindow).as_ref() }?;
-    let r = window.frame();
-    let rect = crate::layout::Rect::new(
-        r.origin.x as f32,
-        (height - r.origin.y - r.size.height) as f32,
-        r.size.width as f32,
-        r.size.height as f32,
-    );
-    Some((rect, window.backingScaleFactor() as f32))
-}
-
-#[cfg(target_os = "linux")]
-pub(super) fn window_rect(owner: usize) -> Option<(crate::layout::Rect, f32)> {
-    x11::window_rect(owner).ok().map(|r| (r, 1.))
 }
 
 #[cfg(test)]

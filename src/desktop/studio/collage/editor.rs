@@ -592,7 +592,7 @@ impl Collage {
                     self.refresh();
                 }
             }
-            Command::Save => self.save_as(ui, SaveAs::Image),
+            Command::Save => self.save_as(ui, SaveAs::Image(self.still)),
         }
         ui.request_repaint();
     }
@@ -706,7 +706,7 @@ impl Collage {
                         let target = if self.document {
                             SaveAs::Document(self.settings)
                         } else {
-                            SaveAs::Image
+                            SaveAs::Image(self.still)
                         };
                         self.save_as(ui, target);
                     }

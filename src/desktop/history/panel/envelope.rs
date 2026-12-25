@@ -2,7 +2,7 @@
 //! basket shows only Recent, which is independent of the clipboard archive.
 use super::*;
 use crate::desktop::{BasketAction, RackPopup};
-use cpui::{DragOut, Font, Path, Response, Scrollbar, Style};
+use cpui::{Font, Path, Response, Scrollbar, Style};
 use std::path::PathBuf;
 
 mod content;
@@ -996,7 +996,7 @@ fn drag(item: &Item, files: &Arc<Mutex<Option<tempfile::TempDir>>>) -> DragOut {
         let files = files.clone();
         return DragOut::files_later(1, move || {
             let get = || -> Option<PathBuf> {
-                let png = if let Some(b) = bitmap {
+                let png = if let Some(b) = bitmap.as_ref() {
                     let (w, h) = b.size();
                     png_bytes(w, h, b.rgba()).ok()?
                 } else {
@@ -1160,7 +1160,7 @@ impl Envelope {
                         } else if body.clicked() {
                             action = Some(Choice::Preview);
                         }
-                        let _ = ui.drag_out(&body, || {
+                        drag_out(ui, &body, || {
                             if let Some(path) = self.location(item).filter(|p| p.is_file()) {
                                 DragOut::files([path.clone()])
                             } else {

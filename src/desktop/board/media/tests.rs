@@ -34,6 +34,66 @@ fn live_and_album_keep_separate_edit_stacks_when_reordered() {
     assert!(b.media.confirm);
 }
 #[test]
+fn demo_recorder_starts_in_the_configured_format_and_keeps_its_audio_defaults() {
+    let mut cfg = crate::desktop::ToolsConfig {
+        gif_fps: 1,
+        video_fps: 2,
+        ..Default::default()
+    };
+    // Switching back to MP4 should remember APNG for the animation button.
+    for (index, animation, extension) in [
+        (0, true, "gif"),
+        (1, true, "webp"),
+        (2, true, "png"),
+        (3, false, "png"),
+    ] {
+        cfg.select_recording(index);
+        let mut b = demo();
+        b.configure_demo(&cfg);
+        assert!(b.media_command(Tool::Record));
+        assert_eq!(Button::Gif.glyph(&b.media).2, animation);
+        assert_eq!(b.media.gif_format.extension(), extension);
+        assert_eq!(b.media.quality().fps, if animation { 15 } else { 60 });
+        assert_eq!(b.media.disabled(Button::Audio), animation);
+        assert!(!b.media.system && !b.media.mic);
+    }
+}
+
+#[test]
+fn settings_refresh_keeps_local_toggles_and_updates_the_next_recording() {
+    let mut b = demo();
+    let mut cfg = crate::desktop::ToolsConfig::default();
+    b.configure_demo(&cfg);
+    b.media.system = true;
+    b.media.mic = true;
+    b.media.gif = true;
+    assert!(!Button::Mic.glyph(&b.media).2 && !Button::Audio.glyph(&b.media).2);
+    cfg.gif_fps = 2;
+    cfg.gif_quality = 0;
+    cfg.still = crate::desktop::StillFormat::Webp;
+    cfg.video_key_overlay = 1;
+    cfg.video_exclude_toolbar = false;
+    b.configure_capture(&cfg);
+    assert_eq!(b.media.quality().fps, 24);
+    assert_eq!(b.media.quality().dimensions([960, 960]), [480, 480]);
+    assert_eq!(b.media.still, cfg.still);
+    assert_eq!(b.media.hud.side, Some(true));
+    assert!(b.media.include_toolbar && b.media.gif && b.media.system && b.media.mic);
+    cfg.select_recording(2);
+    cfg.video_mic_disabled = true;
+    b.configure_capture(&cfg);
+    assert!(b.media.gif && !b.media.mic);
+    assert_eq!(b.media.gif_format.extension(), "png");
+    cfg.select_recording(3);
+    cfg.video_fps = 5;
+    b.configure_capture(&cfg);
+    assert!(!b.media.gif);
+    assert_eq!(b.media.quality().fps, 5);
+    assert!(b.media.disabled(Button::Mic));
+    assert!(Button::Audio.glyph(&b.media).2);
+}
+
+#[test]
 fn snapshot_grid_wraps_at_five_and_caps_visible_rows() {
     let mut b = demo();
     let size = (1040., 580.);
@@ -184,12 +244,29 @@ fn recorder_peek_requires_a_drag_to_the_monitor_edge() {
     assert_eq!(bar.panel.h, 4.);
     assert_eq!(bar.panel.y, 0.);
     assert!(bar.buttons.is_empty());
-    b.dock.detach();
+    b.configure_capture(&Default::default());
+    assert!(!b.dock.attached && !b.dock.collapsed);
+    b.media.peek = true;
     b.toolbar = Some((20., 120.));
     b.media.grip_moved = true;
     b.settle_toolbar(size);
     assert!(!b.dock.collapsed);
     assert_eq!(b.toolbar, Some((20., 120.)));
+}
+
+#[test]
+fn recorded_demo_toolbar_uses_the_whole_canvas_and_respects_the_hidden_strip() {
+    let mut b = demo();
+    b.selected = None;
+    let size = (1040., 580.);
+    let original = RgbaImage::from_pixel(1040, 580, Rgba([70, 80, 90, 255]));
+    let mut scene = original.clone();
+    b.overlay_video_toolbar(size, false, &mut scene);
+    assert_ne!(scene, original);
+    b.dock.hidden = true;
+    scene.clone_from(&original);
+    b.overlay_video_toolbar(size, false, &mut scene);
+    assert_eq!(scene, original);
 }
 
 #[test]

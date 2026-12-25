@@ -75,7 +75,10 @@ impl Frame {
     pub fn zoom(self, anchor: Point, scale: f32, image: (u32, u32), dpi: f32) -> Self {
         let dpi = dpi.max(0.1);
         let max = (16000. / image.0.max(image.1) as f32).clamp(1., 10.);
-        let scale = scale.clamp(0.1, max);
+        // Auto-fit can open a very long capture below 10%. The first wheel
+        // or edge-resize gesture must not suddenly enlarge it to 10%.
+        let min = self.scale(image, dpi).min(0.1);
+        let scale = scale.clamp(min, max);
         let side = |n: u32| (n as f32 * scale).round().max(1.) / dpi;
         let size = (side(image.0), side(image.1));
         let shift = |old: f32, new: f32, a: f32| (old - new) * (a / old.max(0.01));
@@ -165,6 +168,20 @@ pub(super) fn cover((w, h): Point, (iw, ih): (u32, u32), zoom: f32) -> Rect {
 const GREEN: Color = Color::hex(0x34c759);
 const WHITE: Color = Color::hex(0xffffff);
 
+// CPUI supplies trackpad distance in logical pixels, not one wheel notch per
+// frame. Keep the fractional remainder for slow drags and high refresh rates.
+#[cfg(unix)]
+fn trackpad_delta(pending: &mut f32, scroll: f32, opacity: bool) -> Option<i16> {
+    if !scroll.is_finite() || scroll == 0. {
+        return None;
+    }
+    let quantum = if opacity { 24. } else { 1. };
+    *pending = (*pending - scroll * (120. / 48.)).clamp(-1200., 1200.);
+    let delta = (*pending / quantum).trunc() * quantum;
+    *pending -= delta;
+    (delta != 0.).then_some(delta as i16)
+}
+
 impl View {
     pub fn frame_wheel(&mut self, ui: &Ui<'_>) {
         #[cfg(windows)]
@@ -173,6 +190,21 @@ impl View {
         {
             self.wheel.attach(hwnd as usize);
             self.wheel_mounted = true;
+        }
+        #[cfg(unix)]
+        {
+            let input = ui.input();
+            if input.scroll_began || input.scroll_notches {
+                self.pending_scroll = 0.;
+            }
+            if !input.scroll_notches {
+                self.wheel.delta = trackpad_delta(
+                    &mut self.pending_scroll,
+                    input.scroll,
+                    self.behavior.wheel == 2 && !input.command,
+                );
+                return;
+            }
         }
         self.wheel.frame(ui.input().scroll);
     }
@@ -395,8 +427,32 @@ fn client_cursor(ui: &Ui<'_>) -> Option<Point> {
 fn client_cursor(ui: &Ui<'_>) -> Option<Point> {
     let (x, y) = super::screen_cursor()?;
     let (wx, wy) = ui.window_position()?;
-    let scale = super::super::screen_scale(ui);
-    Some((x / scale - wx, y / scale - wy))
+    #[cfg(target_os = "linux")]
+    {
+        let (w, h) = ui.window_size();
+        let r =
+            crate::platform::refresh::physical_frame(ui, crate::layout::Rect::new(wx, wy, w, h));
+        let scale = super::super::screen_scale(ui);
+        Some(((x - r.x) / scale, (y - r.y) / scale))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Some((x - wx, y - wy))
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn trackpad_distance_does_not_depend_on_the_number_of_frames() {
+    for opacity in [false, true] {
+        let mut pending = 0.;
+        let slow: i16 = (0..96)
+            .filter_map(|_| trackpad_delta(&mut pending, -0.5, opacity))
+            .sum();
+        assert_eq!(slow, 120);
+        assert_eq!(trackpad_delta(&mut pending, 48., opacity), Some(-120));
+        assert_eq!(trackpad_delta(&mut pending, f32::NAN, opacity), None);
+    }
 }
 
 fn draw_button(
@@ -464,6 +520,15 @@ mod tests {
         assert_eq!((z.origin.0 + 315., z.origin.1 + 165.), (110., 130.));
         assert_eq!(FRAME.zoom((0., 0.), 0., (600, 400), 2.).size, (30., 20.));
         assert_eq!(FRAME.zoom((0., 0.), 25., (5000, 3000), 1.).size.0, 16000.);
+        let tall = Frame {
+            size: (36., 720.),
+            ..FRAME
+        };
+        assert_eq!(tall.zoom((0., 0.), 0.04, (1000, 20000), 1.5), tall);
+        assert_eq!(
+            tall.zoom((0., 0.), 0.06, (1000, 20000), 1.5).size,
+            (40., 800.)
+        );
     }
     #[test]
     fn edge_resize_fixes_opposite_corner_and_drag_preserves_size() {

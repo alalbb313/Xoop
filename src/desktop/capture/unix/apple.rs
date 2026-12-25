@@ -9,15 +9,15 @@ use objc2::{
     runtime::{AnyClass, AnyObject},
 };
 use objc2_core_foundation::{CFRetained, CFType, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{
-    CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, CGWindowListCopyWindowInfo,
-    CGWindowListOption,
-};
+use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
 use objc2_foundation::{NSArray, NSData, NSString};
 use std::{
     ffi::c_void,
     ptr::{self, NonNull},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -128,9 +128,34 @@ pub(in crate::desktop::capture) fn top_level_frames() -> Vec<WindowHit> {
 }
 
 pub(super) fn focused() -> Option<[i32; 4]> {
+    let active = objc2_app_kit::NSWorkspace::sharedWorkspace()
+        .frontmostApplication()?
+        .processIdentifier() as u32;
+    let own = std::process::id();
+    let settings = (active == own)
+        .then(crate::platform::focused_settings_number)
+        .flatten();
+    if active == own
+        && settings.is_none()
+        && let Some(mtm) = objc2::MainThreadMarker::new()
+        && objc2_app_kit::NSApplication::sharedApplication(mtm)
+            .keyWindow()
+            .is_some_and(|window| window.isVisible() && !window.isMiniaturized())
+    {
+        return None;
+    }
     let (x, y, r, b) = top_level_frames()
         .into_iter()
-        .find(|f| f.pid != std::process::id())?
+        .find(|f| {
+            if active != own {
+                f.pid == active
+            } else if let Some(number) = settings {
+                f.pid == own && f.hwnd == number
+            } else {
+                // AppKit can leave the application active after ordering out MAIN.
+                f.pid != own
+            }
+        })?
         .frame;
     Some([x, y, r - x, b - y])
 }
@@ -194,6 +219,7 @@ pub(super) fn element_frames(hit: WindowHit, at: (i32, i32)) -> Vec<WindowFrame>
 }
 
 static EXCLUDED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static EXCLUSION_REVISION: AtomicUsize = AtomicUsize::new(0);
 pub(in crate::desktop) fn exclude_overlay(handle: usize) -> bool {
     if handle == 0 || objc2::MainThreadMarker::new().is_none() {
         return false;
@@ -212,6 +238,7 @@ pub(in crate::desktop) fn exclude_overlay(handle: usize) -> bool {
             list.remove(0);
         }
         list.push(id);
+        EXCLUSION_REVISION.fetch_add(1, Ordering::Release);
     }
     true
 }
@@ -295,7 +322,8 @@ fn parts(area: [i32; 4]) -> Result<Vec<Part>> {
         let _ = tx.send(unsafe { Retained::retain(content) }.map(Content));
     });
     unsafe {
-        let _: () = msg_send![&SHAREABLE_CONTENT,getShareableContentExcludingDesktopWindows:false, onScreenWindowsOnly:true, completionHandler:&*callback];
+        // A newly registered HUD may not have been ordered on screen yet.
+        let _: () = msg_send![&SHAREABLE_CONTENT,getShareableContentExcludingDesktopWindows:false, onScreenWindowsOnly:false, completionHandler:&*callback];
     }
     let source = rx
         .recv_timeout(std::time::Duration::from_secs(5))?
@@ -352,21 +380,44 @@ fn parts(area: [i32; 4]) -> Result<Vec<Part>> {
 pub(super) struct Reader {
     area: [i32; 4],
     parts: Vec<Part>,
+    revision: usize,
 }
 impl Reader {
     pub(super) fn new(area: [i32; 4]) -> Result<Self> {
         ensure!(
-            CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess(),
+            crate::platform::request_screen_capture(),
             "请在系统设置中允许 Xoop 录制屏幕"
         );
+        let revision = EXCLUSION_REVISION.load(Ordering::Acquire);
         let parts = if AnyClass::get(c"SCScreenshotManager").is_some() {
             autoreleasepool(|_| parts(area))?
         } else {
             vec![]
         };
-        Ok(Self { area, parts })
+        Ok(Self {
+            area,
+            parts,
+            revision,
+        })
     }
     pub(super) fn frame(&mut self) -> Result<RgbaImage> {
+        let frame = self.read_frame()?;
+        // Do not mix the pre-HUD filter with a frame taken while a new
+        // controller was being registered. Bound retries to one per frame.
+        if self.revision != EXCLUSION_REVISION.load(Ordering::Acquire) {
+            return self.read_frame();
+        }
+        Ok(frame)
+    }
+
+    fn read_frame(&mut self) -> Result<RgbaImage> {
+        let revision = EXCLUSION_REVISION.load(Ordering::Acquire);
+        if self.revision != revision {
+            if !self.parts.is_empty() {
+                self.parts = autoreleasepool(|_| parts(self.area))?;
+            }
+            self.revision = revision;
+        }
         let [left, top, w, h] = self.area;
         let Some(manager) = AnyClass::get(c"SCScreenshotManager") else {
             // macOS 13 predates SCScreenshotManager. Resolve the legacy API
@@ -438,7 +489,51 @@ impl Reader {
     }
 }
 
-pub(super) fn recognize(gray: &image::GrayImage) -> Result<Vec<(String, [f32; 4])>> {
+fn vision_language<'a>(locale: &str, supported: &'a [String]) -> Option<&'a str> {
+    let tag = match locale {
+        "zh" => "zh-Hans",
+        "zh_hant" => "zh-Hant",
+        "no" => "nb",
+        other => other,
+    };
+    supported.iter().map(String::as_str).find(|s| {
+        s.eq_ignore_ascii_case(tag)
+            || s.get(..tag.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(tag))
+                && s.as_bytes().get(tag.len()) == Some(&b'-')
+    })
+}
+
+fn vision_languages() -> &'static [String] {
+    static LANGUAGES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    LANGUAGES.get_or_init(|| {
+        autoreleasepool(|_| unsafe {
+            // Ask Vision for this OS and request revision. Its language list
+            // varies by system version and recognition level.
+            let request: Retained<AnyObject> = msg_send![class!(VNRecognizeTextRequest), new];
+            let list: Option<Retained<NSArray<NSString>>> = msg_send![&*request,
+            supportedRecognitionLanguagesAndReturnError:ptr::null_mut::<*mut AnyObject>()];
+            list.map(|items| items.to_vec().into_iter().map(|s| s.to_string()).collect())
+                .unwrap_or_default()
+        })
+    })
+}
+
+pub(super) fn supports_language(locale: &str) -> bool {
+    let supported = vision_languages();
+    supported.is_empty() || vision_language(locale, supported).is_some()
+}
+
+#[test]
+fn match_vision_source_languages_without_confusing_chinese_scripts() {
+    let langs = ["zh-Hant", "zh-Hans", "en-US", "ja-JP"].map(String::from);
+    assert_eq!(vision_language("zh", &langs), Some("zh-Hans"));
+    assert_eq!(vision_language("zh_hant", &langs), Some("zh-Hant"));
+    assert_eq!(vision_language("ja", &langs), Some("ja-JP"));
+    assert_eq!(vision_language("he", &langs), None);
+}
+
+pub(super) fn recognize(gray: &image::GrayImage, locale: &str) -> Result<Vec<(String, [f32; 4])>> {
     use image::ImageEncoder;
     use objc2::rc::Allocated;
     let mut png = Vec::new();
@@ -456,6 +551,17 @@ pub(super) fn recognize(gray: &image::GrayImage) -> Result<Vec<(String, [f32; 4]
         let alloc: Allocated<AnyObject> = msg_send![&VISION_HANDLER, alloc];
         let handler: Retained<AnyObject> = msg_send![alloc,initWithData:&*data, options:&*config];
         let request: Retained<AnyObject> = msg_send![class!(VNRecognizeTextRequest), new];
+        let languages = vision_languages();
+        if let Some(first) = vision_language(locale, languages) {
+            let mut tags = vec![NSString::from_str(first)];
+            if let Some(english) = vision_language("en", languages)
+                && first != english
+            {
+                tags.push(NSString::from_str(english));
+            }
+            let tags = NSArray::from_retained_slice(&tags);
+            let _: () = msg_send![&*request,setRecognitionLanguages:&*tags];
+        }
         let _: () = msg_send![&*request,setAutomaticallyDetectsLanguage:true];
         let _: () = msg_send![&*request,setUsesLanguageCorrection:true];
         let requests = NSArray::from_slice(&[&*request]);

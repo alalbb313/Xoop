@@ -96,7 +96,26 @@ pub(crate) fn supports_hevc() -> bool {
             let codecs = String::from_utf8_lossy(&o.stdout);
             codecs.contains("libx265")
                 || (cfg!(target_os = "macos") && codecs.contains("hevc_videotoolbox"))
+                || hardware_hevc(&codecs)
         })
+}
+
+// The menu reports candidates only. The encoder worker probes the requested
+// size, pixel format and device before starting an actual recording.
+#[cfg(target_os = "linux")]
+fn hardware_hevc(codecs: &str) -> bool {
+    (codecs.contains("hevc_nvenc") && std::path::Path::new("/dev/nvidia0").exists())
+        || (codecs.contains("hevc_vaapi")
+            && std::fs::read_dir("/dev/dri").is_ok_and(|nodes| {
+                nodes
+                    .flatten()
+                    .any(|e| e.file_name().to_string_lossy().starts_with("renderD"))
+            }))
+}
+
+#[cfg(target_os = "macos")]
+fn hardware_hevc(_: &str) -> bool {
+    false
 }
 
 /// The requesting panel owns the receiver. Closing it cancels the recording

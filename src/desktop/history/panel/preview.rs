@@ -274,7 +274,7 @@ impl Flyout {
         let scale = ui.scale_factor().max(0.1);
         let gap = (gap * scale).round() as i32;
         let placement = item.filter(|_| owner != 0).and_then(|(entry, anchor)| {
-            let (panel, work) = geometry(owner).ok()?;
+            let (panel, work) = geometry(ui, owner).ok()?;
             let (right, space) = placement(work, panel, gap)?;
             Some((entry, anchor, panel, work, right, space))
         });
@@ -460,20 +460,20 @@ pub(super) struct RECT {
 }
 
 #[cfg(unix)]
-pub(super) fn geometry(owner: usize) -> Result<(RECT, RECT)> {
-    let (b, dpi) = unix::window_rect(owner).context("clipboard panel")?;
-    let (x, y) = b.center();
-    let screen = crate::platform::screens()?
-        .into_iter()
-        .find(|s| s.bounds.contains(x, y))
-        .context("clipboard display")?;
-    let pixels = |r: crate::layout::Rect| RECT {
+pub(super) fn geometry(ui: &Ui<'_>, _: usize) -> Result<(RECT, RECT)> {
+    // Both the panel and work area must use CPUI's logical monitor origin.
+    // Querying X11 on each hover also stalls previews on remote displays.
+    let (x, y) = ui.window_position().context("clipboard panel")?;
+    let (w, h) = ui.window_size();
+    let screen = ui.window_monitor().context("clipboard display")?;
+    let dpi = ui.scale_factor().max(0.1);
+    let pixels = |r: Rect| RECT {
         left: (r.x * dpi).round() as i32,
         top: (r.y * dpi).round() as i32,
         right: ((r.x + r.w) * dpi).round() as i32,
         bottom: ((r.y + r.h) * dpi).round() as i32,
     };
-    Ok((pixels(b), pixels(screen.work)))
+    Ok((pixels(Rect::new(x, y, w, h)), pixels(screen.work_area)))
 }
 
 fn placement(work: RECT, panel: RECT, gap: i32) -> Option<(bool, i32)> {
@@ -483,7 +483,7 @@ fn placement(work: RECT, panel: RECT, gap: i32) -> Option<(bool, i32)> {
 }
 
 #[cfg(windows)]
-pub(super) fn geometry(owner: usize) -> Result<(RECT, RECT)> {
+pub(super) fn geometry(_: &Ui<'_>, owner: usize) -> Result<(RECT, RECT)> {
     let hwnd = owner as HWND;
     let mut panel = RECT::default();
     let mut mon = MONITORINFO {

@@ -33,22 +33,39 @@ enum Frame {
 }
 
 impl Plan {
-    fn read(self, black: bool) -> Result<Frame> {
+    fn read(self, black: bool, show_cursor: bool) -> Result<Frame> {
         Ok(match self {
             Plan::Select(action, preset) => {
                 let cursor = !matches!(action, Action::Demo | Action::Long | Action::Video);
                 let snapshot = capture::freeze(action == Action::Demo, cursor, black)?;
                 Frame::Board(snapshot, action, preset)
             }
-            Plan::Copy(rect) => Frame::Copy(capture::region(rect)?, rect),
+            Plan::Copy(rect) => {
+                // Silent captures bypass the board, including its cursor layer.
+                let cursor = show_cursor.then(capture::cursor_image).flatten();
+                let mut pixels = capture::region(rect)?;
+                if let Some((x, y, image)) = cursor {
+                    overlay_cursor(&mut pixels, rect, x, y, &image);
+                }
+                Frame::Copy(pixels, rect)
+            }
         })
     }
+}
+
+fn overlay_cursor(pixels: &mut RgbaImage, rect: [i32; 4], x: i32, y: i32, cursor: &RgbaImage) {
+    image::imageops::overlay(
+        pixels,
+        cursor,
+        i64::from(x) - i64::from(rect[0]),
+        i64::from(y) - i64::from(rect[1]),
+    );
 }
 
 pub(super) struct Pending(Stage);
 
 enum Stage {
-    ClosingRack(Plan),
+    WaitingForDesktop(Action),
     Reading(mpsc::Receiver<Result<Frame>>),
 }
 
@@ -73,6 +90,28 @@ impl Studio {
                 "无法读取屏幕画面"
             );
         }
+        if self.waiting_for_desktop(app) {
+            // Resolve the foreground only once CPUI has applied the hides.
+            self.snapshot = Some(Pending(Stage::WaitingForDesktop(action)));
+            return Ok(());
+        }
+        self.start_snapshot(app, action, false)
+    }
+
+    fn waiting_for_desktop(&self, app: &AppControl<'_>) -> bool {
+        crate::desktop::rack::surface_open(app)
+            || (cfg!(unix)
+                && self.settings_hold.is_some()
+                && app.is_window_visible(super::Window::MAIN)
+                && !app.is_window_minimized(super::Window::MAIN))
+    }
+
+    fn start_snapshot(
+        &mut self,
+        app: &AppControl<'_>,
+        action: Action,
+        rack_closed: bool,
+    ) -> Result<()> {
         let rect = match action {
             Action::Repeat => Some(
                 self.last_rect
@@ -84,33 +123,17 @@ impl Studio {
             _ => None,
         };
         let request = plan(action, rect, self.silent_capture);
-        if crate::desktop::rack::surface_open(app)
-            || (cfg!(unix)
-                && self.settings_hold.is_some()
-                && app.is_window_visible(super::Window::MAIN))
-        {
-            // While a snapshot is pending Desktop closes the rack. CPUI
-            // runs update again once those windows have actually gone.
-            self.snapshot = Some(Pending(Stage::ClosingRack(request)));
-            return Ok(());
-        }
-        self.start_snapshot(app, request, false)
-    }
-
-    fn start_snapshot(
-        &mut self,
-        app: &AppControl<'_>,
-        request: Plan,
-        rack_closed: bool,
-    ) -> Result<()> {
         let hidden = self.settings_hold.is_some();
         let black = self.demo_background == crate::desktop::CanvasBackground::Black;
+        let show_cursor = self.demo_options.toolbar.initial.cursor;
         let (tx, rx) = mpsc::channel();
         let wake = app.waker();
         thread::Builder::new()
             .name("Xoop capture".into())
             .spawn(move || {
-                let frame = visibility::read_hidden(hidden, rack_closed, || request.read(black));
+                let frame = visibility::read_hidden(hidden, rack_closed, || {
+                    request.read(black, show_cursor)
+                });
                 if tx.send(frame).is_ok() {
                     wake.wake();
                 }
@@ -122,17 +145,13 @@ impl Studio {
     pub(super) fn poll_snapshot(&mut self, app: &mut AppControl<'_>) -> Result<()> {
         let rx = match &self.snapshot {
             None => return Ok(()),
-            Some(Pending(Stage::ClosingRack(request))) => {
-                if crate::desktop::rack::surface_open(app)
-                    || (cfg!(unix)
-                        && self.settings_hold.is_some()
-                        && app.is_window_visible(super::Window::MAIN))
-                {
+            Some(Pending(Stage::WaitingForDesktop(action))) => {
+                if self.waiting_for_desktop(app) {
                     return Ok(());
                 }
-                let request = *request;
+                let action = *action;
                 self.snapshot = None;
-                return self.start_snapshot(app, request, true);
+                return self.start_snapshot(app, action, true);
             }
             Some(Pending(Stage::Reading(rx))) => rx,
         };
@@ -172,12 +191,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn silent_capture_clips_the_pointer_to_the_region_on_a_secondary_monitor() {
+        let mut pixels = RgbaImage::new(4, 3);
+        let cursor = RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]));
+        let rect = [-900, 12, 4, 3];
+        overlay_cursor(&mut pixels, rect, -901, 14, &cursor);
+        assert_eq!(pixels.get_pixel(0, 2), cursor.get_pixel(1, 0));
+        overlay_cursor(&mut pixels, rect, 12, 14, &cursor);
+        assert_eq!(pixels.pixels().filter(|pixel| pixel[3] != 0).count(), 1);
+    }
+
+    #[test]
     fn waiting_for_the_rack_blocks_reopening_without_hiding_settings() {
         let mut studio = Studio {
-            snapshot: Some(Pending(Stage::ClosingRack(Plan::Select(
-                Action::Capture,
-                None,
-            )))),
+            snapshot: Some(Pending(Stage::WaitingForDesktop(Action::Capture))),
             ..Default::default()
         };
         assert!(studio.busy() && studio.suspend_rack());

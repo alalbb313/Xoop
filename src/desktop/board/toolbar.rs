@@ -300,7 +300,7 @@ pub(super) fn editor_color_panel(
     (Color::hex(ink), Color::hex(input))
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Bubble {
     body: Rect,
     anchor: f32,
@@ -441,7 +441,6 @@ impl Toolbar {
         {
             return bar;
         }
-        let editing = board.file || board.demo;
         let mut custom = [Copy; CAPTURE_TOOLS.len()];
         let mut video_break = [false; VIDEO_TOOLS.len()];
         use media::Control as V;
@@ -454,10 +453,27 @@ impl Toolbar {
                 count += 1;
             });
             &custom[..count]
-        } else if board.scroll_editing() {
-            &[
-                Box, Arrow, Pen, Text, Number, Mosaic, Eraser, Undo, Save, Cancel, Copy,
-            ]
+        } else if board.scroll_editing() || (board.file && !board.demo) {
+            // Edited images share the capture layout for the tools they
+            // support. File cropping is an editor-only action.
+            let long = board.scroll_editing();
+            let mut count = 0;
+            if !long {
+                custom[count] = Crop;
+                count += 1;
+            }
+            for id in board.appearance.order() {
+                let tool = CAPTURE_TOOLS[id as usize];
+                if matches!(tool, Cursor | Record | Long)
+                    || long && matches!(tool, Pin | Ocr | Translate)
+                    || !board.appearance.enabled(id)
+                {
+                    continue;
+                }
+                custom[count] = tool;
+                count += 1;
+            }
+            &custom[..count]
         } else if board.primary == Long {
             &[Scroll, ScrollEdit, Pin, Save, Cancel, Copy]
         } else if board.primary == Record {
@@ -468,11 +484,6 @@ impl Toolbar {
                 count += 1;
             });
             &custom[..count]
-        } else if editing && !board.demo {
-            &[
-                Crop, Box, Arrow, Pen, Text, Number, Mosaic, Eraser, Undo, Pin, Ocr, Translate,
-                Save, Cancel, Copy,
-            ]
         } else {
             let mut count = 0;
             for id in board.appearance.order() {
@@ -556,7 +567,8 @@ impl Toolbar {
             }
             bar.panel = place(size, pos, width, height);
         } else if board.file {
-            bar.panel = place(size, ((w - width) * 0.5, h - height - 8.), width, height);
+            let left = board.appearance.left(selection.x, selection.w, width);
+            bar.panel = place(size, (left, h - height - 8.), width, height);
         } else {
             let left = if board.primary == Long {
                 selection.right() - width
@@ -658,6 +670,15 @@ impl Toolbar {
         bar
     }
 
+    /// Only actual controls belong to the canvas input region. The native
+    /// toolbar may reserve additional transparent space for hover effects.
+    #[cfg(any(windows, target_os = "linux", test))]
+    pub(super) fn control_rects(&self) -> impl Iterator<Item = Rect> + '_ {
+        std::iter::once(self.panel)
+            .chain(self.bubbles.iter().map(|bubble| bubble.body))
+            .filter(|r| r.w > 0. && r.h > 0.)
+    }
+
     /// Keep the selection info and shadow palette clear of all toolbar rows.
     pub(super) fn bounds(&self) -> Rect {
         self.bubbles.iter().fold(self.panel, |r, bubble| {
@@ -671,6 +692,58 @@ impl Toolbar {
                 (r.y + r.h).max(b.y + b.h) - y,
             )
         })
+    }
+
+    // The Windows strip is an independent layered window. Moving its origin
+    // or resizing its bitmap for a hover would briefly move the previous
+    // pixels before the new ones arrive. Reserve both possible popup sides
+    // and the hint margin while the row stays put.
+    #[cfg(any(windows, test))]
+    fn host_frame(&self, size: Point, dpi: f32, previous: &mut Option<(Rect, Rect)>) -> Rect {
+        let s = self.scale;
+        let reserved = self
+            .panel
+            .inset(-160. * s, -self.slot - (POPUP_GAP + 34.) * s);
+        let actual = self.bounds().inset(-2. * s, -32. * s);
+        // A hover picker temporarily replaces any existing property rows.
+        // Keep their room until the pointer leaves the picker again.
+        if self.picker.is_none() {
+            *previous = Some((self.panel, actual));
+        }
+        let retained = previous
+            .as_ref()
+            .filter(|(panel, _)| *panel == self.panel)
+            .map_or(reserved, |(_, area)| *area);
+        let left = reserved.x.min(actual.x).min(retained.x);
+        let top = reserved.y.min(actual.y).min(retained.y);
+        let right = reserved.right().max(actual.right()).max(retained.right());
+        let bottom = reserved
+            .bottom()
+            .max(actual.bottom())
+            .max(retained.bottom());
+        // Snap once in parent pixels before translating buttons and pointer.
+        // The child's own DPI may differ on the other side of a monitor seam.
+        let x = (left.max(0.) * dpi).floor();
+        let y = (top.max(0.) * dpi).floor();
+        let w = (right.min(size.0) * dpi).ceil() - x;
+        let h = (bottom.min(size.1) * dpi).ceil() - y;
+        Rect::new(x / dpi, y / dpi, w.max(1.) / dpi, h.max(1.) / dpi)
+    }
+
+    #[cfg(any(windows, test))]
+    fn hover_changed(&self, before: Option<Point>, after: Option<Point>) -> bool {
+        if before == after {
+            return false;
+        }
+        // A colour picker and collage inspector can track individual pixels.
+        // Elsewhere compare rectangles, since a picker can repeat the main icon.
+        self.rail.is_some()
+            || self.color_panel().is_some_and(|panel| {
+                before.is_some_and(|p| inside(panel, p)) || after.is_some_and(|p| inside(panel, p))
+            })
+            || self.buttons.iter().any(|(_, r)| {
+                before.is_some_and(|p| inside(*r, p)) != after.is_some_and(|p| inside(*r, p))
+            })
     }
 
     pub(super) fn whiteboard_anchor(&self) -> Option<Rect> {
@@ -1223,15 +1296,36 @@ impl Toolbar {
                 ui.request_repaint_after(wait);
             }
         }
-        let (pad_x, pad_y) = if self.show_hint {
-            (160., 32.)
-        } else {
-            (2., 2.)
-        };
-        let frame = self
-            .bounds()
-            .inset(-pad_x * self.scale, -pad_y * self.scale)
-            .intersect(Rect::new(0., 0., w, h));
+        #[cfg(windows)]
+        let host = (board.bar_host.can_mount(ui)
+            && board.mounted != 0
+            && !board.file
+            && !board.media.confirm
+            && !board.media.panel_open()
+            && !board.backdrop.open)
+            .then_some(&board.bar_host);
+        #[cfg(windows)]
+        let native = host
+            .map(|host| host.frame_rect(&self, (w, h), ui.scale_factor()))
+            .or_else(|| {
+                if board.video_desktop_open() {
+                    board.bar_host.inline_frame(&self, ui)
+                } else {
+                    None
+                }
+            });
+        #[cfg(not(windows))]
+        let native: Option<Rect> = None;
+        let frame = native.unwrap_or_else(|| {
+            let (pad_x, pad_y) = if self.show_hint {
+                (160., 32.)
+            } else {
+                (2., 2.)
+            };
+            self.bounds()
+                .inset(-pad_x * self.scale, -pad_y * self.scale)
+                .intersect(Rect::new(0., 0., w, h))
+        });
         // Hit testing uses window coordinates. Keep the panel, attached
         // palettes and their tips together in one local paint layer.
         let local = |r: &mut Rect| {
@@ -1254,16 +1348,8 @@ impl Toolbar {
         let local_pointer = pointer.map(|(x, y)| (x - frame.x, y - frame.y));
         let (panel, work, scale) = (self.color_panel(), self.work, self.scale);
         #[cfg(windows)]
-        let inline = if board.bar_host.can_mount(ui)
-            && board.mounted != 0
-            && !board.file
-            && !board.media.confirm
-            && !board.media.panel_open()
-            && !board.backdrop.open
-        {
-            board
-                .bar_host
-                .submit(ui, board, frame, self, local_pointer, reading)
+        let inline = if let Some(host) = host {
+            host.submit(ui, board, frame, self, local_pointer, reading)
         } else {
             Some(self)
         };
@@ -1650,12 +1736,11 @@ impl Toolbar {
             let hint = if board.demo || board.primary == Tool::Record {
                 use crate::desktop::DemoKey;
                 match tool {
-                    Tool::Record | Tool::Video(media::Control::Play) => {
-                        board.dock.shortcuts[DemoKey::Record as usize].map(|key| key.label())
-                    }
-                    Tool::Through => {
-                        board.dock.shortcuts[DemoKey::Through as usize].map(|key| key.label())
-                    }
+                    Tool::Record | Tool::Video(media::Control::Play) => board.dock.shortcuts
+                        [DemoKey::Record as usize]
+                        .map(|key| key.platform_label()),
+                    Tool::Through => board.dock.shortcuts[DemoKey::Through as usize]
+                        .map(|key| key.platform_label()),
                     _ => hint,
                 }
             } else {
@@ -1707,6 +1792,143 @@ mod tests {
         let mut board = Board::new(shot, Action::Long, false).unwrap();
         board.primary = Tool::Copy;
         board
+    }
+
+    #[test]
+    fn recalled_images_follow_capture_order_and_visibility_without_losing_crop() {
+        let mut b = Board::new(
+            Shot {
+                x: 0,
+                y: 0,
+                rgba: RgbaImage::new(1200, 800),
+            },
+            Action::Capture,
+            true,
+        )
+        .unwrap();
+        b.appearance.move_to(3, 1);
+        b.appearance.toggle(2);
+        let bar = Toolbar::new(&b, (1200., 800.));
+        assert_eq!(bar.buttons[1].0, Tool::Crop);
+        assert_eq!(bar.buttons[2].0, Tool::Pen);
+        assert!(bar.rect(Tool::Arrow).is_none());
+        assert!(bar.rect(Tool::Copy).is_some());
+        assert!(bar.rect(Tool::Cancel).is_some());
+    }
+
+    #[test]
+    fn hosted_hover_and_hints_leave_the_native_frame_and_targets_in_place() {
+        let mut b = board();
+        b.select(b.full());
+        let size = (1200., 800.);
+        for dpi in [1., 1.25, 1.5, 1.75, 2.] {
+            for pos in [(0., 0.), (170.25, 339.75), (1199., 799.)] {
+                b.toolbar = Some(pos);
+                b.ocr_menu = false;
+                b.tool_picker = None;
+                let base = Toolbar::new(&b, size);
+                let mut previous = None;
+                let frame = base.host_frame(size, dpi, &mut previous);
+                for v in [frame.x, frame.y, frame.w, frame.h] {
+                    assert!((v * dpi - (v * dpi).round()).abs() < 0.001);
+                }
+                for t in [
+                    Tool::Arrow,
+                    Tool::Mosaic,
+                    Tool::Ocr,
+                    Tool::Translate,
+                    Tool::Pen,
+                ] {
+                    b.ocr_menu = t == Tool::Ocr;
+                    b.tool_picker = matches!(t, Tool::Arrow | Tool::Mosaic).then_some(t);
+                    let mut bar = Toolbar::new(&b, size);
+                    let button = base.rect(t).unwrap();
+                    assert_eq!(bar.rect(t), Some(button));
+                    assert_eq!(bar.hit(center(button)), Some(t));
+                    let actual = bar.bounds();
+                    assert!(actual.x >= frame.x - 0.001 && actual.y >= frame.y - 0.001);
+                    assert!(
+                        actual.right() <= frame.right() + 0.001
+                            && actual.bottom() <= frame.bottom() + 0.001
+                    );
+                    for hint in [false, true, false] {
+                        bar.show_hint = hint;
+                        assert_eq!(bar.host_frame(size, dpi, &mut previous), frame);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recorder_keeps_hover_geometry_and_limits_hits_to_controls_and_the_ink_area() {
+        let mut b = board();
+        b.select(Region {
+            x: 100,
+            y: 80,
+            w: 600,
+            h: 350,
+        });
+        b.enter_capture_mode(Tool::Record);
+        b.toolbar = Some((90.5, 550.25));
+        let size = (1200., 800.);
+        let view = View::new(size, b.full(), false, 0.);
+        let base = Toolbar::new(&b, size);
+        let mut previous = None;
+        let frame = base.host_frame(size, 1.25, &mut previous);
+        for picker in [None, Some(Tool::Arrow), Some(Tool::Mosaic), None] {
+            b.tool_picker = picker;
+            let bar = Toolbar::new(&b, size);
+            assert_eq!(bar.panel, base.panel);
+            assert_eq!(bar.host_frame(size, 1.25, &mut previous), frame);
+            assert_eq!(bar.picker, picker);
+            for through in [true, false] {
+                b.dock.through = through;
+                let accepts = |point| b.video_controls(view, &bar).any(|r| inside(r, point));
+                assert_eq!(accepts((250., 240.)), !through);
+                assert!(!accepts((960., 240.)));
+                assert!(!accepts((bar.panel.x - 6., bar.panel.y + 10.)));
+                for (_, button) in &bar.buttons {
+                    assert!(accepts(center(*button)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn temporary_picker_keeps_the_space_for_the_open_colour_panel() {
+        let mut b = board();
+        b.select(b.full());
+        b.tool = Tool::Box;
+        b.palette = true;
+        b.toolbar = Some((145.5, 400.25));
+        let size = (1200., 800.);
+        let mut previous = None;
+        let bar = Toolbar::new(&b, size);
+        assert!(bar.color_panel().is_some());
+        let frame = bar.host_frame(size, 1.25, &mut previous);
+        for picker in [Some(Tool::Arrow), Some(Tool::Mosaic), None] {
+            b.tool_picker = picker;
+            let bar = Toolbar::new(&b, size);
+            assert_eq!(bar.color_panel().is_some(), picker.is_none());
+            assert_eq!(bar.host_frame(size, 1.25, &mut previous), frame);
+        }
+    }
+
+    #[test]
+    fn hover_tracks_button_rectangles_including_duplicate_picker_tools() {
+        let mut b = board();
+        b.select(b.full());
+        b.tool_picker = Some(Tool::Arrow);
+        let bar = Toolbar::new(&b, (1200., 800.));
+        let main = center(bar.rect(Tool::Arrow).unwrap());
+        let repeated = center(bar.buttons[bar.main_count].1);
+        assert_eq!(bar.hit(repeated), Some(Tool::Arrow));
+        assert!(bar.hover_changed(None, Some(main)));
+        assert!(!bar.hover_changed(Some(main), Some((main.0 + 1., main.1))));
+        assert!(bar.hover_changed(Some(main), Some(repeated)));
+        assert!(bar.hover_changed(Some(repeated), None));
+        assert!(!bar.hover_changed(None, Some((-10., -10.))));
     }
 
     #[test]

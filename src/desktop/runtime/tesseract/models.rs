@@ -45,6 +45,19 @@ models! {
     "th", "tha", 1072600, "294227cc2d1292b0acb28d61d4115c88252b96d466ca90b417cf4cf0c67bf07c";
     "tr", "tur", 4550554, "7393381111e1152420fc4092cb44eef4237580d21b92bf30d7d221aad192c6b7";
     "vi", "vie", 531275, "79df64caf7bcfb2a27df5042ecb6121e196eada34da774956995747636d5bfa1";
+    // Additional source languages offered in screenshot translation.
+    "cs", "ces", 3795684, "934bcaf97ef3348413263331131c9fa7f55f30db333c711929c124fb635f7e1b";
+    "da", "dan", 2580059, "acb1fd074487a31d1294fcdfd7d7c673467ffd8aeacb2ccd61ebcbf04eb4e2fa";
+    "el", "ell", 1419514, "4fba8a0b461038d51f1c20d043d4f2ac38c4e778f1b90830847f7bd8fa3ba726";
+    "fa", "fas", 431500, "db1c0a91208aff00d3cf1ed2c1d23f76419afd5f024688b4f71adc3f2ce4a505";
+    "fi", "fin", 7865732, "61a04cd62b507c3d9ae0e1cda399e6715ebf49dea9df47897c8acdcd3bd3e13c";
+    "he", "heb", 961404, "11f9e43ab227f786352a50f75c94c2e9906f1baba86d93276da19da7ce0904db";
+    "hu", "hun", 5296273, "35067e7cfe102dcdc953f9a758fdfaa6296b17a1ee6d874ee780fa306430b9fb";
+    "ms", "msa", 1747801, "e41a3e5febfec50c90371eb1cbb17a48b10cad387900e3420b1f134c1b766cba";
+    "no", "nor", 3610079, "0451eb4f8049ae78196806bf878a389a2f40f1386fe038568cf4441226ba6ef2";
+    "ro", "ron", 2376323, "9adfde6b51ba4b97efd10ea37c3070fd3fc2bad7815e81f5c3c198cd96216cc9";
+    "sv", "swe", 4167034, "f7304988d41f833efebcc2d529df54b1903ecebbc3da1faabd19a0fddd4fe586";
+    "uk", "ukr", 3825102, "d59e53e2bded32f4445f124b4b00240fcac7e8044c003ab822ccb94f0b3db59b";
 }
 pub(super) fn for_locale(locale: &str) -> Vec<&'static Model> {
     let english = &ALL[0];
@@ -58,14 +71,23 @@ pub(super) fn for_locale(locale: &str) -> Vec<&'static Model> {
 mod tests {
     use super::*;
     #[test]
-    fn one_model_per_ui_language_with_english_backup() {
-        assert_eq!(ALL.len() + 1, crate::i18n::Language::ALL.len());
+    fn one_model_per_translation_language_with_english_backup() {
+        let catalog: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../studio/translate/packs.json")).unwrap();
+        assert_eq!(ALL.len(), catalog.len());
+        for language in catalog {
+            let code = language["code"].as_str().unwrap();
+            let wanted = for_locale(code);
+            assert_eq!(wanted[0].locale, code, "missing OCR model");
+            assert_eq!(wanted.len(), if code == "en" { 1 } else { 2 });
+        }
         let mut tags = std::collections::BTreeSet::new();
         for entry in ALL {
             assert!(tags.insert(entry.tag));
             let models = for_locale(entry.locale);
             assert_eq!(models[0].tag, entry.tag);
             assert_eq!(models.last().unwrap().tag, "eng");
+            assert!((1..=256 * 1024 * 1024).contains(&entry.bytes));
             assert_eq!(entry.sha.len(), 64);
             assert!(entry.sha.bytes().all(|b| b.is_ascii_hexdigit()));
             assert!(entry.url.ends_with(entry.name));
@@ -74,5 +96,8 @@ mod tests {
         assert_eq!(for_locale("zh_hant")[0].tag, "chi_tra");
         assert_eq!(for_locale("zh")[0].tag, "chi_sim");
         assert_eq!(for_locale("unknown")[0].tag, "eng");
+        assert_eq!(for_locale("uk")[0].tag, "ukr");
+        assert_eq!(for_locale("ms")[0].tag, "msa");
+        assert_eq!(for_locale("ro")[0].tag, "ron");
     }
 }

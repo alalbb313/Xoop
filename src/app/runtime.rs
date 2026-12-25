@@ -490,17 +490,9 @@ impl cpui::App for Client {
             app.quit();
             return;
         }
-        let reopen = commands.show.take() || app.reopened();
-        #[cfg(not(target_os = "windows"))]
-        if reopen {
-            app.focus_window(Id::MAIN);
-            #[cfg(target_os = "macos")]
-            status::show_settings();
-        }
         // CPUI processes focus after visibility commands. Wait until the
         // capture queue has settled before requesting focus for MAIN.
-        #[cfg(target_os = "windows")]
-        let mut focus_settings = reopen;
+        let mut focus_settings = commands.show.take() || app.reopened();
         #[cfg(target_os = "windows")]
         let visibility = {
             use platform::TrayEvent;
@@ -531,6 +523,13 @@ impl cpui::App for Client {
                     TrayEvent::Tool(action) => {
                         self.owner.borrow_mut().tool_action(action, &mut self.cx);
                     }
+                    TrayEvent::Shortcut(action) => {
+                        let mut s = self.owner.borrow_mut();
+                        if !s.demo {
+                            s.desktop.queue_shortcut(action);
+                            self.cx.notify();
+                        }
+                    }
                     TrayEvent::Hide => visibility = Some(false),
                     TrayEvent::Show => visibility = Some(true),
                 }
@@ -540,21 +539,9 @@ impl cpui::App for Client {
         #[cfg(target_os = "macos")]
         let visibility = status::take_visibility();
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        if let Some(visible) = visibility
-            && visible != app.is_window_visible(Id::MAIN)
-        {
-            if visible {
-                #[cfg(target_os = "macos")]
-                app.focus_window(Id::MAIN);
-                #[cfg(target_os = "windows")]
-                {
-                    focus_settings = true;
-                }
-            } else {
-                #[cfg(target_os = "windows")]
-                {
-                    focus_settings = false;
-                }
+        if let Some(visible) = visibility {
+            focus_settings = visible;
+            if !visible && app.is_window_visible(Id::MAIN) {
                 // There may be no final frame to observe focus loss once
                 // the native close button has hidden the settings window.
                 let mut s = self.owner.borrow_mut();
@@ -571,11 +558,11 @@ impl cpui::App for Client {
                 s.tool_action(action, &mut self.cx);
             }
             // Read a committed change before update can close the capture board.
-            let tool_style = s.desktop.take_tool_style().filter(|style| {
-                s.cfg.tools.remember_tool_style && s.cfg.tools.tool_style != *style
+            let tool_style = s.desktop.take_tool_style().filter(|&(demo, style)| {
+                s.cfg.tools.remember_tool_style && s.cfg.tools.remembered_style(demo) != style
             });
-            if let Some(style) = tool_style {
-                s.cfg.tools.tool_style = style;
+            if let Some((demo, style)) = tool_style {
+                *s.cfg.tools.remembered_style_mut(demo) = style;
             }
             let config = s.cfg.tools;
             #[cfg(unix)]
@@ -602,8 +589,6 @@ impl cpui::App for Client {
             if provider.is_some() || layout.is_some() || pair.is_some() || tool_style.is_some() {
                 s.save(&mut self.cx);
             }
-            #[cfg(unix)]
-            let focus_settings;
             if let Some(open) = s.desktop.settings_request() {
                 if open || !app.is_window_visible(Id::MAIN) {
                     if open {
@@ -619,17 +604,16 @@ impl cpui::App for Client {
                     self.input = Surface::default();
                     app.hide_window(Id::MAIN);
                 }
-                #[cfg(unix)]
-                if focus_settings {
-                    app.focus_window(Id::MAIN);
-                    #[cfg(target_os = "macos")]
-                    status::show_settings();
-                }
             }
         }
         #[cfg(target_os = "windows")]
-        if focus_settings && !platform::Tray::capture_active() {
+        let held = platform::Tray::capture_active();
+        #[cfg(unix)]
+        let held = self.owner.borrow().desktop.holds_settings();
+        if focus_settings && !held {
             app.focus_window(Id::MAIN);
+            #[cfg(target_os = "macos")]
+            status::show_settings();
         }
         if let Some(visual) = commands.visual.take() {
             self.apply_visual(app, visual);
@@ -708,6 +692,8 @@ impl cpui::App for Client {
     }
 
     fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+        #[cfg(target_os = "linux")]
+        crate::platform::refresh::sync_monitors(ui);
         let id = ui.window();
         if let Some((key, _, overlay)) = &mut self.overlay
             && id == *key

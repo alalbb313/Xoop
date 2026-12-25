@@ -23,6 +23,25 @@ fn quick_destination(
 }
 
 impl Studio {
+    #[cfg(windows)]
+    pub(in crate::desktop) fn release_session_hotkeys(&mut self) {
+        if let Some(board) = &mut self.board {
+            board.release_session_hotkeys();
+        }
+    }
+
+    #[cfg(unix)]
+    pub(in crate::desktop) fn session_bindings(
+        &mut self,
+    ) -> Option<crate::desktop::hotkeys::SessionBindings> {
+        if self.picker.is_some() {
+            return None;
+        }
+        self.board
+            .as_mut()?
+            .session_bindings(self.demo_options.demo_hotkeys)
+    }
+
     pub(in crate::desktop) fn demo_shortcut(&mut self, chord: crate::desktop::Binding) -> bool {
         self.board
             .as_mut()

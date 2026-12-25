@@ -149,9 +149,21 @@ impl Display {
             (self.rect.y + y * self.dpi).round() as i32,
         )
     }
+    fn origin(self) -> (f32, f32) {
+        #[cfg(target_os = "linux")]
+        {
+            let frame = crate::platform::refresh::initial_frame(self.rect, self.dpi);
+            (frame.x, frame.y)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            (self.rect.x / self.dpi, self.rect.y / self.dpi)
+        }
+    }
     fn options(self, name: &str, r: Rect) -> Options {
+        let (x, y) = self.origin();
         Options::new(format!("Xoop · {}", tr(name)))
-            .position(self.rect.x / self.dpi + r.x, self.rect.y / self.dpi + r.y)
+            .position(x + r.x, y + r.y)
             .size(r.w, r.h)
             .min_size(1., 1.)
             .always_on_top(true)
@@ -172,7 +184,7 @@ impl Display {
             {
                 return hidden;
             }
-            let hidden = crate::platform::capture(false).is_ok_and(|t| {
+            let hidden = crate::platform::foreground_target().is_ok_and(|t| {
                 let (x, y) = t.frame.center();
                 self.rect.contains(x, y) && crate::platform::is_fullscreen(&t)
             });
@@ -386,6 +398,13 @@ impl Shelf {
             self.display = d;
         }
         self.config = cfg;
+        if self.hover_enabled && !hover {
+            // The pointer can still be over the old preview. Clear it now,
+            // without waiting for another hit on its originating card.
+            self.flyout = None;
+            self.hover = None;
+            self.hover_lost = None;
+        }
         self.hover_enabled = hover;
     }
 
@@ -564,14 +583,25 @@ impl Shelf {
         let Some(id) = window_hwnd(ui) else {
             return;
         };
+        #[cfg(target_os = "linux")]
+        {
+            let target = crate::platform::refresh::logical_frame(ui, self.display.rect);
+            let dpi = self.display.rect.w / target.w;
+            if (self.display.dpi - dpi).abs() > 0.001 {
+                self.display.dpi = dpi;
+                self.mounted = None;
+            }
+        }
         let mut b = self.display.rect;
         b.h = self.display.strip_pixels(falling);
-        if self.mounted == Some((id, b)) {
+        let scale = self.display.dpi;
+        let (x, y) = self.display.origin();
+        let target = Rect::new(x, y, b.w / scale, b.h / scale);
+        if self.mounted == Some((id, target)) {
             return;
         }
-        let scale = self.display.dpi;
-        ui.set_window_position(b.x / scale, b.y / scale);
-        ui.set_window_size(b.w / scale, b.h / scale);
+        ui.set_window_position(target.x, target.y);
+        ui.set_window_size(target.w, target.h);
         #[cfg(target_os = "macos")]
         {
             // The token comes from the live CPUI frame's NSView.
@@ -584,7 +614,7 @@ impl Shelf {
                     | objc2_app_kit::NSWindowCollectionBehavior::FullScreenAuxiliary,
             );
         }
-        self.mounted = Some((id, b));
+        self.mounted = Some((id, target));
         ui.request_repaint();
     }
 
@@ -647,6 +677,10 @@ impl Shelf {
             if self.display.rect != d.rect || self.display.dpi != d.dpi {
                 self.flyout = None;
                 self.display = d;
+                #[cfg(unix)]
+                {
+                    self.mounted = None;
+                }
             }
         }
     }
@@ -862,6 +896,26 @@ pub(super) fn sync(shelf: Option<&mut Shelf>, app: &mut AppControl<'_>) -> bool 
 
 pub(super) fn ui(shelf: Option<&mut Shelf>, ui: &mut Ui<'_>, envelope_editing: bool) -> bool {
     let id = ui.window();
+    #[cfg(target_os = "macos")]
+    if [NOTE, PREVIEW, "rack-envelope", "rack-basket"]
+        .iter()
+        .any(|name| id == win(name))
+        && let Some(handle) = window_hwnd(ui)
+    {
+        // The strip floats over the menu bar. A plain always-on-top panel
+        // sits below it on AppKit, even if the panel was opened afterwards.
+        ui.local(("rack-popup-level", handle), || {
+            let window = unsafe { &*(handle as *const objc2_app_kit::NSWindow) };
+            window.setHasShadow(false);
+            window.setLevel(objc2_app_kit::NSPopUpMenuWindowLevel + 1);
+            window.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
+            window.setCollectionBehavior(
+                objc2_app_kit::NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | objc2_app_kit::NSWindowCollectionBehavior::FullScreenAuxiliary,
+            );
+            handle
+        });
+    }
     if id == win("rack-envelope") || id == win("rack-basket") {
         // The popup is drawn by Studio. Keep only its physical bounds for
         // the strip's live cursor check, even when the popup stops repainting.
@@ -870,8 +924,10 @@ pub(super) fn ui(shelf: Option<&mut Shelf>, ui: &mut Ui<'_>, envelope_editing: b
             && let Some((x, y)) = ui.window_position()
         {
             let (w, h) = ui.window_size();
-            let scale = s.display.dpi;
-            s.bubble = Some(Rect::new(x * scale, y * scale, w * scale, h * scale));
+            let bounds = Rect::new(x, y, w, h);
+            #[cfg(target_os = "linux")]
+            let bounds = crate::platform::refresh::physical_frame(ui, bounds);
+            s.bubble = Some(bounds);
         }
         #[cfg(windows)]
         if let Some(s) = shelf

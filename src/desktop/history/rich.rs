@@ -19,7 +19,7 @@ pub(super) struct Document {
     decoded: usize,
 }
 
-fn fragment(bytes: &[u8]) -> Option<&str> {
+pub(super) fn fragment(bytes: &[u8]) -> Option<&str> {
     let source = std::str::from_utf8(bytes).ok()?.trim_end_matches('\0');
     let offset = |key: &str| {
         source

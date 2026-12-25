@@ -1,6 +1,6 @@
 //! MP4 using the installed Windows H.264 or HEVC encoder. Keep COM, GDI,
 //! the sink and its buffers on one worker. No frames are queued by Xoop.
-use super::{Capture, MAX_BYTES, MAX_DURATION, Quality};
+use super::{Capture, MAX_BYTES, MAX_DURATION, Quality, quality::Codec};
 use anyhow::{Context, Result, ensure};
 use std::{
     ffi::{CStr, c_void},
@@ -318,13 +318,17 @@ impl Encoder {
         // If a driver advertises an unusable hardware transform, retry in
         // software before any frames have been submitted. Respect an explicit
         // HEVC request on both attempts.
-        let open = |hardware| Self::open(path, width, height, audio, quality, hardware);
-        let result = if quality.hardware {
-            open(true).or_else(|_| open(false))
-        } else {
-            open(false)
-        };
-        if quality.hevc {
+        let result = quality.choose_codec(|codec| {
+            let mut selected = quality;
+            selected.codec = Some(codec);
+            let open = |hardware| Self::open(path, width, height, audio, selected, hardware);
+            if selected.hardware {
+                open(true).or_else(|_| open(false))
+            } else {
+                open(false)
+            }
+        });
+        if quality.codec == Some(Codec::Hevc) {
             result.context("无法启动 H.265 编码，请改用 H.264")
         } else {
             result
@@ -351,7 +355,7 @@ impl Encoder {
             )?;
             let writer: IMFSinkWriter =
                 create(|out| (media.make_writer)(path.as_ptr(), null_mut(), attrs.as_raw(), out))?;
-            let codec = if quality.hevc {
+            let codec = if quality.codec == Some(Codec::Hevc) {
                 MFVideoFormat_HEVC
             } else {
                 MFVideoFormat_H264
@@ -423,7 +427,15 @@ impl Encoder {
     }
 
     pub(in crate::desktop) fn write(&self, bgra: &[u8], timestamp: i64) -> Result<()> {
-        ensure!(bgra.len() == self.width * self.height * 4, FAILED);
+        self.write_video::<false>(bgra, timestamp)
+    }
+
+    pub(in crate::desktop) fn write_rgba(&self, rgba: &[u8], timestamp: i64) -> Result<()> {
+        self.write_video::<true>(rgba, timestamp)
+    }
+
+    fn write_video<const RGBA: bool>(&self, pixels: &[u8], timestamp: i64) -> Result<()> {
+        ensure!(pixels.len() == self.width * self.height * 4, FAILED);
         let (w, h) = padded(self.width, self.height);
         let size = (w * h * 3 / 2) as u32;
         unsafe {
@@ -434,7 +446,7 @@ impl Encoder {
             // can reuse or release it until Unlock. Initialize before slicing.
             ptr.write_bytes(0, size as usize);
             let dst = std::slice::from_raw_parts_mut(ptr, size as usize);
-            nv12(bgra, self.width, self.height, dst);
+            nv12::<RGBA>(pixels, self.width, self.height, dst);
             buffer.Unlock()?;
             buffer.SetCurrentLength(size)?;
             let sample: IMFSample = create(|out| (self.media.make_sample)(out))?;
@@ -462,8 +474,9 @@ fn padded(width: usize, height: usize) -> (usize, usize) {
 }
 
 // BT.601 limited-range Y with one interleaved U/V pair per 2×2 block.
-// Repeat the last pixel at odd edges, never sample outside the selection.
-fn nv12(bgra: &[u8], width: usize, height: usize, out: &mut [u8]) {
+// Read the recorder's RGBA or native capture's BGRA directly. Repeat the
+// last pixel at odd edges, never sample outside the selection.
+fn nv12<const RGBA: bool>(pixels: &[u8], width: usize, height: usize, out: &mut [u8]) {
     let (w, h) = padded(width, height);
     let (luma, chroma) = out.split_at_mut(w * h);
     for y in (0..h).step_by(2) {
@@ -472,7 +485,9 @@ fn nv12(bgra: &[u8], width: usize, height: usize, out: &mut [u8]) {
             for row in [y, y + 1] {
                 for col in [x, x + 1] {
                     let i = (row.min(height - 1) * width + col.min(width - 1)) * 4;
-                    let (b, g, r) = (bgra[i] as i32, bgra[i + 1] as i32, bgra[i + 2] as i32);
+                    let r = pixels[i + if RGBA { 0 } else { 2 }] as i32;
+                    let g = pixels[i + 1] as i32;
+                    let b = pixels[i + if RGBA { 2 } else { 0 }] as i32;
                     luma[row * w + col] = (16 + ((66 * r + 129 * g + 25 * b + 128) >> 8)) as u8;
                     rs += r;
                     gs += g;
@@ -497,7 +512,7 @@ mod tests {
         let mut pixels = vec![0; 33 * 35 * 4];
         pixels[33 * 34 * 4..].fill(255);
         let mut data = vec![0; w * h * 3 / 2];
-        nv12(&pixels, 33, 35, &mut data);
+        nv12::<false>(&pixels, 33, 35, &mut data);
         let (luma, uv) = data.split_at(w * h);
         assert!(luma[..w * 34].iter().all(|&y| y == 16));
         assert!(luma[w * 34..].iter().all(|&y| y == 235));
@@ -508,9 +523,28 @@ mod tests {
     fn nv12_red_uses_bgra_and_interleaved_uv() {
         let (w, h) = padded(1, 1);
         let mut data = vec![0; w * h * 3 / 2];
-        nv12(&[0, 0, 255, 0], 1, 1, &mut data);
+        nv12::<false>(&[0, 0, 255, 0], 1, 1, &mut data);
         assert_eq!(data[0], 82);
         assert!(data[w * h..].chunks_exact(2).all(|pair| pair == [90, 240]));
+    }
+
+    #[test]
+    fn direct_rgba_matches_bgra_for_padded_and_even_frames() {
+        for (width, height) in [(1, 1), (33, 35), (64, 48)] {
+            let (w, h) = padded(width, height);
+            let rgba: Vec<_> = (0..width * height)
+                .flat_map(|i| [i as u8, (i / 2) as u8, (i * 43) as u8, 255])
+                .collect();
+            let mut bgra = rgba.clone();
+            for pixel in bgra.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+            let mut old = vec![0; w * h * 3 / 2];
+            let mut new = vec![0; old.len()];
+            nv12::<false>(&bgra, width, height, &mut old);
+            nv12::<true>(&rgba, width, height, &mut new);
+            assert_eq!(new, old);
+        }
     }
 
     #[cfg(windows)]

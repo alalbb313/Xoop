@@ -98,7 +98,8 @@ fn legends(mods: u32, chord: Option<Chord>) -> Vec<String> {
 }
 
 fn common(c: Chord) -> bool {
-    c.mods == MOD_CONTROL && matches!(c.vk, VK_C | VK_V | VK_X | VK_Z | VK_Y | VK_A | VK_S)
+    (c.mods == MOD_CONTROL || cfg!(target_os = "macos") && c.mods == MOD_WIN)
+        && matches!(c.vk, VK_C | VK_V | VK_X | VK_Z | VK_Y | VK_A | VK_S)
 }
 
 fn window_binding(cfg: &Config, chord: Chord) -> Option<&Binding> {
@@ -139,11 +140,10 @@ fn conflict(cfg: &Config, i: usize, chord: Chord) -> Option<String> {
                 }
                 // The reference deliberately reuses Capture and Record while F3 is open.
                 let (global, session) = (i.min(*j), i.max(*j));
-                !matches!(
-                    (HOTKEYS.get(global).map(|k| k.0), session_key(session)),
-                    (Some(ToolAction::Capture), Some(DemoKey::Toolbar))
-                        | (Some(ToolAction::Video), Some(DemoKey::Record))
-                )
+                !HOTKEYS.get(global).is_some_and(|(action, _)| {
+                    DemoKey::for_global(*action)
+                        .is_some_and(|key| session_key(session) == Some(key))
+                })
             })?;
         label(j)
     };
@@ -496,7 +496,7 @@ impl Settings {
         center()
             .gap(px(4.))
             .flex_none()
-            .children(key.label().split('+').map(|name| {
+            .children(key.platform_label().split('+').map(|name| {
                 self.key_plate()
                     .flex_none()
                     .px(px(5.))

@@ -18,6 +18,9 @@ const CHECK_SETTINGS_TRIGGER: u32 = WM_APP + 20;
 struct Feed {
     current: Input,
     edges: shortcuts::Events,
+    // The UI publishes only the current canvas and physical capture bounds.
+    // The hook copies these before hit-testing, without holding the UI lock.
+    recording: Option<(usize, [i32; 4])>,
     // Keep the focus guard until the UI has drained the release as well.
     focus: Focus,
 }
@@ -389,19 +392,47 @@ impl Router {
         )
     }
 
+    fn recording(&self) -> Option<(usize, [i32; 4])> {
+        self.feed.lock().ok()?.recording
+    }
+
+    fn claim_escape(&self, owner: HWND, time: u32) -> bool {
+        // A pending ring over the focused canvas owns Escape even during its
+        // opening delay. Otherwise the same press also discards the recording.
+        self.ready(time)
+            || (self.chord.independent == 0
+                && self.cfg.radial
+                && self
+                    .recording()
+                    .is_some_and(|(board, _)| board != 0 && board == owner as usize))
+    }
+
     fn destination(&self, owner: HWND, detached: bool) -> Option<Session> {
+        let recording = self.recording();
         Session::at_press(
             owner,
             cursor().ok()?,
             self.cfg.under_pointer,
             detached,
-            window_at,
+            |point| recording_hit(window_at(point), point, recording),
             |hwnd| {
                 if hwnd != owner
                     && !self.cfg.excluded_apps.is_empty()
                     && process_name(window_pid(owner)).is_some_and(|app| self.cfg.excluded(&app))
                 {
                     return None;
+                }
+                if recording.is_some_and(|(board, _)| board != 0 && board == hwnd as usize)
+                    && window_pid(hwnd) == std::process::id()
+                {
+                    // A foreground-only gesture after clicking the recorder
+                    // must not move the canvas or steal the last app's focus.
+                    if !self.cfg.excluded_apps.is_empty()
+                        && self.cfg.excluded(&process_name(std::process::id())?)
+                    {
+                        return None;
+                    }
+                    return PressMode::Preview.for_trigger(&self.cfg, detached);
                 }
                 window_mode(&self.cfg, hwnd)?.for_trigger(&self.cfg, detached)
             },
@@ -657,7 +688,7 @@ impl Router {
             if !active || repeat {
                 return false;
             }
-            let claim = self.ready(time);
+            let claim = self.claim_escape(owner, time);
             self.emit(None, |input| input.keys = vec!["escape".into()]);
             self.finish();
             return claim;
@@ -1026,6 +1057,7 @@ impl Monitor {
         let feed = Arc::new(Mutex::new(Feed {
             current: Input::default(),
             edges: shortcuts::Events::new(wake),
+            recording: None,
             focus: Focus::default(),
         }));
         let data = feed.clone();
@@ -1079,7 +1111,11 @@ impl Monitor {
         true
     }
 
-    pub fn samples(&mut self, cfg: &Config) -> Result<Vec<Input>> {
+    pub fn samples(
+        &mut self,
+        cfg: &Config,
+        recording: Option<(usize, [i32; 4])>,
+    ) -> Result<Vec<Input>> {
         let mut latest = pointer_input()?;
         // Reuse the existing UI sampling clock. No background key polling,
         // extra timer, or synchronous cross-thread call on activation.
@@ -1100,6 +1136,7 @@ impl Monitor {
             .feed
             .lock()
             .map_err(|_| anyhow::anyhow!("快捷键监听异常"))?;
+        feed.recording = recording;
         let mut samples = feed.edges.take();
         latest.trigger = feed.current.trigger;
         if !latest.trigger {
@@ -1170,6 +1207,7 @@ mod tests {
                 ..Input::default()
             },
             edges: shortcuts::Events::new(wake),
+            recording: None,
             focus: Focus {
                 owner: 22,
                 preview: 0,
@@ -1204,6 +1242,7 @@ mod tests {
         let mut feed = Feed {
             current: Input::default(),
             edges: shortcuts::Events::new(wake),
+            recording: None,
             focus: Focus::default(),
         };
         for owner in [0, 11] {
@@ -1453,6 +1492,55 @@ mod tests {
     }
 
     #[test]
+    fn focused_recording_canvas_keeps_focus_guard_and_does_not_redirect_detached_keys() {
+        let board = 77usize as HWND;
+        let target = 42usize as HWND;
+        let press = |under_pointer, detached| {
+            Session::at_press(
+                board,
+                POINT { x: -640, y: 120 },
+                under_pointer,
+                detached,
+                |_| target,
+                |hwnd| (hwnd == target).then_some(PressMode::Control(123)),
+            )
+        };
+        let session = press(true, false).unwrap();
+        assert_eq!(session.mode.target_id(), Some(123));
+        assert!(session.accepts(board));
+        assert!(!session.accepts(target));
+        assert!(press(true, true).is_none());
+        assert!(press(false, false).is_none());
+    }
+
+    #[test]
+    fn escape_during_ring_delay_does_not_also_cancel_the_focused_recording() {
+        let (wake, _) = async_channel::bounded(1);
+        let board = 77usize as HWND;
+        let feed = Arc::new(Mutex::new(Feed {
+            current: Input::default(),
+            edges: shortcuts::Events::new(wake),
+            recording: Some((board as usize, [-900, 0, 900, 600])),
+            focus: Focus::default(),
+        }));
+        let cfg = Config {
+            delay: 300,
+            radial: true,
+            ..Config::default()
+        };
+        let mut router = Router::new(cfg, feed.clone()).unwrap();
+        router.began = 100;
+        assert!(router.claim_escape(board, 120));
+        assert!(!router.claim_escape(99usize as HWND, 120));
+        router.chord.independent = shortcuts::CTRL;
+        assert!(!router.claim_escape(board, 120));
+        router.chord.independent = 0;
+        feed.lock().unwrap().recording = None;
+        assert!(!router.claim_escape(board, 120));
+        assert!(router.claim_escape(board, 401));
+    }
+
+    #[test]
     fn only_foreign_shell_surfaces_fall_back_to_preview() {
         assert!(shell_surface(true, ""));
         for shell in [
@@ -1474,6 +1562,7 @@ mod tests {
         let feed = Arc::new(Mutex::new(Feed {
             current: Input::default(),
             edges: shortcuts::Events::new(wake),
+            recording: None,
             focus: Focus::default(),
         }));
         let cfg = Config {

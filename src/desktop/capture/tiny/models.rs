@@ -144,7 +144,9 @@ impl Package {
             ensure!(status.success());
             temp
         };
-        self.unpack(temp, dir)
+        let model = self.unpack(temp, dir)?;
+        crate::desktop::capture::ocr_assets_updated();
+        Ok(model)
     }
 
     fn unpack(&self, archive: File, dir: &Path) -> Result<Verified> {
@@ -176,6 +178,13 @@ fn resolve(
     let pack = if preference == 3 { &STANDARD } else { &TINY };
     let dir = root.join(pack.cache);
     if let Ok(model) = pack.installed(&dir) {
+        return Ok(Some(model));
+    }
+    // Auto may already have a fully verified Standard installation. Reuse
+    // that for foreground and passive recognition before fetching Tiny.
+    if preference == 0
+        && let Ok(model) = STANDARD.installed(&root.join(STANDARD.cache))
+    {
         return Ok(Some(model));
     }
     if !interactive || !matches!(preference, 0 | 2 | 3) {

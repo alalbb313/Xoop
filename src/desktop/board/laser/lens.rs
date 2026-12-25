@@ -5,6 +5,41 @@ use std::sync::mpsc;
 
 const DIAMETER: f32 = 230.;
 
+// On X11 the sample is read from the composited root. Keep the visible
+// lens next to its sample so it cannot magnify itself on the next frame.
+#[cfg(any(target_os = "linux", test))]
+fn beside_sample(bounds: Rect, at: Point, zoom: f32) -> Rect {
+    let (x, y) = at;
+    let (left, right) = (x - bounds.x, bounds.right() - x);
+    let (above, below) = (y - bounds.y, bounds.bottom() - y);
+    let fits = |space: f32, across: f32| {
+        ((space - 6.) / (1. + 0.5 / zoom))
+            .min(across)
+            .clamp(1., DIAMETER)
+    };
+    let across = fits(left.max(right), bounds.h);
+    let down = fits(above.max(below), bounds.w);
+    let d = across.max(down);
+    let gap = d * 0.5 / zoom + 6.;
+    if across >= down {
+        let x = if right >= d + gap || right >= left {
+            x + gap
+        } else {
+            x - gap - d
+        };
+        let y = (y - d / 2.).clamp(bounds.y, (bounds.bottom() - d).max(bounds.y));
+        Rect::new(x, y, d, d)
+    } else {
+        let x = (x - d / 2.).clamp(bounds.x, (bounds.right() - d).max(bounds.x));
+        let y = if below >= d + gap || below >= above {
+            y + gap
+        } else {
+            y - gap - d
+        };
+        Rect::new(x, y, d, d)
+    }
+}
+
 #[derive(Clone)]
 struct Job {
     center: [i32; 2],
@@ -88,13 +123,17 @@ impl Lens {
         }
         let scale = 1. / view.scale.0.max(0.01);
         let center = view.pixel(at);
-        let edge = (DIAMETER * scale).round().clamp(4., 2048.) as u32;
         self.rect = Rect::new(
             at.0 - DIAMETER / 2.,
             at.1 - DIAMETER / 2.,
             DIAMETER,
             DIAMETER,
         );
+        #[cfg(target_os = "linux")]
+        if live {
+            self.rect = beside_sample(view.bounds, at, self.zoom);
+        }
+        let edge = (self.rect.w * scale).round().clamp(4., 2048.) as u32;
         if self.worker.is_none() {
             self.worker = Worker::new();
         }
@@ -277,6 +316,31 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_lens_never_covers_its_source_even_on_a_narrow_monitor_or_crop() {
+        for area in [
+            Rect::new(0., 0., 1280., 720.),
+            Rect::new(120., 600., 120., 300.),
+            Rect::new(400., 70., 220., 80.),
+        ] {
+            for f in [0.01, 0.5, 0.99] {
+                let at = (area.x + f * area.w, area.y + f * area.h);
+                for zoom in [1.2, 1.5, 4.] {
+                    let lens = beside_sample(area, at, zoom);
+                    let d = lens.w / zoom;
+                    let sampled = Rect::new(at.0 - d * 0.5, at.1 - d * 0.5, d, d);
+                    let overlap = sampled.intersect(lens);
+                    assert!(overlap.w <= 0. || overlap.h <= 0.);
+                    assert!(lens.x >= area.x - 0.01 && lens.y >= area.y - 0.01);
+                    assert!(
+                        lens.right() <= area.right() + 0.01
+                            && lens.bottom() <= area.bottom() + 0.01
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn unchanged_lens_uses_the_current_bitmap_only() {
         let job = Job {

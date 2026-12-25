@@ -7,9 +7,37 @@ use raw_window_handle::HasWindowHandle;
 use std::cell::RefCell;
 
 thread_local! {
+    // Opaque identity only. Compare against a live AppKit window on the
+    // main thread. A board can be closed between two event tap callbacks.
+    static RECORDER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     // Only the main settings client may register. Popups, wheel and preview
     // windows must never become targets just because they share our PID.
     static SETTINGS: RefCell<Option<Retained<NSWindow>>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn set_recording_handle(handle: Option<usize>) {
+    RECORDER.set(handle);
+}
+
+pub(super) fn recorder_hit(at: Option<CGPoint>) -> Option<usize> {
+    let handle = RECORDER.get()?;
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    let window = match at {
+        Some(point) => app.windowWithWindowNumber(window_at(point, primary_height(mtm)?, mtm))?,
+        None if app.isActive() => app.keyWindow()?,
+        None => return None,
+    };
+    if (&*window as *const NSWindow as usize) != handle
+        || !window.isVisible()
+        || window.isMiniaturized()
+        || window.attachedSheet().is_some()
+    {
+        return None;
+    }
+    usize::try_from(window.windowNumber())
+        .ok()
+        .filter(|n| *n != 0)
 }
 
 pub fn register_settings_window(handle: &impl HasWindowHandle) -> Result<()> {
@@ -35,6 +63,11 @@ pub fn register_settings_window(handle: &impl HasWindowHandle) -> Result<()> {
 
 pub fn unregister_settings_window() {
     SETTINGS.take();
+}
+
+pub(crate) fn focused_settings_number() -> Option<usize> {
+    settings_hit(None)?;
+    SETTINGS.with_borrow(|slot| usize::try_from(slot.as_ref()?.windowNumber()).ok())
 }
 
 fn primary_height(mtm: MainThreadMarker) -> Option<f64> {

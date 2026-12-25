@@ -1,6 +1,10 @@
 use super::*;
 const GREEN: Color = Color::hex(0x34c759);
 const DIM: Color = Color::hex(0).alpha(0.46);
+fn overlaps_capture(area: Rect, control: Rect) -> bool {
+    let overlap = area.intersect(control.inset(-2., -2.));
+    overlap.w > 0. && overlap.h > 0.
+}
 fn layer(r: Rect) -> Style {
     Style::stack().absolute().left(r.x).top(r.y).size(r.w, r.h)
 }
@@ -41,7 +45,15 @@ fn shade_outside(p: &mut Painter<'_>, area: Rect, crop: Rect, dim: Color) {
         }
     }
 }
-fn trims(p: &mut Painter<'_>, area: Rect, crop: Rect, trim: [u32; 4], side: bool, dpi: f32) {
+fn trims(
+    p: &mut Painter<'_>,
+    area: Rect,
+    crop: Rect,
+    trim: [u32; 4],
+    side: bool,
+    dpi: f32,
+    color: Color,
+) {
     shade_outside(p, area, crop, Color::hex(0).alpha(0.55));
     let [l, t, r, b] = trim;
     let d = dpi.min(area.w / 4.).min(area.h / 4.);
@@ -55,12 +67,12 @@ fn trims(p: &mut Painter<'_>, area: Rect, crop: Rect, trim: [u32; 4], side: bool
         } else {
             y
         };
-        p.line((area.x, y), (area.right(), y), 2. * d, GREEN);
+        p.line((area.x, y), (area.right(), y), 2. * d, color);
         if side {
             p.rounded(
                 Rect::new(cx - 14. * d, y - 5. * d, 28. * d, 10. * d),
                 5. * d,
-                GREEN,
+                color,
             );
         }
     }
@@ -73,12 +85,12 @@ fn trims(p: &mut Painter<'_>, area: Rect, crop: Rect, trim: [u32; 4], side: bool
         } else {
             x
         };
-        p.line((x, area.y), (x, area.bottom()), 2. * d, GREEN);
+        p.line((x, area.y), (x, area.bottom()), 2. * d, color);
         if side {
             p.rounded(
                 Rect::new(x - 5. * d, cy - 14. * d, 10. * d, 28. * d),
                 5. * d,
-                GREEN,
+                color,
             );
         }
     }
@@ -154,12 +166,12 @@ impl Board {
             // Keep the full input layer so wheel events reach Long::run.
             let _ = view;
         }
-        let safe = open.is_none()
+        // On X11 we suppress overlapping controls in paint_scroll_frame
+        // while sampling. Reaching the edge of a display is not a failure.
+        let safe = cfg!(target_os = "linux")
+            || open.is_none()
             || s.excluded
-            || controls.iter().all(|r| {
-                let overlap = geo.main.intersect(r.inset(-2., -2.));
-                overlap.w <= 0. || overlap.h <= 0.
-            });
+            || controls.iter().all(|r| !overlaps_capture(geo.main, *r));
         #[cfg(windows)]
         let safe = safe
             && self
@@ -185,8 +197,13 @@ impl Board {
         let view = self.scroll.as_ref()?.desktop_view(size);
         let ptr = self.pointer(ui, view);
         let s = self.scroll.as_mut()?;
-        s.held = ptr.is_some_and(|p| geo.hit_side(p, s.editing) && !bar.contains(p))
-            || s.inspect.drag.is_some();
+        s.held = ptr.is_some_and(|p| {
+            if bar.contains(p) {
+                cfg!(target_os = "linux") && !s.excluded && overlaps_capture(geo.main, bar.bounds())
+            } else {
+                geo.hit_side(p, s.editing)
+            }
+        }) || s.inspect.drag.is_some();
         let geo = {
             let active = s.active();
             if self.sync_aperture(&bar, geo, view) {
@@ -208,6 +225,9 @@ impl Board {
         let s = self.scroll.as_ref()?;
         let crop = s.inspect.crop(s.extent(self.full()));
         let visible = !s.active() || s.held;
+        let sampling_root = cfg!(target_os = "linux") && !visible && !s.excluded;
+        let show_side = !sampling_root || !overlaps_capture(geo.main, geo.side);
+        let show_bar = !sampling_root || !overlaps_capture(geo.main, bar.bounds());
         ui.container(Style::stack().fill()).children(|ui| {
             // DWM composites the actual scrolling application through the
             // translucent mask. Only inspection paints a main document view.
@@ -217,15 +237,20 @@ impl Board {
             if visible {
                 self.scroll_surface(ui, geo.main, geo.page, 0.);
             }
-            self.scroll_surface(ui, geo.side, geo.preview, 10. * geo.dpi);
+            if show_side {
+                self.scroll_surface(ui, geo.side, geo.preview, 10. * geo.dpi);
+            }
             let s = self.scroll.as_ref().unwrap();
             if visible && geo.max > 0. {
                 let frame = geo.focus.intersect(geo.side);
                 if frame.h > 1. {
-                    ui.container(layer(frame).rounded(10. * geo.dpi).border(
-                        1.5 * geo.dpi,
-                        GREEN.alpha(if s.editing { 0.5 } else { 0.95 }),
-                    ))
+                    ui.container(
+                        layer(frame).rounded(10. * geo.dpi).border(
+                            1.5 * geo.dpi,
+                            self.capture_border
+                                .alpha(if s.editing { 0.5 } else { 0.95 }),
+                        ),
+                    )
                     .children(|_| {});
                 }
             }
@@ -237,7 +262,8 @@ impl Board {
                     c
                 };
                 c.paint(|p| {
-                    outline(p, geo.main.inset(-1., -1.), 2., GREEN);
+                    let gap = if sampling_root { -2. } else { -1. };
+                    outline(p, geo.main.inset(gap, gap), 2., self.capture_border);
                     if visible {
                         trims(
                             p,
@@ -246,6 +272,7 @@ impl Board {
                             s.inspect.trim,
                             false,
                             geo.dpi,
+                            self.capture_border,
                         );
                     }
                     if s.editing {
@@ -256,6 +283,7 @@ impl Board {
                             s.inspect.trim,
                             true,
                             geo.dpi,
+                            self.capture_border,
                         );
                     }
                 });
@@ -264,10 +292,12 @@ impl Board {
                 && let Some(at) = ptr
             {
                 self.trim_lens(ui, at, geo.page);
-            } else if let Some(message) = &self.copy_error {
-                hint(ui, geo.main, message);
-            } else if !s.editing && !s.held && !s.status().is_empty() {
-                hint(ui, geo.main, s.status());
+            } else if !sampling_root || geo.main.y >= 36. {
+                if let Some(message) = &self.copy_error {
+                    hint(ui, geo.main, message);
+                } else if !s.editing && !s.held && !s.status().is_empty() {
+                    hint(ui, geo.main, s.status());
+                }
             }
             let badge = format!("{} × {}", crop.w, crop.h);
             let left = geo.side.x;
@@ -278,16 +308,34 @@ impl Board {
             } else {
                 geo.side.y + 8.
             };
-            overlay(ui, Rect::new(left, y, geo.side.w, 25.), |p| {
-                p.rounded(
-                    Rect::new(0., 0., p.measure(Font::ui(12.), &badge) + 18., 24.),
-                    4.,
-                    Color::hex(0x161618).alpha(0.92),
-                );
-                p.text(Font::ui(12.), (9., 5.), &badge, WHITE);
-            });
-            bar.paint(ui, self, ptr, false);
+            let badge_area = Rect::new(left, y, geo.side.w.max(160.), 25.);
+            if show_side && (!sampling_root || !overlaps_capture(geo.main, badge_area)) {
+                overlay(ui, Rect::new(left, y, geo.side.w, 25.), |p| {
+                    p.rounded(
+                        Rect::new(0., 0., p.measure(Font::ui(12.), &badge) + 18., 24.),
+                        4.,
+                        Color::hex(0x161618).alpha(0.92),
+                    );
+                    p.text(Font::ui(12.), (9., 5.), &badge, WHITE);
+                });
+            }
+            if show_bar {
+                bar.paint(ui, self, ptr, false);
+            }
         });
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_screen_controls_and_edge_shadows_intersect_the_sample() {
+        let area = Rect::new(0., 0., 1920., 1080.);
+        assert!(overlaps_capture(area, Rect::new(600., 1020., 510., 44.)));
+        assert!(overlaps_capture(area, Rect::new(1921., 110., 132., 240.)));
+        assert!(!overlaps_capture(area, Rect::new(1924., 110., 132., 240.)));
     }
 }

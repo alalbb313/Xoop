@@ -309,6 +309,18 @@ fn handle_input(
     borrowed: &CGEvent,
 ) -> bool {
     if matches!(kind, Event::ScrollWheel | touch::GESTURE | touch::DOCK) {
+        if kind == Event::ScrollWheel {
+            let delta = CGEvent::integer_value_field(
+                Some(borrowed),
+                Field::ScrollWheelEventPointDeltaAxis1,
+            );
+            let delta = if delta == 0 {
+                CGEvent::integer_value_field(Some(borrowed), Field::ScrollWheelEventDeltaAxis1)
+            } else {
+                delta
+            };
+            crate::desktop::presenter::wheel(delta.signum() as i16);
+        }
         return state.cfg.enabled
             && !state.settings_active
             && state.cfg.enable_gestures
@@ -1117,7 +1129,7 @@ impl State {
     }
 
     fn foreground(&self) -> Option<(i32, String)> {
-        if self.settings_active {
+        if self.settings_active || settings_window::recorder_hit(None).is_some() {
             let mtm = MainThreadMarker::new()?;
             return objc2_app_kit::NSApplication::sharedApplication(mtm)
                 .isActive()
@@ -1238,11 +1250,12 @@ impl State {
         {
             return false;
         }
-        let target = destination(cfg, self.settings_active, detached, |pointer| {
+        let local = self.settings_active || settings_window::recorder_hit(None).is_some();
+        let target = destination(cfg, local, detached, |pointer| {
             if let Some(hit) = settings_hit(pointer.then_some(p)) {
                 return Ok(Hit::Settings(hit));
             }
-            if self.local_only || (!pointer && self.settings_active) {
+            if self.local_only || (!pointer && local) {
                 return Err(NoWindow.into());
             }
             let window = selected_window(pointer.then_some(p), 0.035)?;

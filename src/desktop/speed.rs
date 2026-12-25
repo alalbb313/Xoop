@@ -12,7 +12,7 @@ pub(super) use scale::SessionPeaks;
 mod shaping;
 mod skin;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use super::capture;
 use super::studio::win;
 use crate::{layout::Rect, platform};
@@ -273,6 +273,16 @@ impl Meter {
             && let RawWindowHandle::Win32(window) = handle
         {
             capture::exclude_overlay(window.hwnd.get() as _);
+        }
+        #[cfg(target_os = "macos")]
+        if self.mounted.is_none()
+            && let RawWindowHandle::AppKit(raw) = handle
+        {
+            // SAFETY: check_mount is called with the live CPUI view on the main thread.
+            let view = unsafe { raw.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+            if let Some(window) = view.window() {
+                capture::exclude_overlay((&*window as *const _) as usize);
+            }
         }
         self.mounted = Some(bounds);
     }

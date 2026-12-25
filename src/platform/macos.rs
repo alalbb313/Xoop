@@ -8,6 +8,7 @@ mod touch;
 mod windows;
 pub use input::{Monitor, recorded_modifier};
 use settings_window::{SettingsHit, settings_hit};
+pub(crate) use settings_window::{focused_settings_number, set_recording_handle};
 pub use settings_window::{register_settings_window, unregister_settings_window};
 pub use windows::{
     apps, current_frame, focus, haptic, hide, is_fullscreen, move_pointer,
@@ -44,6 +45,16 @@ pub fn status() -> Result<()> {
         "请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Xoop 或启动它的终端"
     );
     Ok(())
+}
+
+// Screen Recording and Accessibility are independent system permissions.
+// Only an explicit request or a capture operation may trigger the prompt.
+pub fn screen_capture_allowed() -> bool {
+    objc2_core_graphics::CGPreflightScreenCaptureAccess()
+}
+
+pub fn request_screen_capture() -> bool {
+    screen_capture_allowed() || objc2_core_graphics::CGRequestScreenCaptureAccess()
 }
 
 /// Ask for the running bundle's own entry only on an explicit user click.
@@ -170,6 +181,17 @@ fn focused_window(app: &AXUIElement, timeout: f32) -> Result<CFRetained<AXUIElem
 }
 
 fn selected_window(at: Option<CGPoint>, timeout: f32) -> Result<CFRetained<AXUIElement>> {
+    if let Some(point) = at
+        && let Some(number) = settings_window::recorder_hit(at)
+    {
+        let (pid, id) = crate::desktop::recording_client_at(
+            point.x.floor() as i32,
+            point.y.floor() as i32,
+            number,
+        )
+        .context(NoWindow)?;
+        return windows::recording_target(pid, id, timeout);
+    }
     // Never ask the main thread to service its own synchronous AX requests.
     // A sheet or a popup belongs to us, but is not a window we can move.
     if settings_window::owns_hit(at) {
@@ -230,6 +252,10 @@ fn target_id(pid: i32, window: &AXUIElement) -> u64 {
 
 pub fn capture(under_pointer: bool) -> Result<Target> {
     capture_target(under_pointer.then(cursor).transpose()?)
+}
+
+pub(crate) fn foreground_target() -> Result<Target> {
+    capture_target(None)
 }
 
 pub fn capture_at(x: f32, y: f32) -> Result<Target> {

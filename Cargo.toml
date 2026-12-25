@@ -61,7 +61,7 @@ windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse",
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3.9", default-features = false, features = ["async-io"] }
-x11rb = { version = "0.13", features = ["randr", "shape", "xinput", "xkb", "xfixes", "xtest"] }
+x11rb = { version = "0.13", features = ["randr", "resource_manager", "shape", "xinput", "xkb", "xfixes", "xtest"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
@@ -86,7 +86,7 @@ codegen-units = 1
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSAttributedString", "objc2-core-foundation", "NSAppleEventManager", "NSAppleEventDescriptor", "objc2-core-services", "NSData", "NSString", "NSBundle", "NSUserDefaults", "NSArray", "NSValue", "NSDictionary", "NSNotification", "NSDistributedNotificationCenter"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAttributedString", "NSFont", "NSFontDescriptor", "NSScreen", "NSAppearance", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSApplication", "NSAlert", "NSMenu", "NSMenuItem", "NSColor", "NSColorSpace", "NSVisualEffectView", "NSGraphics", "NSGraphicsContext", "objc2-core-graphics", "objc2-quartz-core", "NSResponder", "NSWindow", "NSView", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSEvent", "block2", "NSControl", "NSImage", "NSColorSampler", "NSBitmapImageRep", "NSImageRep", "objc2-core-foundation", "NSWorkspace", "NSRunningApplication", "NSHapticFeedback", "libc"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAttributedString", "NSFont", "NSFontDescriptor", "NSScreen", "NSAppearance", "NSOpenPanel", "NSSavePanel", "NSPasteboard", "NSPanel", "NSApplication", "NSAlert", "NSMenu", "NSMenuItem", "NSColor", "NSColorSpace", "NSVisualEffectView", "NSGraphics", "NSGraphicsContext", "objc2-core-graphics", "objc2-quartz-core", "NSResponder", "NSWindow", "NSView", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSEvent", "block2", "NSControl", "NSImage", "NSColorSampler", "NSBitmapImageRep", "NSImageRep", "objc2-core-foundation", "NSWorkspace", "NSRunningApplication", "NSHapticFeedback", "libc"] }
 objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "AXUIElement", "AXError", "AXValue", "HIServices", "libc"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber", "CFCGTypes", "CFRunLoop", "CFMachPort", "CFArray", "CFDictionary"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "libc", "CGPDFDocument", "CGPDFPage", "CGDataProvider", "CGColorSpace", "CGAffineTransform", "CGGeometry", "CGBitmapContext", "CGContext", "CGImage", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGWindow", "CGError"] }

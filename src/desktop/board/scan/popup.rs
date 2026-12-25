@@ -53,7 +53,14 @@ impl super::Scan {
     pub(super) fn detach_card(&mut self, ui: &mut Ui<'_>, geometry: Geometry) -> bool {
         #[cfg(windows)]
         let origin = native::origin(ui);
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
+        let origin = ui.window_position().map(|(x, y)| {
+            let (w, h) = ui.window_size();
+            let bounds =
+                crate::platform::refresh::physical_frame(ui, crate::layout::Rect::new(x, y, w, h));
+            (bounds.x.round() as i32, bounds.y.round() as i32)
+        });
+        #[cfg(target_os = "macos")]
         let origin = ui.window_position().map(|(x, y)| {
             (
                 (x * ui.scale_factor()).round() as i32,
@@ -63,13 +70,25 @@ impl super::Scan {
         if !self.inline
             && let Some(origin) = origin
         {
-            let frame = geometry.window();
             let scale = ui.scale_factor();
             let physical = Popup::bounds(geometry, origin, scale);
-            let host = ui
-                .window_position()
-                .unwrap_or((origin.0 as f32 / scale, origin.1 as f32 / scale));
-            let logical = (host.0 + frame.x, host.1 + frame.y);
+            #[cfg(target_os = "linux")]
+            let logical = {
+                let [x, y, w, h] = physical.map(|n| n as f32);
+                let r = crate::platform::refresh::logical_frame(
+                    ui,
+                    crate::layout::Rect::new(x, y, w, h),
+                );
+                (r.x, r.y)
+            };
+            #[cfg(not(target_os = "linux"))]
+            let logical = {
+                let frame = geometry.window();
+                let host = ui
+                    .window_position()
+                    .unwrap_or((origin.0 as f32 / scale, origin.1 as f32 / scale));
+                (host.0 + frame.x, host.1 + frame.y)
+            };
             let changed = self.popup.as_ref().is_none_or(|p| p.physical != physical);
             self.popup = Some(Popup {
                 parent: ui.window(),
@@ -124,7 +143,13 @@ impl Board {
         native::mount(ui, popup.physical, card.is_link(), !popup.painted);
         #[cfg(unix)]
         {
+            #[cfg(target_os = "macos")]
             let frame = popup.geometry.window();
+            #[cfg(target_os = "linux")]
+            let frame = {
+                let [x, y, w, h] = popup.physical.map(|n| n as f32);
+                crate::platform::refresh::logical_frame(ui, crate::layout::Rect::new(x, y, w, h))
+            };
             let size = ui.window_size();
             if !popup.painted || (size.0 - frame.w).abs() > 1. || (size.1 - frame.h).abs() > 1. {
                 ui.set_window_size(frame.w, frame.h);

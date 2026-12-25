@@ -1,18 +1,13 @@
 //! System playback is independent of the microphone. ScreenCaptureKit
 //! supplies stereo PCM without requiring a virtual loopback device.
-//! Spool to a private, unlinked file in the recording directory so a slow
-//! video encoder cannot block the system's real-time audio callback.
+//! Feed the same pause gate and output timeline as microphone audio.
 use super::*;
+use crate::desktop::capture::mp4::audio::Pcm;
 use objc2::{
     AnyThread, DefinedClass, define_class, extern_protocol,
     runtime::{NSObject, NSObjectProtocol},
 };
-use std::{
-    fs::File,
-    io::{Seek, Write},
-    path::{Path, PathBuf},
-    process::Stdio,
-};
+use std::fs::File;
 
 #[repr(C)]
 struct Format {
@@ -52,8 +47,7 @@ unsafe extern "C" {
 }
 
 struct Samples {
-    file: File,
-    paused: bool,
+    pcm: Pcm,
     failed: bool,
 }
 impl Samples {
@@ -116,7 +110,7 @@ impl Samples {
                 pcm.extend_from_slice(&((sample * 32767.) as i16).to_le_bytes());
             }
         }
-        self.file.write_all(&pcm).ok()
+        self.pcm.push(&pcm).ok()
     }
 }
 
@@ -133,7 +127,7 @@ define_class!(
         fn output(&self,_stream:&AnyObject,buf:*const c_void,kind:isize) {
             if kind!=1 || buf.is_null(){return}
             let mut s=self.ivars().lock().unwrap_or_else(|e|e.into_inner());
-            if !s.paused && !s.failed {
+            if !s.failed && s.pcm.running() {
                 s.failed=unsafe{s.push(buf)}.is_none();
             }
         }
@@ -143,16 +137,13 @@ define_class!(
 pub(in crate::desktop::capture) struct SystemAudio {
     stream: Retained<AnyObject>,
     sink: Retained<XoopAudioOutput>,
-    movie: PathBuf,
-    mic: bool,
 }
 impl SystemAudio {
-    pub(in crate::desktop::capture) fn start(movie: &Path, mic: bool) -> Result<Self> {
+    pub(in crate::desktop::capture) fn start(file: File) -> Result<Self> {
         ensure!(
-            CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess(),
+            crate::platform::request_screen_capture(),
             "请在系统设置中允许 Xoop 录制屏幕"
         );
-        let file = tempfile::tempfile_in(movie.parent().context("录屏目录无效")?)?;
         autoreleasepool(|_| unsafe {
             let display = monitors().into_iter().next().context("未找到显示器")?;
             let part = parts(display)?.remove(0);
@@ -166,19 +157,13 @@ impl SystemAudio {
             let alloc: objc2::rc::Allocated<AnyObject> = msg_send![class!(SCStream), alloc];
             let stream: Retained<AnyObject> = msg_send![alloc,initWithFilter:&*part.filter,configuration:config,delegate:ptr::null::<AnyObject>()];
             let alloc = XoopAudioOutput::alloc().set_ivars(Mutex::new(Samples {
-                file,
-                paused: false,
+                pcm: Pcm::new(file),
                 failed: false,
             }));
             let sink: Retained<XoopAudioOutput> = msg_send![super(alloc), init];
             let ok: bool = msg_send![&*stream,addStreamOutput:&*sink,type:1isize,sampleHandlerQueue:ptr::null::<AnyObject>(),error:ptr::null_mut::<*mut AnyObject>()];
             ensure!(ok, "无法录制系统声音");
-            let audio = Self {
-                stream,
-                sink,
-                movie: movie.into(),
-                mic,
-            };
+            let audio = Self { stream, sink };
             let (send, recv) = std::sync::mpsc::sync_channel(1);
             let started = block2::RcBlock::new(move |error: *mut AnyObject| {
                 let _ = send.send(error.is_null());
@@ -197,61 +182,13 @@ impl SystemAudio {
             .ivars()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .paused = pause;
+            .pcm
+            .pause(pause);
     }
 
-    pub(in crate::desktop::capture) fn finish(self) -> Result<()> {
-        let (movie, mic) = (self.movie.clone(), self.mic);
-        let file = {
-            let mut s = self.sink.ivars().lock().unwrap_or_else(|e| e.into_inner());
-            s.paused = true;
-            ensure!(
-                !s.failed && s.file.metadata()?.len() > 0,
-                "系统声音录制失败"
-            );
-            s.file.try_clone()?
-        };
-        drop(self);
-        Self::mux(movie, mic, file)
-    }
-
-    fn mux(movie: PathBuf, mic: bool, mut file: File) -> Result<()> {
-        file.rewind()?;
-        let temp = tempfile::NamedTempFile::new_in(movie.parent().context("录屏目录无效")?)?;
-        let mut cmd = crate::desktop::runtime::ffmpeg::command()?;
-        cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
-            .arg(&movie)
-            .args([
-                "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0", "-map", "0:v:0",
-            ]);
-        if mic {
-            cmd.args([
-                "-filter_complex",
-                "[0:a][1:a]amix=inputs=2:duration=longest,apad[out]",
-                "-map",
-                "[out]",
-            ]);
-        } else {
-            cmd.args(["-map", "1:a:0", "-af", "apad"]);
-        }
-        let output = cmd
-            .args([
-                "-shortest",
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
-                "-movflags",
-                "+faststart",
-                "-f",
-                "mp4",
-                "-y",
-            ])
-            .arg(temp.path())
-            .stdin(Stdio::from(file))
-            .output()?;
-        ensure!(output.status.success(), "系统声音合成失败");
-        temp.persist(movie)?;
+    pub(in crate::desktop::capture) fn check(&self) -> Result<()> {
+        let s = self.sink.ivars().lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(!s.failed, "系统声音录制失败");
         Ok(())
     }
 }
@@ -261,57 +198,5 @@ impl Drop for SystemAudio {
             let done = block2::RcBlock::new(|_error: *mut AnyObject| {});
             let _: () = msg_send![&*self.stream,stopCaptureWithCompletionHandler:&*done];
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    #[ignore = "Requires FFmpeg with lavfi and H.264 support"]
-    fn muxes_synthetic_playback_with_and_without_a_second_audio_track() -> Result<()> {
-        // Never start ScreenCaptureKit, query a microphone or read user data.
-        // The second audio track simulates a microphone using empty samples.
-        let dir = tempfile::Builder::new()
-            .prefix("xoop-audio")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
-        for mic in [false, true] {
-            let movie = dir.path().join(format!("test-{mic}.mp4"));
-            let mut input = crate::desktop::runtime::ffmpeg::command()?;
-            input.args([
-                "-nostdin",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=s=160x90:r=24",
-            ]);
-            if mic {
-                input.args([
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "anullsrc=r=48000:cl=stereo",
-                    "-c:a",
-                    "aac",
-                ]);
-            }
-            assert!(
-                input
-                    .args(["-c:v", "libx264", "-t", "1"])
-                    .arg(&movie)
-                    .status()?
-                    .success()
-            );
-            let mut pcm = tempfile::tempfile_in(dir.path())?;
-            pcm.write_all(&vec![0; 48000 * 4])?;
-            SystemAudio::mux(movie.clone(), mic, pcm)?;
-            let bytes = std::fs::read(movie)?;
-            for entry in [b"avc1", b"mp4a", b"mdat", b"moov"] {
-                assert!(bytes.windows(4).any(|s| s == entry));
-            }
-        }
-        Ok(())
     }
 }

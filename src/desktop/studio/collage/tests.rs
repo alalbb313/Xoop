@@ -1,6 +1,22 @@
 use super::*;
 use std::io::{Cursor, Read};
 
+#[test]
+fn collage_image_dialog_keeps_the_format_selected_when_it_opened() {
+    let mut collage = Collage::default();
+    let mut options = crate::desktop::ToolsConfig::default();
+    for format in crate::desktop::StillFormat::ALL {
+        options.still = format;
+        collage.configure_ink(&options);
+        let target = SaveAs::Image(collage.still);
+        collage.configure_ink(&Default::default());
+        assert_eq!(
+            target.dialog(),
+            ("collage-image", format.label(), format.extension())
+        );
+    }
+}
+
 fn part(w: u32, h: u32, rgba: [u8; 4]) -> Part {
     Part::new(
         "non-embedded source name".into(),

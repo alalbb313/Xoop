@@ -3,7 +3,6 @@
 pub(crate) mod ffmpeg;
 mod node;
 pub(crate) mod tesseract;
-#[cfg(target_os = "linux")]
 pub(crate) use node::missing_bytes as node_missing_bytes;
 pub(crate) use node::node;
 
@@ -63,6 +62,17 @@ fn private_dir(dir: &Path) -> Result<()> {
 
 // Bound the stream even on older curl versions that don't cap chunked bodies.
 pub(super) fn download(dir: &Path, url: &str, bytes: u64) -> Result<File> {
+    download_with_cancel(dir, url, bytes, None)
+}
+
+pub(super) fn download_with_cancel(
+    dir: &Path,
+    url: &str,
+    bytes: u64,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<File> {
+    let cancelled = || cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+    ensure!(!cancelled(), "cancelled");
     ensure!(url.starts_with("https://") && (1..=256 * 1024 * 1024).contains(&bytes));
     #[cfg(test)]
     {
@@ -113,14 +123,32 @@ pub(super) fn download(dir: &Path, url: &str, bytes: u64) -> Result<File> {
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()?;
-    let result = io::copy(
-        &mut child.stdout.take().expect("piped download").take(bytes + 1),
-        &mut file,
-    );
+    let mut stream = child.stdout.take().expect("piped download").take(bytes + 1);
+    // A translator can be closed while curl or wget is still waiting for a
+    // server. Kill the child to release the pipe and the worker lock promptly.
+    let result = if cancel.is_some() {
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| io::copy(&mut stream, &mut file));
+            while !reader.is_finished() {
+                if cancelled() {
+                    let _ = child.kill();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            reader
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("download interrupted")))
+        })
+    } else {
+        io::copy(&mut stream, &mut file)
+    };
+    drop(stream);
     if result.as_ref().ok() != Some(&bytes) {
         let _ = child.kill();
     }
     let status = child.wait()?;
+    ensure!(!cancelled(), "cancelled");
     ensure!(result? == bytes && status.success(), "download failed");
     file.rewind()?;
     Ok(file)

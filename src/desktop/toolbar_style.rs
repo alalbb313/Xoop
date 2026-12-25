@@ -344,6 +344,10 @@ mod tests {
 pub(crate) struct Initial {
     order: [[u8; 6]; 7],
     numbers: [u16; 13],
+    // Older profiles used the pen slot for both brushes. Keep the serialized
+    // array length and inherit its value until either brush is edited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    laser_width: Option<u16>,
     pub cursor: bool,
     #[serde(with = "caption")]
     watermark: [char; 20],
@@ -402,6 +406,7 @@ impl Default for Initial {
         Self {
             order: [FORM_ORDER; 7],
             numbers: NUMS.map(|t| t.3),
+            laser_width: None,
             cursor: false,
             watermark: ['\0'; 20],
         }
@@ -450,7 +455,7 @@ impl Property {
     }
     pub fn key(self) -> usize {
         if self == Laser {
-            Pen as usize
+            NUMS.len()
         } else {
             self as usize
         }
@@ -502,17 +507,28 @@ impl Initial {
         self.order[tool as usize] = order;
     }
     pub fn info(&self, key: usize) -> (&'static str, u32, u32, u32) {
-        let (label, min, max, _) = NUMS[key];
-        (
-            label,
-            self.numbers[key].clamp(min, max).into(),
-            min.into(),
-            max.into(),
-        )
+        let (index, value) = if key == Laser.key() {
+            (
+                Pen.key(),
+                self.laser_width.unwrap_or(self.numbers[Pen.key()]),
+            )
+        } else {
+            (key, self.numbers[key])
+        };
+        let (label, min, max, _) = NUMS[index];
+        (label, value.clamp(min, max).into(), min.into(), max.into())
     }
     pub fn set(&mut self, key: usize, value: u32) {
         let (_, _, lo, hi) = self.info(key);
-        self.numbers[key] = value.clamp(lo, hi) as u16;
+        let value = value.clamp(lo, hi) as u16;
+        if key == Laser.key() {
+            self.laser_width = Some(value);
+        } else {
+            if key == Pen.key() {
+                self.laser_width.get_or_insert(self.numbers[key]);
+            }
+            self.numbers[key] = value;
+        }
     }
     pub fn value(&self, tool: Property) -> f32 {
         self.info(tool.key()).1 as f32
@@ -540,8 +556,23 @@ mod initial_tests {
         let stored: ToolbarStyle = serde_json::from_str(&s).unwrap();
         assert_eq!(stored.initial.forms(Rect)[..4], [2, 0, 1, 3]);
         assert_eq!(stored.initial.info(10).1, 20);
-        assert_eq!(stored.initial.value(Laser), 15.);
+        assert_eq!(stored.initial.value(Pen), 15.);
+        assert_eq!(stored.initial.value(Laser), 4.);
         assert_eq!(stored.initial.text(), "水印测试🌙");
+    }
+
+    #[test]
+    fn legacy_pen_width_is_inherited_until_the_two_brushes_are_edited() {
+        let mut old = serde_json::to_value(Initial::default()).unwrap();
+        old["numbers"][Pen.key()] = 17.into();
+        let mut initial: Initial = serde_json::from_value(old).unwrap();
+        assert_eq!(initial.value(Laser), 17.);
+        initial.set(Pen.key(), 5);
+        assert_eq!(initial.value(Laser), 17.);
+        initial.set(Laser.key(), 24);
+        let saved = serde_json::to_string(&initial).unwrap();
+        let reloaded: Initial = serde_json::from_str(&saved).unwrap();
+        assert_eq!((reloaded.value(Pen), reloaded.value(Laser)), (5., 24.));
     }
 }
 

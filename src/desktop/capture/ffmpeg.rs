@@ -1,6 +1,8 @@
-//! Unix MP4 export uses one FFmpeg process per requested recording. Only
-//! raw pixels cross stdin, and only the user-selected audio sources open.
-use super::{Capture, MAX_BYTES, MAX_DURATION, Quality};
+//! Video receives raw RGBA frames. Optional audio devices are drained
+//! independently so that video backpressure cannot stall the sound server.
+#[path = "ffmpeg/audio.rs"]
+pub(super) mod audio;
+use super::{Capture, MAX_BYTES, MAX_DURATION, Quality, quality::Codec};
 use crate::desktop::runtime::ffmpeg;
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -16,43 +18,153 @@ pub(crate) fn hevc_warning() -> Option<&'static str> {
     (!ffmpeg::supports_hevc()).then_some("本机不可用")
 }
 
-#[cfg(target_os = "linux")]
-fn audio_inputs(cmd: &mut Command, system: bool, mic: bool) {
-    if system {
-        // PulseAudio and PipeWire-Pulse resolve the default sink monitor
-        // themselves, including on desktops with no pactl executable.
+// A system FFmpeg can lack VideoToolbox even on macOS. -allow_sw only
+// helps if the wrapper itself exists. Resolve the writer before audio starts.
+fn encoder_for(
+    quality: Quality,
+    videotoolbox: bool,
+    encoders: Option<&str>,
+    mut linux_encoder: impl FnMut(Codec) -> Option<&'static str>,
+) -> Result<(Codec, &'static str, bool)> {
+    let supports = |name| {
+        encoders.is_none_or(|list| {
+            list.lines()
+                .any(|line| line.split_whitespace().nth(1) == Some(name))
+        })
+    };
+    quality.choose_codec(|codec| {
+        let (native, software) = match codec {
+            Codec::Avc => ("h264_videotoolbox", "libx264"),
+            Codec::Hevc => ("hevc_videotoolbox", "libx265"),
+        };
+        if videotoolbox && quality.hardware && supports(native) {
+            Ok((codec, native, true))
+        } else if quality.hardware
+            && let Some(native) = linux_encoder(codec)
+        {
+            Ok((codec, native, true))
+        } else if supports(software) {
+            Ok((codec, software, false))
+        } else if codec == Codec::Hevc {
+            anyhow::bail!("无法启动 H.265 编码，请改用 H.264")
+        } else {
+            anyhow::bail!("系统不支持 MP4 录制，请改用 GIF")
+        }
+    })
+}
+
+fn video_output(
+    cmd: &mut Command,
+    name: &str,
+    hardware: bool,
+    quality: Quality,
+    w: usize,
+    h: usize,
+) {
+    if name.ends_with("_vaapi") {
+        cmd.args(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=nv12,hwupload"]);
+    } else {
         cmd.args([
-            "-thread_queue_size",
-            "64",
-            "-f",
-            "pulse",
-            "-i",
-            "@DEFAULT_MONITOR@",
+            "-vf",
+            "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            "-pix_fmt",
+            "yuv420p",
         ]);
     }
-    if mic {
-        cmd.args(["-thread_queue_size", "64", "-f", "pulse", "-i", "default"]);
+    cmd.args(["-c:v", name]);
+    if hardware {
+        if name.ends_with("_videotoolbox") {
+            cmd.args(["-allow_sw", "1"]);
+        }
+        cmd.arg("-b:v")
+            .arg(quality.bitrate(w as u32, h as u32).to_string());
+    } else {
+        cmd.args(["-preset", "veryfast", "-crf"])
+            .arg(quality.quantizer().0.to_string());
     }
 }
 
-#[cfg(target_os = "macos")]
-fn audio_inputs(cmd: &mut Command, _system: bool, mic: bool) {
-    if mic {
-        cmd.args([
-            "-thread_queue_size",
-            "64",
-            "-f",
-            "avfoundation",
-            "-i",
-            ":default",
-        ]);
+// Listing an encoder says nothing about an available driver or the
+// selected size. Exercise one synthetic frame before opening any device.
+#[cfg(target_os = "linux")]
+fn linux_encoder(
+    cmd: &mut Command,
+    encoders: &str,
+    codec: Codec,
+    quality: Quality,
+    w: usize,
+    h: usize,
+) -> Option<&'static str> {
+    let (nvenc, vaapi) = match codec {
+        Codec::Avc => ("h264_nvenc", "h264_vaapi"),
+        Codec::Hevc => ("hevc_nvenc", "hevc_vaapi"),
+    };
+    let render = std::fs::read_dir("/dev/dri")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("renderD"))
+        .map(|e| (vaapi, Some(e.path())))
+        .take(4);
+    for (name, device) in std::iter::once((nvenc, None))
+        .filter(|_| Path::new("/dev/nvidia0").exists())
+        .chain(render)
+    {
+        if !encoders
+            .lines()
+            .any(|l| l.split_whitespace().nth(1) == Some(name))
+        {
+            continue;
+        }
+        let mut probe = Command::new(cmd.get_program());
+        probe.args(["-nostdin", "-loglevel", "error"]);
+        if let Some(path) = &device {
+            probe.arg("-vaapi_device").arg(path);
+        }
+        probe
+            .args(["-f", "lavfi", "-i"])
+            .arg(format!(
+                "color=black:s={w}x{h}:r={},format=rgba",
+                quality.fps
+            ))
+            .args(["-frames:v", "1", "-an"]);
+        video_output(&mut probe, name, true, quality, w, h);
+        let Ok(mut child) = probe
+            .args(["-f", "null", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        let start = Instant::now();
+        let ok = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if start.elapsed() < std::time::Duration::from_secs(2) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+            }
+        };
+        if ok {
+            if let Some(path) = device {
+                cmd.arg("-vaapi_device").arg(path);
+            }
+            return Some(name);
+        }
     }
+    None
 }
 
 pub(in crate::desktop) struct Encoder {
     child: RefCell<Child>,
-    #[cfg(target_os = "macos")]
-    playback: Option<super::unix::SystemAudio>,
+    audio: audio::Tracks,
     paused: Cell<bool>,
     samples: Cell<u64>,
     bytes: usize,
@@ -73,6 +185,20 @@ impl Encoder {
             "截图区域大小无效"
         );
         let mut cmd = ffmpeg::command()?;
+        let probe = Command::new(cmd.get_program())
+            .args(["-nostdin", "-hide_banner", "-encoders"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success());
+        let available = probe
+            .as_ref()
+            .and_then(|o| std::str::from_utf8(&o.stdout).ok());
+        #[cfg(target_os = "linux")]
+        let native = |codec| linux_encoder(&mut cmd, available?, codec, quality, w, h);
+        #[cfg(target_os = "macos")]
+        let native = |_| None;
+        let (codec, encoder, hw) =
+            encoder_for(quality, cfg!(target_os = "macos"), available, native)?;
         cmd.args([
             "-hide_banner",
             "-nostdin",
@@ -81,66 +207,17 @@ impl Encoder {
             "-f",
             "rawvideo",
             "-pix_fmt",
-            "bgra",
+            "rgba",
             "-video_size",
         ])
         .arg(format!("{w}x{h}"))
         .arg("-framerate")
         .arg(quality.fps.to_string())
         .args(["-i", "pipe:0"]);
-        #[cfg(target_os = "macos")]
-        let playback = system
-            .then(|| super::unix::SystemAudio::start(path, mic))
-            .transpose()?;
-        #[cfg(target_os = "macos")]
-        let system = false;
-        audio_inputs(&mut cmd, system, mic);
-        if system && mic {
-            cmd.args([
-                "-filter_complex",
-                "[1:a][2:a]amix=inputs=2:duration=shortest[mixed]",
-                "-map",
-                "0:v:0",
-                "-map",
-                "[mixed]",
-            ]);
-        }
-        if system || mic {
-            cmd.args(["-c:a", "aac", "-shortest"]);
-        } else {
-            cmd.arg("-an");
-        }
-        cmd.args([
-            "-vf",
-            "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-            "-pix_fmt",
-            "yuv420p",
-        ]);
-        let hw = cfg!(target_os = "macos") && quality.hardware;
-        if hw {
-            cmd.args([
-                "-c:v",
-                if quality.hevc {
-                    "hevc_videotoolbox"
-                } else {
-                    "h264_videotoolbox"
-                },
-                "-allow_sw",
-                "1",
-                "-b:v",
-            ])
-            .arg(quality.bitrate(w as u32, h as u32).to_string());
-        } else {
-            cmd.args([
-                "-c:v",
-                if quality.hevc { "libx265" } else { "libx264" },
-                "-preset",
-                "veryfast",
-                "-crf",
-            ])
-            .arg(quality.quantizer().0.to_string());
-        }
-        if quality.hevc {
+        let audio = audio::Tracks::open(path, system, mic, Path::new(cmd.get_program()))?;
+        cmd.arg("-an");
+        video_output(&mut cmd, encoder, hw, quality, w, h);
+        if codec == Codec::Hevc {
             cmd.args(["-tag:v", "hvc1"]);
         }
         // This is always a private, pre-created tempfile in the destination
@@ -155,8 +232,7 @@ impl Encoder {
             .context("录屏启动失败")?;
         Ok(Self {
             child: RefCell::new(child),
-            #[cfg(target_os = "macos")]
-            playback,
+            audio,
             paused: Cell::new(false),
             samples: Cell::new(0),
             bytes: w * h * 4,
@@ -170,24 +246,21 @@ impl Encoder {
         }
         let mut process = self.child.borrow_mut();
         ensure!(process.try_wait()?.is_none(), "MP4 编码失败");
-        // SAFETY: this is our own unreaped child process.
-        let status = unsafe {
-            libc::kill(
-                process.id() as i32,
-                if pause { libc::SIGSTOP } else { libc::SIGCONT },
-            )
-        };
-        ensure!(status == 0, "MP4 编码失败");
-        #[cfg(target_os = "macos")]
-        if let Some(output) = &self.playback {
-            output.pause(pause);
-        }
+        self.audio.check()?;
+        self.audio.pause(pause || self.samples.get() == 0);
         self.paused.set(pause);
         Ok(())
     }
 
-    pub(in crate::desktop) fn write(&self, bgra: &[u8], timestamp: i64) -> Result<()> {
-        ensure!(self.bytes == bgra.len(), "截图尺寸无效");
+    pub(in crate::desktop) fn write(&self, rgba: &[u8], timestamp: i64) -> Result<()> {
+        ensure!(self.bytes == rgba.len(), "截图尺寸无效");
+        if self.paused.get() {
+            return Ok(());
+        }
+        self.audio.check()?;
+        if self.samples.get() == 0 {
+            self.audio.pause(false);
+        }
         let mut child = self.child.borrow_mut();
         let writer = child.stdin.as_mut().context("MP4 编码失败")?;
         // Fractional frames round once against the start of the recording;
@@ -201,26 +274,18 @@ impl Encoder {
             .saturating_sub(self.samples.get())
             .min(u64::from(self.fps) * 5);
         for _ in 0..count {
-            writer.write_all(bgra).context("MP4 编码失败")?;
+            writer.write_all(rgba).context("MP4 编码失败")?;
         }
         self.samples.set(target.max(self.samples.get()));
         Ok(())
     }
 
     pub(in crate::desktop) fn finish(mut self) -> Result<()> {
-        self.pause(false)?;
-        #[cfg(target_os = "macos")]
-        if let Some(output) = &self.playback {
-            output.pause(true);
-        }
+        let audio = self.audio.stop()?;
         let process = self.child.get_mut();
         drop(process.stdin.take());
         ensure!(process.wait()?.success(), "MP4 编码失败");
-        #[cfg(target_os = "macos")]
-        if let Some(output) = self.playback.take() {
-            output.finish()?;
-        }
-        Ok(())
+        self.audio.mux(audio)
     }
 }
 
@@ -251,10 +316,7 @@ pub(super) fn run(
     let mut first = Some(started);
     let limited = loop {
         let now = Instant::now();
-        let mut pixels = capture.frame()?;
-        for px in pixels.as_mut().chunks_exact_mut(4) {
-            px.swap(0, 2);
-        }
+        let pixels = capture.frame()?;
         encoder.write(
             pixels.as_raw(),
             (now.duration_since(start).as_nanos() / 100) as i64,
@@ -281,29 +343,66 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "linux")]
+
     #[test]
-    fn playback_uses_the_monitor_and_only_opens_the_microphone_when_selected() {
-        for (system, mic, expected) in [
-            (true, false, vec!["@DEFAULT_MONITOR@"]),
-            (false, true, vec!["default"]),
-            (true, true, vec!["@DEFAULT_MONITOR@", "default"]),
-            (false, false, vec![]),
-        ] {
+    fn select_an_available_writer_without_overriding_explicit_choices() {
+        let mut quality = Quality::video(2, 0);
+        let all = Some(" V..... h264_videotoolbox\n V..... libx264\n V..... libx265");
+        assert_eq!(
+            encoder_for(quality, true, all, |_| None).unwrap().1,
+            "h264_videotoolbox"
+        );
+        assert_eq!(
+            encoder_for(quality, false, all, |_| None).unwrap().1,
+            "libx264"
+        );
+        assert_eq!(
+            encoder_for(quality, false, all, |_| Some("h264_vaapi"))
+                .unwrap()
+                .1,
+            "h264_vaapi"
+        );
+        let software = Some(" V..... libx264");
+        assert_eq!(
+            encoder_for(quality, true, software, |_| None).unwrap().1,
+            "libx264"
+        );
+        quality.hardware = false;
+        assert_eq!(
+            encoder_for(quality, true, all, |_| panic!("hardware disabled"))
+                .unwrap()
+                .1,
+            "libx264"
+        );
+        assert_eq!(
+            encoder_for(quality, false, Some(" V..... libx265"), |_| None)
+                .unwrap()
+                .0,
+            Codec::Hevc
+        );
+        quality.codec = Some(Codec::Hevc);
+        assert!(encoder_for(quality, true, software, |_| None).is_err());
+        assert!(encoder_for(quality, true, Some(" V..... hevc_videotoolbox"), |_| None).is_err());
+    }
+
+    #[test]
+    fn hardware_arguments_are_specific_to_the_selected_device() {
+        let quality = Quality::video(2, 0);
+        for name in ["h264_videotoolbox", "h264_nvenc", "h264_vaapi"] {
             let mut cmd = Command::new("ffmpeg");
-            audio_inputs(&mut cmd, system, mic);
+            video_output(&mut cmd, name, true, quality, 1920, 1080);
             let args = cmd
                 .get_args()
                 .map(|arg| arg.to_str().unwrap())
                 .collect::<Vec<_>>();
-            let inputs = args
-                .windows(2)
-                .filter_map(|pair| (pair[0] == "-i").then_some(pair[1]))
-                .collect::<Vec<_>>();
-            assert_eq!(inputs, expected);
+            assert_eq!(args.contains(&"-allow_sw"), name.ends_with("_videotoolbox"));
+            assert_eq!(
+                args.iter().any(|a| a.contains("hwupload")),
+                name.ends_with("_vaapi")
+            );
+            assert!(args.contains(&"7962000"));
         }
     }
-
     #[test]
     #[ignore = "Requires FFmpeg with H.264 support"]
     fn native_mp4_encodes_synthetic_frames_without_capturing_the_screen() {

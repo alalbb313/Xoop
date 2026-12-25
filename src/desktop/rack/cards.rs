@@ -110,6 +110,16 @@ fn link(text: &str) -> bool {
         })
 }
 
+// Distinct files on Linux and case-sensitive APFS volumes can differ only
+// in letter case. Keep their cards and attached notes independent.
+fn same_path(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
 fn file_type(files: &[String]) -> u8 {
     fn kind(path: &str) -> u8 {
         match Path::new(path)
@@ -297,7 +307,7 @@ impl Card {
                 .paths
                 .iter()
                 .zip(&other.paths)
-                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+                .all(|(a, b)| same_path(a, b))
     }
     pub fn copy(&self) -> super::Content {
         if !self.svg.is_empty() {
@@ -439,7 +449,7 @@ impl Deck {
                             rows.iter().find(|r| {
                                 r["path"]
                                     .as_str()
-                                    .is_some_and(|p| p.eq_ignore_ascii_case(&c.source_path))
+                                    .is_some_and(|p| same_path(p, &c.source_path))
                             })
                         })
                     {
@@ -510,7 +520,7 @@ impl Deck {
                 !c.source_path.is_empty()
                     && row["path"]
                         .as_str()
-                        .is_some_and(|p| p.eq_ignore_ascii_case(&c.source_path))
+                        .is_some_and(|p| same_path(p, &c.source_path))
             })
         });
         for card in &mut self.cards {
@@ -614,6 +624,14 @@ mod tests {
         next.add(Card::text("two".into(), false), 1).unwrap();
         assert!(next.get(id).unwrap().locked);
     }
+    #[test]
+    fn file_cards_follow_the_native_path_comparison() {
+        let a = Card::files(vec!["/tmp/Image.png".into()], false).unwrap();
+        let b = Card::files(vec!["/tmp/image.png".into()], false).unwrap();
+        assert_eq!(a.same(&b), cfg!(windows));
+        assert!(a.same(&a));
+    }
+
     #[test]
     fn mixed_palettes_keep_alpha_and_file_groups_use_all_extensions() {
         let p = palette("#abc#1020307F rgba(1,2,3,0.5) 111").unwrap();

@@ -953,7 +953,7 @@ fn is_double(
     #[cfg(unix)]
     return nav.click(
         Click { id, color, pos, at },
-        Duration::from_millis(500),
+        double_click_interval(),
         4.,
         4.,
     );

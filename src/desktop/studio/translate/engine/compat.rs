@@ -43,7 +43,7 @@ pub(super) fn missing(dir: &Path) -> u64 {
             bytes
         }
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let runtime = crate::desktop::runtime::node_missing_bytes();
     #[cfg(windows)]
     let runtime = needed(windows::NODE.file, windows::NODE.bytes);
@@ -89,7 +89,7 @@ pub(super) fn run(
     let mut blob = Vec::with_capacity(BYTES as usize);
     package.read_to_end(&mut blob)?;
     ensure!(blob.len() == BYTES as usize && hex::encode(Sha256::digest(&blob)) == HASH);
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let mut node = crate::desktop::runtime::node(install)
         .map_err(|error| if install { error } else { NeedsRepair.into() })?;
     #[cfg(windows)]
