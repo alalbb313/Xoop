@@ -252,7 +252,10 @@ mod directory_tests {
         let base = tmp.path().join(".loop-data");
         let old = fixture(&base, "Previous-Rack");
         symlink(tmp.path(), old.join("cards/link")).unwrap();
-        assert!(!legacy_rack(&old).unwrap());
+        assert!(legacy_rack(&old).is_err());
+        assert_eq!(rack_dir(&base, true).unwrap(), base.join("Xoop-Rack"));
+        assert!(old.join("cards/link").is_symlink());
+        assert!(!base.join("Xoop-Rack").exists());
         symlink(&old, base.join("Xoop-Rack")).unwrap();
         assert!(rack_dir(&base, true).is_err());
         assert!(old.is_dir());
