@@ -11,7 +11,7 @@
 
 Umieść wskaźnik nad oknem i przytrzymaj klawisz aktywacji. Wskaż układ na pierścieniu i zwolnij klawisz, aby umieścić okno w wybranym miejscu.
 
-| Platforma | Pobierz · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | Domyślny klawisz aktywacji |
+| Platforma | Pobierz · [v0.0.11](https://github.com/alalbb313/Xoop/releases/latest) | Domyślny klawisz aktywacji |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Lewy Shift</kbd> + <kbd>Lewy ⌘</kbd> |
 | **Windows** | Wersja przenośna EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Lewy Shift</kbd> + <kbd>Lewy Win</kbd> |

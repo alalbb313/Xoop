@@ -11,7 +11,7 @@
 
 將游標移到視窗上並按住觸發鍵。指向環形選單中的版面配置，再放開按鍵，視窗就會貼齊選定的位置。
 
-| 平台 | 下載 · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | 預設觸發鍵 |
+| 平台 | 下載 · [v0.0.11](https://github.com/alalbb313/Xoop/releases/latest) | 預設觸發鍵 |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>左側 Shift</kbd> + <kbd>左側 ⌘</kbd> |
 | **Windows** | 免安裝版 EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>左側 Shift</kbd> + <kbd>左側 Win</kbd> |

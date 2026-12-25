@@ -11,7 +11,7 @@
 
 ウインドウにポインタを合わせて、トリガーキーを押したままにします。リング上のレイアウトを指してキーを放すと、選んだ位置にウインドウが収まります。
 
-| プラットフォーム | ダウンロード · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | デフォルトのトリガーキー |
+| プラットフォーム | ダウンロード · [v0.0.11](https://github.com/alalbb313/Xoop/releases/latest) | デフォルトのトリガーキー |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>左の Shift</kbd> + <kbd>左の ⌘</kbd> |
 | **Windows** | ポータブル版 EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>左の Shift</kbd> + <kbd>左の Win</kbd> |
