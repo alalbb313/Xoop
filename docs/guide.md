@@ -80,7 +80,7 @@ macOS 菜单栏图标和 Windows 托盘图标的右键菜单会根据当前语�
 
 推送到 `main` 和发布正式版时，Intel Mac 交叉编译 ARM64 应用和测试程序，校验应用签名、架构和版本。手动运行和拉取请求会在 Apple Silicon 上运行 ARM64 测试。Windows ARM64 由 x64 构建机交叉编译并核对 EXE 架构。其余版本在构建机上运行测试。
 
-正式发布时，将 Cargo.toml 与 Cargo.lock 的包版本同步到待发布版本，递增 macOS 的 CFBundleVersion，可将更新说明写入 `docs/releases/版本号.md`。提交后推送同名的 `v主版本.次版本.修订号` 标签。全部构建成功后生成 SHA256SUMS，并自动创建[正式发布版](https://github.com/alalbb313/Xoop/releases)。
+正式发布时，将 Cargo.toml 与 Cargo.lock 的包版本同步到待发布版本，递增 macOS 的 CFBundleVersion，将英文更新说明写入 `docs/releases/版本号.md`。GitHub Actions 会添加英文简介、下载表和安装提示，并检查更新说明是否残留中文。提交后推送同名的 `v主版本.次版本.修订号` 标签。全部构建成功后生成 SHA256SUMS，并自动创建[正式发布版](https://github.com/alalbb313/Xoop/releases)。
 
 | 平台 | Release 文件名 |
 | --- | --- |

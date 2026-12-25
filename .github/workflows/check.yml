@@ -12,7 +12,82 @@ permissions:
   contents: read
 
 jobs:
+  translate-history:
+    name: Apply reviewed English release descriptions
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'alalbb313/Xoop' && github.event.before == 'ae87608a8fe6a533800e45b6e5b466fe68a42bcb'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Edit only the ten reviewed release bodies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PYTHON'
+          import os,json,subprocess,hashlib,re,time
+          from pathlib import Path
+          from textwrap import dedent
+
+          repo = "alalbb313/Xoop"
+          def api(endpoint,body=None):
+              cmd = ["gh","api","repos/"+repo+"/releases/"+str(endpoint)]
+              payload = None
+              if body is not None:
+                  cmd.extend(["--method","PATCH","--input","-"])
+                  payload = json.dumps({"body":body})
+              return json.loads(subprocess.check_output(cmd,input=payload,text=True))
+
+          def digest(text):
+              return hashlib.sha256(text.encode()).hexdigest()
+
+          versions = [
+              [483355550, 'v0.0.1', '8ab4c98172c963877fa1e83a6df643d1569a690c1de4c94e0d966a3cd0b77af8', '51d6eaf1829915387c43c7d0b2e218cd1993ef6c7ef99fe433f9254895ec1101'],
+              [483720880, 'v0.0.2', '01f463e0760f35780c620ded989e95ec9a233cfa5e5209692026db684fa22be4', '5fb666667d4a68a1b4e35aa1e5fcb8ce725a6dce85c8c207c64bdc3b0232bbb4'],
+              [483755844, 'v0.0.3', 'c389354a73c8e3f63291063da94d8f96152b5d30c3de257b269af3bad4f803a8', '3e63753f59714f278c33306d5f10ec78840fd44ad3443cf15ac604191d7421bf'],
+              [483803923, 'v0.0.4', '1840a4f92302f7f7bf392095e37c966d5b77ccecd2730d23c6df61d31a95b6c8', 'be49182fa9fbe023c41f68e219f8ecab66ebd4ee5c05205b7db984320c581dc2'],
+              [483848709, 'v0.0.5', '698a26ebb358bb69b16761e8ea51fd7fc490209fbb771349a3657e8bfb409f28', 'e131c669de3b0fd6fbc819a13719cea032198dbf1848520e38f39b1c0041a46b'],
+              [484893904, 'v0.0.6', '364fe3195d94c51d221e3f435cbb0d69617f7f17720ba945efa500e966b1b528', '7aaadcef9e30c6541672daaebf808f4c3f15cfd7a57f6128ba34652619d13ae4'],
+              [486654938, 'v0.0.7', 'cc59c4110549747fba24a99df507ec5133cc73216526cf3abd77d733c7c253b5', '1f4b7a0d3800cceaef8b9b59ddc87b7b00d24530ddf0efdb8fd301a802e244cb'],
+              [494354705, 'v0.0.8', '1f71b9ff110c9e42ecd90c2f0490983bae4e8d8ae694c245ecda97e07b08f273', '87b41d76c5b0e8346b2c08217a029138cb0be517c73d581647e563a8b0ebfcd3'],
+              [494745082, 'v0.0.9', '6b0cb4c7ab25acc22769a97ed6edf017b36926b682cef4294cdb6e9bb6a0e012', '2d34f75e4605167cf1a302b288ed93144378d4f273e6665a10e79a8df1365f09'],
+              [497304896, 'v0.0.10', '885ab7e3ffdfe52f2ec72f4013a6c5375e0c501c582c282358396b02ad9e12f9', '4cfa009deb0ffe1f671b621754d4f0b080e7a9274690075eb41ec36212fcde6f'],
+          ]
+          template = Path(".github/workflows/check.yml").read_text()
+          intro,table = [dedent(part).strip() for part in re.findall("<<'NOTES'\\n(.*?)\\n          NOTES",template,re.S)]
+          assert api("latest")["tag_name"] == versions[-1][1]
+          updates = []
+          for rid,tag,old,new in versions:
+              release = api(rid)
+              assert release["tag_name"] == tag and not release["draft"] and not release["prerelease"]
+              if digest(release["body"]) == new:
+                  continue
+              assert digest(release["body"]) == old, f"{tag} was edited since review"
+              files = {f["name"] for f in release["assets"]}
+              ui = re.search(r"Rust . ([A-Z]+) ",release["body"])[1]
+              chunks = [intro.replace("CPUI",ui)]
+              if tag != "v0.0.1":
+                  chunks.append(Path("docs/releases",tag[1:]+".md").read_text().strip())
+              chunks.append("\n".join(line for line in table.splitlines()
+                  if not line.startswith("| ") or all(f in files for f in re.findall(r"`([^`]+)`",line))))
+              body = "\n\n".join(chunks)+"\n"
+              assert digest(body) == new, f"{tag} does not match the reviewed translation"
+              updates.append((rid,tag,old,body))
+          for rid,tag,old,body in updates:
+              assert digest(api(rid)["body"]) == old
+              result = api(rid,body)
+              assert result["body"].strip()==body.strip() and result["tag_name"]==tag
+              print("Updated",tag,flush=True)
+              time.sleep(1)
+          assert api("latest")["tag_name"] == versions[-1][1]
+          PYTHON
+
   build:
+    # Only the release documentation changes in this push.
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main' || github.event.before != 'ae87608a8fe6a533800e45b6e5b466fe68a42bcb'
     name: Build ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -72,6 +147,17 @@ jobs:
           if [[ -n "$BUILD_TARGET" ]]; then
             rustup target add "$BUILD_TARGET" --toolchain "$RUSTUP_TOOLCHAIN"
           fi
+
+      - name: Check that release notes are in English
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          python3 - <<'PYTHON'
+          import pathlib, re
+          for path in pathlib.Path("docs/releases").glob("*.md"):
+              text = path.read_text(encoding="utf-8")
+              if not re.search("[A-Za-z]", text) or re.search(r"[\u3400-\u9fff\uf900-\ufaff]", text):
+                  raise SystemExit(f"Write release notes in English: {path}")
+          PYTHON
 
       - name: Prepare Linux X11 and font libraries
         if: runner.os == 'Linux'
@@ -254,7 +340,7 @@ jobs:
           sha256sum --check SHA256SUMS
           tag="$GITHUB_REF_NAME"
           cat > notes.md <<'NOTES'
-          Xoop 是使用 Rust 和 CPUI 构建的跨平台窗口管理工具，移植自 [Loop](https://github.com/mrkai77/Loop)。
+          Xoop is a cross-platform port of [Loop](https://github.com/mrkai77/Loop) built with Rust and CPUI.
 
           NOTES
           if [[ -s changes.md ]]; then
@@ -262,18 +348,22 @@ jobs:
             echo >> notes.md
           fi
           cat >> notes.md <<'NOTES'
-          | 系统 | 下载文件 |
+          | Platform | Download |
           | --- | --- |
           | macOS 13+ · Apple Silicon | `Xoop-macos-arm64.zip` |
           | macOS 13+ · Intel | `Xoop-macos-x86_64.zip` |
           | Windows x64 | `xoop-windows-x86_64.exe` |
           | Windows ARM64 | `xoop-windows-arm64.exe` |
           | Windows x86 | `xoop-windows-x86.exe` |
-          | Linux x86-64 · X11 | `xoop-linux-x86_64.tar.gz` 或单独的 `xoop-linux-x86_64` |
-          | Linux ARM64 · X11 | `xoop-linux-arm64.tar.gz` 或单独的 `xoop-linux-arm64` |
-          | Linux x86 · X11 | `xoop-linux-x86.tar.gz` 或单独的 `xoop-linux-x86` |
+          | Linux x86-64 · X11 | `xoop-linux-x86_64.tar.gz` or the standalone binary `xoop-linux-x86_64` |
+          | Linux ARM64 · X11 | `xoop-linux-arm64.tar.gz` or the standalone binary `xoop-linux-arm64` |
+          | Linux x86 · X11 | `xoop-linux-x86.tar.gz` or the standalone binary `xoop-linux-x86` |
 
-          macOS 包采用临时签名，未公证。请在系统设置中为 Xoop 授予辅助功能权限。Linux 单文件下载后需添加执行权限。可使用 SHA256SUMS 核对各安装包。后续正式版可在应用内检查和安装。
+          ### Installation and updates
+
+          - **macOS** — The app is ad hoc signed and has not been notarized. Grant Xoop access in **System Settings → Privacy & Security → Accessibility**.
+          - **Linux** — If you download the standalone binary, make it executable before running it.
+          - **All platforms** — Use `SHA256SUMS` to verify your download. You can check for and install future stable releases from Xoop.
           NOTES
           gh release create "$tag" "${assets[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
