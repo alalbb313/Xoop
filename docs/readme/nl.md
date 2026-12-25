@@ -11,11 +11,11 @@
 
 Plaats de cursor op een venster en houd de activeringstoets ingedrukt. Wijs een indeling op de ring aan en laat de toets los om het venster op zijn plek te zetten.
 
-| Platform | Downloaden · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | Standaardtoets voor activering |
+| Platform | Downloaden · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | Standaardtoets voor activering |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Linker Shift-toets</kbd> + <kbd>Linker ⌘-toets</kbd> |
-| **Windows x64** | [Draagbare versie EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Linker Shift-toets</kbd> + <kbd>Linker Win-toets</kbd> |
-| **Linux x86-64** | [Desktoppakket](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [Draagbare versie](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) | <kbd>Linker Shift-toets</kbd> + <kbd>Linker Super-toets</kbd> |
+| **Windows** | Draagbare versie EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Linker Shift-toets</kbd> + <kbd>Linker Win-toets</kbd> |
+| **Linux** | Desktoppakket　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>Draagbare versie　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Linker Shift-toets</kbd> + <kbd>Linker Super-toets</kbd> |
 
 **Terwijl je de activeringstoets ingedrukt houdt**
 

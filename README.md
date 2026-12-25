@@ -11,11 +11,11 @@
 
 Hover over a window and hold the trigger keys. Move the pointer around the ring to preview a layout, then release the keys to snap the window into place.
 
-| Platform | Download · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | Default trigger |
+| Platform | Download · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | Default trigger |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Left Shift</kbd> + <kbd>Left ⌘</kbd> |
-| **Windows x64** | [Portable EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Left Shift</kbd> + <kbd>Left Win</kbd> |
-| **Linux x86-64** | [Desktop package](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [Portable](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) | <kbd>Left Shift</kbd> + <kbd>Left Super</kbd> |
+| **Windows** | Portable EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Left Shift</kbd> + <kbd>Left Win</kbd> |
+| **Linux** | Desktop package　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>Portable　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Left Shift</kbd> + <kbd>Left Super</kbd> |
 
 **While holding the trigger keys**
 

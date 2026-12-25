@@ -11,11 +11,11 @@
 
 विंडो पर पॉइंटर ले जाएँ और ट्रिगर कुंजी दबाए रखें। रिंग में कोई लेआउट चुनें और कुंजी छोड़ दें। विंडो उसी जगह आ जाएगी।
 
-| प्लैटफ़ॉर्म | डाउनलोड · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | डिफ़ॉल्ट ट्रिगर |
+| प्लैटफ़ॉर्म | डाउनलोड · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | डिफ़ॉल्ट ट्रिगर |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>बायाँ Shift</kbd> + <kbd>बायाँ ⌘</kbd> |
-| **Windows x64** | [पोर्टेबल EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>बायाँ Shift</kbd> + <kbd>बायाँ Win</kbd> |
-| **Linux x86-64** | [डेस्कटॉप पैकेज](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [पोर्टेबल](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) | <kbd>बायाँ Shift</kbd> + <kbd>बायाँ Super</kbd> |
+| **Windows** | पोर्टेबल EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>बायाँ Shift</kbd> + <kbd>बायाँ Win</kbd> |
+| **Linux** | डेस्कटॉप पैकेज　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>पोर्टेबल　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>बायाँ Shift</kbd> + <kbd>बायाँ Super</kbd> |
 
 **ट्रिगर कुंजी दबाए रखते हुए**
 

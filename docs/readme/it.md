@@ -11,11 +11,11 @@
 
 Porta il puntatore su una finestra e tieni premuto il tasto di attivazione. Punta a un layout nell’anello, poi rilascia il tasto per posizionare la finestra.
 
-| Piattaforma | Download · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | Tasto di attivazione predefinito |
+| Piattaforma | Download · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | Tasto di attivazione predefinito |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Shift sinistro</kbd> + <kbd>⌘ sinistro</kbd> |
-| **Windows x64** | [Versione portatile EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Shift sinistro</kbd> + <kbd>Win sinistro</kbd> |
-| **Linux x86-64** | [Pacchetto desktop](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [Versione portatile](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) | <kbd>Shift sinistro</kbd> + <kbd>Super sinistro</kbd> |
+| **Windows** | Versione portatile EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Shift sinistro</kbd> + <kbd>Win sinistro</kbd> |
+| **Linux** | Pacchetto desktop　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>Versione portatile　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Shift sinistro</kbd> + <kbd>Super sinistro</kbd> |
 
 **Tenendo premuto il tasto di attivazione**
 

@@ -11,11 +11,11 @@
 
 Umieść wskaźnik nad oknem i przytrzymaj klawisz aktywacji. Wskaż układ na pierścieniu i zwolnij klawisz, aby umieścić okno w wybranym miejscu.
 
-| Platforma | Pobierz · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | Domyślny klawisz aktywacji |
+| Platforma | Pobierz · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | Domyślny klawisz aktywacji |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Lewy Shift</kbd> + <kbd>Lewy ⌘</kbd> |
-| **Windows x64** | [Wersja przenośna EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Lewy Shift</kbd> + <kbd>Lewy Win</kbd> |
-| **Linux x86-64** | [Pakiet na komputer](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [Wersja przenośna](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) | <kbd>Lewy Shift</kbd> + <kbd>Lewy Super</kbd> |
+| **Windows** | Wersja przenośna EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Lewy Shift</kbd> + <kbd>Lewy Win</kbd> |
+| **Linux** | Pakiet na komputer　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>Wersja przenośna　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Lewy Shift</kbd> + <kbd>Lewy Super</kbd> |
 
 **Gdy trzymasz klawisz aktywacji**
 

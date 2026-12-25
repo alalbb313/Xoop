@@ -11,11 +11,11 @@
 
 Наведите указатель на окно и удерживайте клавишу активации. Укажите на нужный макет в круговом меню и отпустите клавишу. Окно займёт выбранное место.
 
-| Платформа | Скачать · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | Клавиша активации по умолчанию |
+| Платформа | Скачать · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | Клавиша активации по умолчанию |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша ⌘</kbd> |
-| **Windows x64** | [Портативная версия EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша Win</kbd> |
-| **Linux x86-64** | [Пакет для рабочего стола](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [Портативная версия](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша Super</kbd> |
+| **Windows** | Портативная версия EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша Win</kbd> |
+| **Linux** | Пакет для рабочего стола　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>Портативная версия　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша Super</kbd> |
 
 **Удерживая клавишу активации**
 

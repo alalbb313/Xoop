@@ -11,11 +11,11 @@
 
 把光标放在目标窗口上，按住触发键。移动鼠标选择布局，松开按键，窗口就会移到预览的位置。
 
-| 系统 | 下载 · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | 默认触发键 |
+| 系统 | 下载 · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | 默认触发键 |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>左 Shift</kbd> + <kbd>左 ⌘</kbd> |
-| **Windows x64** | [单文件 EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>左 Shift</kbd> + <kbd>左 Win</kbd> |
-| **Linux x86-64** | [桌面版](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [单文件](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) | <kbd>左 Shift</kbd> + <kbd>左 Super</kbd> |
+| **Windows** | 单文件 EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>左 Shift</kbd> + <kbd>左 Win</kbd> |
+| **Linux** | 桌面版　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>单文件　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>左 Shift</kbd> + <kbd>左 Super</kbd> |
 
 **按住触发键时的快捷操作**
 

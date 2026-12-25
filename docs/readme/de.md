@@ -11,11 +11,11 @@
 
 Bewege den Mauszeiger über ein Fenster und halte die Auslösetaste gedrückt. Zeige auf ein Layout im Ring und lass die Taste los. Das Fenster rastet an der gewählten Stelle ein.
 
-| Plattform | Download · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | Standard-Auslösetaste |
+| Plattform | Download · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | Standard-Auslösetaste |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Linke Shift-Taste</kbd> + <kbd>Linke ⌘-Taste</kbd> |
-| **Windows x64** | [Portable Version EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Linke Shift-Taste</kbd> + <kbd>Linke Win-Taste</kbd> |
-| **Linux x86-64** | [Desktop-Paket](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [Portable Version](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) | <kbd>Linke Shift-Taste</kbd> + <kbd>Linke Super-Taste</kbd> |
+| **Windows** | Portable Version EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Linke Shift-Taste</kbd> + <kbd>Linke Win-Taste</kbd> |
+| **Linux** | Desktop-Paket　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>Portable Version　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Linke Shift-Taste</kbd> + <kbd>Linke Super-Taste</kbd> |
 
 **Bei gedrückter Auslösetaste**
 

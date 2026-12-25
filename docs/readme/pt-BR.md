@@ -11,11 +11,11 @@
 
 Posicione o ponteiro sobre uma janela e mantenha a tecla de ativação pressionada. Aponte para um layout no anel e solte a tecla para encaixar a janela.
 
-| Plataforma | Download · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | Tecla de ativação padrão |
+| Plataforma | Download · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | Tecla de ativação padrão |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Shift da esquerda</kbd> + <kbd>⌘ da esquerda</kbd> |
-| **Windows x64** | [Versão portátil EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Shift da esquerda</kbd> + <kbd>Win da esquerda</kbd> |
-| **Linux x86-64** | [Pacote para desktop](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [Versão portátil](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) | <kbd>Shift da esquerda</kbd> + <kbd>Super da esquerda</kbd> |
+| **Windows** | Versão portátil EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Shift da esquerda</kbd> + <kbd>Win da esquerda</kbd> |
+| **Linux** | Pacote para desktop　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>Versão portátil　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Shift da esquerda</kbd> + <kbd>Super da esquerda</kbd> |
 
 **Com a tecla de ativação pressionada**
 

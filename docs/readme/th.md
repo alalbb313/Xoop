@@ -11,11 +11,11 @@
 
 วางตัวชี้บนหน้าต่างแล้วกดปุ่มเรียกใช้ค้างไว้ ชี้ไปที่เค้าโครงบนเมนูวงกลม แล้วปล่อยปุ่มเพื่อจัดหน้าต่างให้พอดีกับตำแหน่งที่เลือก
 
-| แพลตฟอร์ม | ดาวน์โหลด · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | ปุ่มเรียกใช้เริ่มต้น |
+| แพลตฟอร์ม | ดาวน์โหลด · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | ปุ่มเรียกใช้เริ่มต้น |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>⌘ ด้านซ้าย</kbd> |
-| **Windows x64** | [รุ่นพกพา EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>Win ด้านซ้าย</kbd> |
-| **Linux x86-64** | [แพ็กเกจเดสก์ท็อป](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [รุ่นพกพา](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>Super ด้านซ้าย</kbd> |
+| **Windows** | รุ่นพกพา EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>Win ด้านซ้าย</kbd> |
+| **Linux** | แพ็กเกจเดสก์ท็อป　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>รุ่นพกพา　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>Super ด้านซ้าย</kbd> |
 
 **ขณะกดปุ่มเรียกใช้ค้างไว้**
 

@@ -11,11 +11,11 @@
 
 İmleci bir pencerenin üzerine getirin ve tetikleme tuşunu basılı tutun. Halkadaki bir yerleşimi işaretleyip tuşu bırakın. Pencere seçtiğiniz konuma yerleşir.
 
-| Platform | İndir · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | Varsayılan tetikleme tuşu |
+| Platform | İndir · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | Varsayılan tetikleme tuşu |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Sol Shift</kbd> + <kbd>Sol ⌘</kbd> |
-| **Windows x64** | [Taşınabilir sürüm EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>Sol Shift</kbd> + <kbd>Sol Win</kbd> |
-| **Linux x86-64** | [Masaüstü paketi](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [Taşınabilir sürüm](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) | <kbd>Sol Shift</kbd> + <kbd>Sol Super</kbd> |
+| **Windows** | Taşınabilir sürüm EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Sol Shift</kbd> + <kbd>Sol Win</kbd> |
+| **Linux** | Masaüstü paketi　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>Taşınabilir sürüm　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Sol Shift</kbd> + <kbd>Sol Super</kbd> |
 
 **Tetikleme tuşunu basılı tutarken**
 

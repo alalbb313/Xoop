@@ -4,13 +4,13 @@ Xoop 是 [Loop](https://github.com/mrkai77/Loop) 的非官方跨平台移植版�
 
 ![Xoop 图标设置](xoop-icons.png)
 
-设置界面对照 [Loop 1.4.2](https://github.com/mrkai77/Loop/tree/1.4.2)，保留主题、设置和 Xoop 三组共九个主页。本地测试版另有[桌面工具](desktop-tools.md)，可开启截图和网速窗口。透明任务栏仅在 Windows 提供。点击侧边栏「Xoop」标题可展开「手势」及「移植版设置」。窗口的明暗外观跟随系统。
+设置界面对照 [Loop 1.4.2](https://github.com/mrkai77/Loop/tree/1.4.2)，分为主题、设置和 Xoop 三组。在[桌面工具](desktop-tools.md)中可开启截图和网速窗口。透明任务栏仅在 Windows 提供。点击侧边栏「Xoop」标题可展开「手势」及「移植版设置」。窗口的明暗外观跟随系统。
 
 ## 开始使用
 
 [下载最新正式版](https://github.com/alalbb313/Xoop/releases/latest) · [构建记录](https://github.com/alalbb313/Xoop/actions/workflows/check.yml) · [提交问题](https://github.com/alalbb313/Xoop/issues/new)
 
-Mac 用户请在「关于本机」查看芯片，Apple Silicon 下载 arm64，Intel 下载 x86_64。解压后将 Xoop.app 放在可写入的文件夹内。macOS 包使用临时签名，未公证。Windows 用户请下载 EXE。Linux 用户可选含桌面入口的 tar.gz，或给单文件添加执行权限。
+Mac 用户请在「关于本机」查看芯片，Apple Silicon 下载 arm64，Intel 下载 x86_64。解压后将 Xoop.app 放在可写入的文件夹内。macOS 包使用临时签名，未公证。Windows 和 Linux 均提供 arm64、x86_64（x64）和 x86（32 位）。Windows 用户请下载 EXE。Linux 用户可选含桌面入口的 tar.gz，或给单文件添加执行权限。
 
 | 系统 | 本地构建 | 默认触发键 | 运行条件 |
 | --- | --- | --- | --- |
@@ -76,9 +76,9 @@ macOS 菜单栏图标和 Windows 托盘图标的右键菜单会根据当前语�
 
 #### 发布可更新的版本
 
-推送到 `main`、创建拉取请求或手动运行 [GitHub Actions](../.github/workflows/check.yml) 时，会构建四个平台的测试包。可在对应任务的 Artifacts 区域下载。这些构建不会创建正式发布版。
+推送到 `main`、创建面向 `main` 的拉取请求或手动运行 [GitHub Actions](../.github/workflows/check.yml) 时，会构建三个系统共八个架构版本。可在对应任务的 Artifacts 区域下载。这些构建不会创建正式发布版。
 
-由于 GitHub 的 Apple Silicon 机器供应有限，推送到 `main` 和发布正式版时，Intel Mac 交叉编译 ARM64 应用和测试程序，校验应用签名、架构和版本。手动运行和拉取请求会在 Apple Silicon 上运行 ARM64 测试。其余三个平台均在各自的原生环境运行测试。
+推送到 `main` 和发布正式版时，Intel Mac 交叉编译 ARM64 应用和测试程序，校验应用签名、架构和版本。手动运行和拉取请求会在 Apple Silicon 上运行 ARM64 测试。Windows ARM64 由 x64 构建机交叉编译并核对 EXE 架构。其余版本在构建机上运行测试。
 
 正式发布时，将 Cargo.toml 与 Cargo.lock 的包版本同步到待发布版本，递增 macOS 的 CFBundleVersion，可将更新说明写入 `docs/releases/版本号.md`。提交后推送同名的 `v主版本.次版本.修订号` 标签。全部构建成功后生成 SHA256SUMS，并自动创建[正式发布版](https://github.com/alalbb313/Xoop/releases)。
 
@@ -87,7 +87,11 @@ macOS 菜单栏图标和 Windows 托盘图标的右键菜单会根据当前语�
 | macOS Apple Silicon | `Xoop-macos-arm64.zip`，由签名后的干净 Xoop.app 打包 |
 | macOS Intel | `Xoop-macos-x86_64.zip` |
 | Windows x64 | `xoop-windows-x86_64.exe` |
-| Linux x86-64 | `xoop-linux-x86_64`，使用独立可执行文件 |
+| Windows ARM64 | `xoop-windows-arm64.exe` |
+| Windows x86 | `xoop-windows-x86.exe` |
+| Linux x64 | `xoop-linux-x86_64`、`xoop-linux-x86_64.tar.gz` |
+| Linux ARM64 | `xoop-linux-arm64`、`xoop-linux-arm64.tar.gz` |
+| Linux x86 | `xoop-linux-x86`、`xoop-linux-x86.tar.gz` |
 
 「发送反馈」打开 [Xoop 的新建 Issue 页面](https://github.com/alalbb313/Xoop/issues/new)。「关于」页的「捐赠」打开 [Xoop 仓库主页](https://github.com/alalbb313/Xoop)。「致谢」只列出原版 [Loop](https://github.com/mrkai77/Loop)。
 

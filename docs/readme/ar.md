@@ -11,11 +11,11 @@
 
 ضع المؤشر فوق نافذة واضغط مطولًا على مفتاح التنشيط. أشر إلى تخطيط في القائمة الدائرية ثم حرّر المفتاح لتستقر النافذة في مكانها.
 
-| المنصة | تنزيل · [v0.0.9](https://github.com/alalbb313/Xoop/releases/latest) | مفتاح التنشيط الافتراضي |
+| المنصة | تنزيل · [v0.0.10](https://github.com/alalbb313/Xoop/releases/latest) | مفتاح التنشيط الافتراضي |
 | --- | --- | --- |
 | **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح ⌘ الأيسر</kbd> |
-| **Windows x64** | [نسخة محمولة EXE](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح Win الأيسر</kbd> |
-| **Linux x86-64** | [حزمة سطح المكتب](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [نسخة محمولة](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح Super الأيسر</kbd> |
+| **Windows** | نسخة محمولة EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح Win الأيسر</kbd> |
+| **Linux** | حزمة سطح المكتب　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>نسخة محمولة　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح Super الأيسر</kbd> |
 
 **أثناء الضغط على مفتاح التنشيط**
 
