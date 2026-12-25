@@ -324,6 +324,7 @@ pub(super) fn run(
         // it applies that frame's hide request.
         .visible(!cfg!(target_os = "windows") || launch != Launch::Login)
         .focused(launch != Launch::Login);
+    let options = options.fonts(crate::desktop::ocr_fonts());
     let owner = Rc::new(RefCell::new(Settings::new(cfg, launch == Launch::Demo)));
     let executor = Rc::new(LocalExecutor::new());
     let mut cx = App::new(&owner, &executor);
@@ -427,12 +428,14 @@ impl Client {
                     eprintln!("菜单栏不可用 • {e}");
                 }
                 status::appearance(&s.cfg);
+                s.sync_tray_tools();
             }
         }
         #[cfg(target_os = "linux")]
         {
             if !s.demo {
                 s.tray_events = Some(Settings::install_tray(ui.theme().is_dark(), &mut self.cx));
+                s.sync_tray_tools();
             }
             if self.launch == Launch::Login {
                 ui.minimize_window();
@@ -487,20 +490,52 @@ impl cpui::App for Client {
             app.quit();
             return;
         }
-        if app.reopened() || commands.show.take() {
+        let reopen = commands.show.take() || app.reopened();
+        #[cfg(not(target_os = "windows"))]
+        if reopen {
             app.focus_window(Id::MAIN);
             #[cfg(target_os = "macos")]
             status::show_settings();
         }
+        // CPUI processes focus after visibility commands. Wait until the
+        // capture queue has settled before requesting focus for MAIN.
         #[cfg(target_os = "windows")]
-        let visibility = match platform::Tray::take_event() {
-            Some(platform::TrayEvent::Quit) => {
-                app.quit();
-                return;
+        let mut focus_settings = reopen;
+        #[cfg(target_os = "windows")]
+        let visibility = {
+            use platform::TrayEvent;
+            let mut visibility = None;
+            for event in platform::Tray::take_events() {
+                match event {
+                    TrayEvent::Quit => {
+                        app.quit();
+                        return;
+                    }
+                    TrayEvent::Desktop => {
+                        self.owner.borrow_mut().show_desktop_tools(&mut self.cx);
+                        focus_settings = true;
+                    }
+                    TrayEvent::Hotkeys | TrayEvent::Rack => {
+                        self.owner
+                            .borrow_mut()
+                            .open_capture_settings(event == TrayEvent::Rack, &mut self.cx);
+                        focus_settings = true;
+                    }
+                    TrayEvent::Clipboard(target) => {
+                        let mut s = self.owner.borrow_mut();
+                        if !s.demo {
+                            s.desktop.queue_clipboard(target);
+                            self.cx.notify();
+                        }
+                    }
+                    TrayEvent::Tool(action) => {
+                        self.owner.borrow_mut().tool_action(action, &mut self.cx);
+                    }
+                    TrayEvent::Hide => visibility = Some(false),
+                    TrayEvent::Show => visibility = Some(true),
+                }
             }
-            Some(platform::TrayEvent::Hide) => Some(false),
-            Some(platform::TrayEvent::Show) => Some(true),
-            None => None,
+            visibility
         };
         #[cfg(target_os = "macos")]
         let visibility = status::take_visibility();
@@ -509,8 +544,17 @@ impl cpui::App for Client {
             && visible != app.is_window_visible(Id::MAIN)
         {
             if visible {
+                #[cfg(target_os = "macos")]
                 app.focus_window(Id::MAIN);
+                #[cfg(target_os = "windows")]
+                {
+                    focus_settings = true;
+                }
             } else {
+                #[cfg(target_os = "windows")]
+                {
+                    focus_settings = false;
+                }
                 // There may be no final frame to observe focus loss once
                 // the native close button has hidden the settings window.
                 let mut s = self.owner.borrow_mut();
@@ -519,6 +563,73 @@ impl cpui::App for Client {
                 self.input = Surface::default();
                 app.hide_window(Id::MAIN);
             }
+        }
+        if self.launch != Launch::Demo {
+            let mut s = self.owner.borrow_mut();
+            #[cfg(target_os = "macos")]
+            if let Some(action) = status::take_tool() {
+                s.tool_action(action, &mut self.cx);
+            }
+            // Read a committed change before update can close the capture board.
+            let tool_style = s.desktop.take_tool_style().filter(|style| {
+                s.cfg.tools.remember_tool_style && s.cfg.tools.tool_style != *style
+            });
+            if let Some(style) = tool_style {
+                s.cfg.tools.tool_style = style;
+            }
+            let config = s.cfg.tools;
+            #[cfg(unix)]
+            let hwnd = 1;
+            #[cfg(windows)]
+            let hwnd = s.tray.as_ref().map_or(0, platform::Tray::owner);
+            #[cfg(windows)]
+            platform::Tray::tools(config);
+            let rack_preview = app.is_window_visible(Id::MAIN) && s.rack_page_visible();
+            s.desktop.preview_rack(rack_preview);
+            s.desktop.update(config, hwnd, app);
+            let provider = s.desktop.take_translation_provider();
+            if let Some(value) = provider {
+                s.cfg.tools.translation_provider = value;
+            }
+            let layout = s.desktop.take_clipboard_layout();
+            let pair = s.desktop.take_translation_pair();
+            if let Some(layout) = layout {
+                s.cfg.tools.clipboard = layout;
+            }
+            if let Some(pair) = pair {
+                s.cfg.tools.translation = Some(pair);
+            }
+            if provider.is_some() || layout.is_some() || pair.is_some() || tool_style.is_some() {
+                s.save(&mut self.cx);
+            }
+            #[cfg(unix)]
+            let focus_settings;
+            if let Some(open) = s.desktop.settings_request() {
+                if open || !app.is_window_visible(Id::MAIN) {
+                    if open {
+                        s.open_capture_settings(true, &mut self.cx);
+                    } else {
+                        s.show_desktop_tools(&mut self.cx);
+                    }
+                    focus_settings = true;
+                } else {
+                    focus_settings = false;
+                    s.activation(false, &mut self.cx);
+                    s.finish_window_input(&mut self.cx);
+                    self.input = Surface::default();
+                    app.hide_window(Id::MAIN);
+                }
+                #[cfg(unix)]
+                if focus_settings {
+                    app.focus_window(Id::MAIN);
+                    #[cfg(target_os = "macos")]
+                    status::show_settings();
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        if focus_settings && !platform::Tray::capture_active() {
+            app.focus_window(Id::MAIN);
         }
         if let Some(visual) = commands.visual.take() {
             self.apply_visual(app, visual);
@@ -618,6 +729,24 @@ impl cpui::App for Client {
             }
             return;
         }
+        if id != Id::MAIN {
+            let mut s = self.owner.borrow_mut();
+            #[cfg(not(target_os = "macos"))]
+            let index = s.cfg.icon;
+            // Each CPUI window has its own local storage, including a new
+            // instance of a previously closed capture or editing window.
+            #[cfg(not(target_os = "macos"))]
+            if ui.local("xoop-window-icon", || None::<usize>) != Some(index) {
+                match platform::set_app_icon(ui, index) {
+                    Ok(()) => ui.local_mut("xoop-window-icon", || None, |old| *old = Some(index)),
+                    Err(e) => eprintln!("无法设置窗口图标 • {e:#}"),
+                }
+            }
+            let s = &mut *s;
+            if s.desktop.ui(ui, &s.cfg.ping_host) {
+                return;
+            }
+        }
         let mut w = Window::new(ui);
         if id == Id::named("unlocked") {
             if let Some((index, _)) = self.unlock {
@@ -659,6 +788,11 @@ impl cpui::App for Client {
         }
         if !self.attached {
             self.attach(ui);
+        }
+        #[cfg(target_os = "windows")]
+        if platform::Tray::capture_active() {
+            ui.hide_window();
+            return;
         }
         #[cfg(target_os = "macos")]
         status::layout_title_bar(ui);
@@ -742,6 +876,7 @@ impl Drop for Client {
         if !s.demo {
             status::uninstall();
         }
+        s.desktop.shutdown();
         #[cfg(target_os = "windows")]
         {
             s.tray = None;

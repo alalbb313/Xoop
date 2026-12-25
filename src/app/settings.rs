@@ -7,6 +7,7 @@ use crate::{
 mod actions;
 mod controls;
 mod custom;
+mod desktop;
 mod field;
 mod language;
 #[cfg(target_os = "macos")]
@@ -62,6 +63,7 @@ pub(super) enum Page {
     Exclusions,
     About,
     Extra,
+    DesktopTools,
 }
 use Page::*;
 
@@ -76,6 +78,7 @@ enum Target {
 enum RestoreScope {
     Keys,
     Radial,
+    Capture,
     All,
 }
 
@@ -100,6 +103,7 @@ pub(super) struct Ui {
     recorder: recorder::Recorder,
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub(super) window_icon: Option<usize>,
+    tools: desktop::ToolUi,
     key_screen: Rect,
     selected: Option<usize>,
     sheet: Option<Sheet>,
@@ -137,6 +141,9 @@ pub(super) struct Ui {
 
 impl Ui {
     pub(super) fn editing(&self) -> bool {
+        if self.tools.recording() || self.tools.menu_open() || self.tools.editing_ping() {
+            return true;
+        }
         self.typing.is_some()
             || self.language_menu.is_some()
             || self.picker.is_some()
@@ -193,6 +200,11 @@ impl Page {
                 0x91504d,
                 "M8 2h8l6 6v8l-6 6H8l-6-6V8ZM8 8l8 8m0-8-8 8",
             ),
+            DesktopTools => (
+                "桌面工具",
+                0x228781,
+                "M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM2 13h20M12 17v4M7 21h10",
+            ),
             Extra => (
                 "移植版设置",
                 0x527da7,
@@ -218,6 +230,7 @@ impl Page {
             Gestures => "hand.raised.fill",
             Advanced => "wrench.adjustable.fill",
             Exclusions => "xmark.octagon.fill",
+            DesktopTools => "",
             About => "info.circle.fill",
             Extra => "slider.horizontal.3",
         };
@@ -268,6 +281,24 @@ fn center() -> Div {
 }
 
 impl Settings {
+    fn select_page(&mut self, page: Page, cx: &mut Cx) {
+        self.page = page;
+        if page == Advanced {
+            self.refresh_permission(cx);
+        }
+        self.cancel_recording();
+        self.drag = None;
+        self.ui = Ui {
+            expanded: self.ui.expanded,
+            ..Ui::default()
+        };
+        cx.notify();
+    }
+
+    pub(in crate::app) fn show_desktop_tools(&mut self, cx: &mut App) {
+        self.select_page(DesktopTools, cx);
+    }
+
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(super) fn add_exclusion(&mut self, id: String, cx: &mut Cx) {
         self.exclude_app(id, cx);
@@ -287,7 +318,7 @@ impl Settings {
                 &[Icon, Accent, Radial, Preview][..],
             ),
             (crate::i18n::tr("设置"), &[Behavior, Keys][..]),
-            ("Xoop", &[Advanced, Exclusions, About][..]),
+            ("Xoop", &[Advanced, Exclusions, DesktopTools, About][..]),
         ];
         for (index, (group, items)) in sections.into_iter().enumerate() {
             let title = self.title(group).ml(px(6.)).mb(px(4.));
@@ -356,20 +387,7 @@ impl Settings {
                         })
                         .when(active, |v| v.bg(self.selection()))
                         .when(!active, |v| v.hover(move |v| v.bg(hover)))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            let expanded = s.ui.expanded;
-                            s.page = page;
-                            if page == Advanced {
-                                s.refresh_permission(cx);
-                            }
-                            s.cancel_recording();
-                            s.drag = None;
-                            s.ui = Ui {
-                                expanded,
-                                ..Ui::default()
-                            };
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(move |s, _, _, cx| s.select_page(page, cx))),
                 );
             }
         }
@@ -689,6 +707,7 @@ impl Settings {
             Gestures => self.gesture_page(cx),
             Advanced => self.advanced_page(cx),
             Exclusions => self.excluded_page(cx),
+            DesktopTools => self.desktop_tools_page(cx),
             About => self.about_page(cx),
             Extra => self.extra_page(cx),
         }
@@ -699,10 +718,15 @@ impl Settings {
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(super) fn finish_window_input(&mut self, cx: &mut Cx) {
         self.ui.hovering = false;
         self.ui.language_menu = None;
+        self.finish_ping_edit(cx);
+        self.ui.tools.close_menu();
+        // The tray owns native icons independently of these UI bitmaps.
+        desktop::release_previews();
+        theming::release_icons();
+        view::release_image_cache();
         if self.ui.picker.is_some() {
             self.close_picker();
         }
@@ -716,8 +740,21 @@ impl Settings {
 
 impl Settings {
     pub(super) fn render(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        // A registered capture hotkey would otherwise consume F1, Alt+C, etc.
+        // before the trigger or window-shortcut recorder receives the key.
+        if !self.demo {
+            let listening = self.capture_recording()
+                || self.recording.is_some()
+                || self.ui.sheet == Some(Sheet::Trigger);
+            self.desktop.recording(listening);
+        }
         if !w.is_window_active() && !self.demo {
             self.ui.language_menu = None;
+            {
+                // A scrolled-out address input no longer draws a blur frame.
+                self.finish_ping_edit(cx);
+                self.ui.tools.close_menu();
+            }
         }
         if self.page == Keys
             && let Some(display) = w.display(cx)
@@ -775,9 +812,16 @@ impl Settings {
                     })),
             );
         }
+        let scroll_page = self.page as usize;
+        let scroll_page = if self.page == DesktopTools {
+            pane = pane.child(self.desktop_navigation(cx));
+            100 + self.ui.tools.scroll_page()
+        } else {
+            scroll_page
+        };
         pane = pane.child(
             div()
-                .id(("scroll", self.page as usize))
+                .id(("scroll", scroll_page))
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -796,6 +840,9 @@ impl Settings {
             .line_height(px(16.))
             .text_color(self.tone(0x202026, 0xe7e7e8))
             .on_key_down(cx.listener(|s, e, w, cx| {
+                if s.ui.tools.editing_ping() || s.desktop_menu_key(e, cx) {
+                    return;
+                }
                 if !s.language_key(e, cx) {
                     s.key_down(e, w, cx);
                 }
@@ -814,6 +861,11 @@ impl Settings {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_drag))
             .child(self.nav(cx))
             .child(pane);
+        if self.capture_recording() {
+            root = root.on_modifiers_changed(cx.listener(|s, e: &ModifiersChangedEvent, _, cx| {
+                s.capture_modifiers(e.modifiers, cx);
+            }));
+        }
         if self.cfg.inspector && width > 0. {
             root = root.child(self.inspector(width, height, w, cx));
         } else if width > 0. {

@@ -49,28 +49,13 @@ impl Focus {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Mode {
-    Control(u64),
-    Preview,
-}
-
-impl Mode {
-    fn target_id(self) -> Option<u64> {
-        match self {
-            Self::Control(id) => Some(id),
-            Self::Preview => None,
-        }
-    }
-}
-
 // GetForegroundWindow may be NULL while the shell is changing focus. Keep
 // that distinct from an inactive session and pin preview to the initial press.
 #[derive(Clone, Copy)]
 struct Session {
     focus: Focus,
     origin: POINT,
-    mode: Mode,
+    mode: PressMode,
 }
 
 impl Session {
@@ -86,7 +71,7 @@ impl Session {
         under_pointer: bool,
         detached: bool,
         hit: impl FnOnce(POINT) -> HWND,
-        classify: impl FnOnce(HWND) -> Option<Mode>,
+        classify: impl FnOnce(HWND) -> Option<PressMode>,
     ) -> Option<Self> {
         // The foreground HWND guards focus changes. It need not be the
         // window under the pointer (in particular, settings can be active).
@@ -99,7 +84,7 @@ impl Session {
         Some(Self {
             focus: Focus {
                 owner: owner as usize,
-                preview: if mode == Mode::Preview && !detached {
+                preview: if mode == PressMode::Preview && !detached {
                     hwnd as usize
                 } else {
                     0
@@ -307,10 +292,10 @@ fn settings_surface(hwnd: HWND) -> bool {
         && unsafe { GetWindow(hwnd, GW_OWNER) }.is_null()
 }
 
-fn window_mode(cfg: &Config, hwnd: HWND) -> Option<Mode> {
+fn window_mode(cfg: &Config, hwnd: HWND) -> Option<PressMode> {
     match target(hwnd) {
         Ok(t) if !cfg.excluded(&t.app) && !(cfg.ignore_fullscreen && is_fullscreen(&t)) => {
-            Some(Mode::Control(t.id))
+            Some(PressMode::Control(t.id))
         }
         Err(_) if cfg.radial => {
             let pid = window_pid(hwnd);
@@ -321,7 +306,7 @@ fn window_mode(cfg: &Config, hwnd: HWND) -> Option<Mode> {
                     && !(cfg.ignore_fullscreen && fullscreen::window_is_fullscreen(hwnd))
                     && (cfg.excluded_apps.is_empty()
                         || process_name(pid).is_some_and(|app| !cfg.excluded(&app))))
-                .then_some(Mode::Preview);
+                .then_some(PressMode::Preview);
             }
             let desktop = hwnd.is_null() || hwnd == unsafe { GetDesktopWindow() };
             if !shell_surface(desktop, &class_name(hwnd))
@@ -330,7 +315,7 @@ fn window_mode(cfg: &Config, hwnd: HWND) -> Option<Mode> {
             {
                 return None;
             }
-            Some(Mode::Preview)
+            Some(PressMode::Preview)
         }
         _ => None,
     }
@@ -418,7 +403,7 @@ impl Router {
                 {
                     return None;
                 }
-                window_mode(&self.cfg, hwnd)
+                window_mode(&self.cfg, hwnd)?.for_trigger(&self.cfg, detached)
             },
         )
     }
@@ -436,7 +421,7 @@ impl Router {
             v.y = session.origin.y as f32;
             v.detached = self.chord.independent != 0;
             v.target_id = session.mode.target_id();
-            v.preview_only = session.mode == Mode::Preview;
+            v.preview_only = session.mode == PressMode::Preview;
             v.trigger = true;
             v.middle = middle;
             v.keys.clear();
@@ -656,11 +641,11 @@ impl Router {
         if let Some(mut session) = self.session
             && !session.accepts(owner)
         {
-            if session.mode == Mode::Preview
+            if session.mode == PressMode::Preview
                 || !self.chord.follow_focus
                 || self
                     .destination(owner, true)
-                    .is_none_or(|s| s.mode == Mode::Preview)
+                    .is_none_or(|s| s.mode == PressMode::Preview)
             {
                 return false;
             }
@@ -704,7 +689,7 @@ impl Router {
                 return false;
             };
             if (!self.trigger.armed || independent)
-                && (session.mode == Mode::Preview
+                && (session.mode == PressMode::Preview
                     || !self
                         .chord
                         .activate(key, hit, all, time, interval, self.cfg.double_click))
@@ -718,7 +703,7 @@ impl Router {
             // Recheck the foreground even if the pointer was on the desktop.
             let Some(session) = self
                 .destination(owner, true)
-                .filter(|s| s.mode != Mode::Preview)
+                .filter(|s| s.mode != PressMode::Preview)
             else {
                 self.chord.release(key, time, interval);
                 return false;
@@ -768,11 +753,11 @@ impl Router {
         // Include motion that both began and ended between UI samples.
         let owner = unsafe { GetForegroundWindow() };
         let cancelled = !session.accepts(owner)
-            && !(session.mode != Mode::Preview
+            && !(session.mode != PressMode::Preview
                 && self.chord.follow_focus
                 && self
                     .destination(owner, true)
-                    .is_some_and(|s| s.mode != Mode::Preview));
+                    .is_some_and(|s| s.mode != PressMode::Preview));
         self.end_session(cancelled);
     }
 
@@ -829,9 +814,76 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
     unsafe { CallNextHookEx(null_mut(), code, msg, data) }
 }
 
+// Only while a long screenshot is auto-scrolling. A wheel event through
+// the live aperture goes straight to the application, bypassing CPUI.
+// Signal the driver to stop, without intercepting or replaying the input.
+struct ActiveScroll {
+    region: [i32; 4],
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+impl ActiveScroll {
+    fn wheel(&self, x: i32, y: i32) {
+        let [left, top, w, h] = self.region;
+        if x >= left && x < left.saturating_add(w) && y >= top && y < top.saturating_add(h) {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+static SCROLL: Mutex<Option<ActiveScroll>> = Mutex::new(None);
+pub(crate) struct ScrollWatch(Arc<std::sync::atomic::AtomicBool>);
+impl ScrollWatch {
+    pub(crate) fn new(region: [i32; 4], cancel: &Arc<std::sync::atomic::AtomicBool>) -> Self {
+        if let Ok(mut active) = SCROLL.lock() {
+            *active = Some(ActiveScroll {
+                region,
+                stop: cancel.clone(),
+            });
+        }
+        Self(cancel.clone())
+    }
+}
+impl Drop for ScrollWatch {
+    fn drop(&mut self) {
+        if let Ok(mut active) = SCROLL.lock()
+            && active
+                .as_ref()
+                .is_some_and(|s| Arc::ptr_eq(&s.stop, &self.0))
+        {
+            *active = None;
+        }
+    }
+}
+
+#[test]
+fn only_the_live_aperture_releases_auto_scroll() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let scroll = ActiveScroll {
+        region: [-120, -40, 100, 120],
+        stop: Arc::new(AtomicBool::new(false)),
+    };
+    for (x, y) in [(-121, 0), (-20, 0), (-60, -41), (-60, 80)] {
+        scroll.wheel(x, y);
+        assert!(!scroll.stop.load(Ordering::Acquire));
+    }
+    scroll.wheel(-120, -40);
+    assert!(scroll.stop.load(Ordering::Acquire));
+}
+
 unsafe extern "system" fn mouse(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && data != 0 {
         let event = unsafe { &*(data as *const MSLLHOOKSTRUCT) };
+        if msg as u32 == WM_MOUSEWHEEL && event.flags & LLMHF_INJECTED == 0 {
+            crate::desktop::presenter::wheel((event.mouseData >> 16) as i16);
+        }
+        // Xoop posts WM_MOUSEWHEEL to its target window, so its steps
+        // never pass this hook. Include smooth mouse drivers and VMs.
+        if matches!(msg as u32, WM_MOUSEWHEEL | WM_MBUTTONDOWN)
+            && let Ok(active) = SCROLL.try_lock()
+            && let Some(s) = &*active
+        {
+            s.wheel(event.pt.x, event.pt.y);
+        }
         let key = match msg as u32 {
             WM_MOUSEMOVE if event.flags & LLMHF_INJECTED == 0 => {
                 route(|r| {
@@ -1137,7 +1189,7 @@ mod tests {
     #[test]
     fn settings_focus_during_a_held_press_keeps_only_the_matching_ring() {
         let settings = 22;
-        let press = |owner: usize, hit: usize, mode: Mode| {
+        let press = |owner: usize, hit: usize, mode: PressMode| {
             Session::at_press(
                 owner as HWND,
                 POINT::default(),
@@ -1155,7 +1207,7 @@ mod tests {
             focus: Focus::default(),
         };
         for owner in [0, 11] {
-            let session = press(owner, settings, Mode::Preview);
+            let session = press(owner, settings, PressMode::Preview);
             assert!(session.accepts(owner as HWND));
             feed.focus = session.focus;
             feed.current = Input {
@@ -1173,9 +1225,9 @@ mod tests {
             assert!(!feed.current.trigger);
         }
         for other in [
-            press(11, 33, Mode::Preview),
-            press(0, 0, Mode::Preview),
-            press(11, 33, Mode::Control(33)),
+            press(11, 33, PressMode::Preview),
+            press(0, 0, PressMode::Preview),
+            press(11, 33, PressMode::Control(33)),
         ] {
             feed.focus = other.focus;
             feed.current.trigger = true;
@@ -1257,7 +1309,7 @@ mod tests {
             |hwnd| window_mode(&cfg, hwnd),
         )
         .unwrap();
-        assert_eq!(press.mode, Mode::Preview);
+        assert_eq!(press.mode, PressMode::Preview);
         assert!(press.mode.target_id().is_none());
         let activating =
             Session::at_press(null_mut(), press.origin, true, false, window_at, |hwnd| {
@@ -1273,7 +1325,7 @@ mod tests {
         let mut engine = Engine::default();
         let start = Input {
             trigger: true,
-            preview_only: press.mode == Mode::Preview,
+            preview_only: press.mode == PressMode::Preview,
             target_id: press.mode.target_id(),
             x: press.origin.x as f32,
             y: press.origin.y as f32,
@@ -1309,7 +1361,7 @@ mod tests {
         unsafe { ShowWindow(main.0, SW_HIDE) };
         assert_eq!(window_mode(&cfg, main.0), None);
         unsafe { ShowWindow(main.0, SW_SHOWNOACTIVATE) };
-        assert_eq!(window_mode(&cfg, main.0), Some(Mode::Preview));
+        assert_eq!(window_mode(&cfg, main.0), Some(PressMode::Preview));
         assert!(capture_id(id).is_err());
         unregister_settings_window();
         assert_eq!(window_mode(&cfg, main.0), None);
@@ -1346,7 +1398,7 @@ mod tests {
         };
         assert_eq!(window_mode(&cfg, hwnd), None);
         unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
-        assert_eq!(window_mode(&cfg, hwnd), Some(Mode::Preview));
+        assert_eq!(window_mode(&cfg, hwnd), Some(PressMode::Preview));
         assert!(capture_id(id).is_err());
         // A detached shortcut must also reject the window, even with its ID.
         let detached = Input {
@@ -1382,9 +1434,9 @@ mod tests {
                 |_| hit.get(),
                 |hwnd| {
                     if hwnd.is_null() {
-                        Some(Mode::Preview)
+                        Some(PressMode::Preview)
                     } else {
-                        Some(Mode::Control(hwnd as u64))
+                        Some(PressMode::Control(hwnd as u64))
                     }
                 },
             )
@@ -1394,7 +1446,7 @@ mod tests {
         assert_eq!(press(true, true).mode.target_id(), Some(99));
         assert_eq!(press(false, false).mode.target_id(), Some(99));
         hit.set(null_mut());
-        assert_eq!(press(true, false).mode, Mode::Preview);
+        assert_eq!(press(true, false).mode, PressMode::Preview);
         hit.set(owner);
         assert_eq!(ring.mode.target_id(), Some(4));
         assert_eq!(ring.focus.owner, owner as usize);
@@ -1431,7 +1483,7 @@ mod tests {
             ..Config::default()
         };
         let mut router = Router::new(cfg, feed.clone()).unwrap();
-        for mode in [Mode::Preview, Mode::Control(33)] {
+        for mode in [PressMode::Preview, PressMode::Control(33)] {
             let first = SampledEdge {
                 key: VK_LSHIFT,
                 down: true,
@@ -1448,7 +1500,7 @@ mod tests {
             router.handle_event(first.key, first.down, first.time, Some(first));
             let start = feed.lock().unwrap().current.clone();
             assert!(start.trigger);
-            assert_eq!(start.preview_only, mode == Mode::Preview);
+            assert_eq!(start.preview_only, mode == PressMode::Preview);
             assert_eq!(start.target_id, mode.target_id());
             assert_eq!((start.x, start.y), (-123., 456.));
             router.end_sampled_press();

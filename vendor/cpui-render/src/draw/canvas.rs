@@ -1155,9 +1155,17 @@ impl Canvas<'_> {
         for y in v.y0..v.y1 {
             let src = ((y - area.y0) as usize * w + (v.x0 - area.x0) as usize) * 4;
 
-            for (p, rgba) in
-                self.row(y, v).iter_mut().zip(data[src..src + cols * 4].as_chunks::<4>().0)
-            {
+            let pixels = data[src..src + cols * 4].as_chunks::<4>().0;
+            let row = self.row(y, v);
+            // Frozen desktop captures are opaque. Copy visible spans directly,
+            // without reading back the destination or blending every pixel.
+            if opacity == 255 && pixels.iter().fold(255u8, |a, p| a & p[3]) == 255 {
+                for (p, &[r, g, b, _]) in row.iter_mut().zip(pixels) {
+                    *p = u32::from_be_bytes([255, r, g, b]);
+                }
+                continue;
+            }
+            for (p, rgba) in row.iter_mut().zip(pixels) {
                 let [r, g, b, a] = rgba.map(u32::from);
                 let color = (a << 24) | (r << 16) | (g << 8) | b;
                 *p = if alpha {
@@ -1182,6 +1190,12 @@ impl Canvas<'_> {
         opacity: u32,
         clip: IRect,
     ) {
+        // Native-scale images are common on a monitor-sized canvas. Keep
+        // area as the source origin even for a small clipped dirty strip.
+        if (area.width(), area.height()) == (width, height) {
+            self.rgba(area, data, opacity, clip);
+            return;
+        }
         match self.alpha {
             true => self.rgba_scaled_as::<true>(area, (width, height), data, opacity, clip),
             false => self.rgba_scaled_as::<false>(area, (width, height), data, opacity, clip),

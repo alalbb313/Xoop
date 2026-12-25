@@ -2,6 +2,14 @@ use crate::layout::Rect;
 use std::time::Duration;
 use x11rb::protocol::randr::{ConnectionExt as _, GetCrtcInfoReply, ModeFlag, ModeInfo, SetConfig};
 
+pub(crate) fn scale(_: Rect) -> f32 {
+    std::env::var("WINIT_X11_SCALE_FACTOR")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|s| (0.5..=8.).contains(s))
+        .unwrap_or(1.)
+}
+
 /// Query the actual output under the popup, including fractional modes.
 pub(crate) fn interval(bounds: Rect) -> Option<Duration> {
     super::display(|x| {

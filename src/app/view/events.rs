@@ -709,7 +709,23 @@ fn strokes(input: &Input, platform_held: bool) -> Vec<Keystroke> {
 // raw AppKit keys; on Windows and X11 supplement CPUI while recording only.
 #[cfg(any(not(target_os = "macos"), test))]
 fn extended_keys(keys: &mut Vec<Keystroke>, held: &[Keystroke], down: impl Fn(&str) -> bool) {
-    for key in ["f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20"] {
+    const WINDOWS_KEYS: &[&str] = if cfg!(target_os = "windows") {
+        &[
+            "f21",
+            "f22",
+            "f23",
+            "f24",
+            "printscreen",
+            "scrolllock",
+            "pause",
+        ]
+    } else {
+        &[]
+    };
+    for key in ["f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20"]
+        .into_iter()
+        .chain(WINDOWS_KEYS.iter().copied())
+    {
         if down(key) && !held.iter().chain(keys.iter()).any(|k| k.key == key) {
             keys.push(Keystroke {
                 key: key.to_owned(),
@@ -753,7 +769,12 @@ impl EventState {
         #[cfg(not(target_os = "macos"))]
         let recording = app
             .weak_entity()
-            .update(app, |s, _| s.recording.is_some())
+            .update(app, |s, _| {
+                if s.capture_recording() {
+                    return true;
+                }
+                s.recording.is_some()
+            })
             .unwrap_or_default();
         #[cfg(not(target_os = "macos"))]
         if recording {

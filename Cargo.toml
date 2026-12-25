@@ -11,14 +11,22 @@ name = "xoop"
 path = "src/main.rs"
 
 [build-dependencies]
+cc = "1"
 embed-resource = "3"
+flate2 = "1"
+serde_json = "1"
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["png","gif","jpeg","webp","bmp","tiff"] }
 async-channel = "2.5"
 futures-lite = "2"
 cpui = { version = "=0.4.2", features = ["png"] }
-taffy = "0.16.1"
+# The settings tree uses Block and Flex with ordinary wrapping. Its scroll
+# handles read content_size even when the viewport clips the children.
+taffy = { version = "0.16.1", default-features = false, features = [
+    "std", "taffy_tree", "block_layout", "flexbox", "calc", "content_size",
+] }
 resvg = { version = "0.49", default-features = false }
 async-executor = "1"
 async-io = "2"
@@ -33,26 +41,46 @@ tempfile = "3"
 anyhow = "1"
 url = "2"
 raw-window-handle = "0.6"
+ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+rxing = { version = "=0.9.4", default-features = false, features = ["multi_barcode_readers", "encoding_rs", "oned", "qrcode"] }
+rqrr = { version = "0.11", default-features = false }
+png = "0.18"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+cpui-render = "=0.4.2"
+arboard = "3.6"
+global-hotkey = "0.7"
+md-5 = "0.11"
+libloading = "0.8.9"
+chacha20poly1305 = "0.10"
+getrandom = "0.3"
+# The portable shortcut file uses stable VK numbers on every platform.
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3.9", default-features = false, features = ["async-io"] }
-x11rb = { version = "0.13", features = ["randr", "shape", "xinput", "xkb"] }
+x11rb = { version = "0.13", features = ["randr", "shape", "xinput", "xkb", "xfixes", "xtest"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = ["Data_Pdf", "Globalization", "Win32_Devices_Display", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_System_WinRT", "Win32_System_Com_StructuredStorage", "Win32_Media_MediaFoundation", "Win32_Media_Audio", "Win32_Media_Multimedia", "Win32_Media_KernelStreaming", "Win32_System_Com", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Ole", "Win32_System_Variant"] }
 cpui-render = { version = "=0.4.2", features = ["acrylic"] }
-windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_Devices_HumanInterfaceDevice"] }
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Globalization", "Win32_System_Time", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_Etw", "Win32_System_Performance", "Win32_Security_Cryptography", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_WindowsProgramming", "Win32_UI_Controls_Dialogs", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_LibraryLoader", "Win32_Devices_HumanInterfaceDevice"] }
+
+[dev-dependencies]
+qrcodegen = "1.8"
 
 [profile.dev]
 debug = 0
 
 [profile.release]
 strip = true
+lto = "thin"
+codegen-units = 1
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -61,7 +89,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAttributedString", "NSFont", "NSFontDescriptor", "NSScreen", "NSAppearance", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSApplication", "NSAlert", "NSMenu", "NSMenuItem", "NSColor", "NSColorSpace", "NSVisualEffectView", "NSGraphics", "NSGraphicsContext", "objc2-core-graphics", "objc2-quartz-core", "NSResponder", "NSWindow", "NSView", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSEvent", "block2", "NSControl", "NSImage", "NSColorSampler", "NSBitmapImageRep", "NSImageRep", "objc2-core-foundation", "NSWorkspace", "NSRunningApplication", "NSHapticFeedback", "libc"] }
 objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "AXUIElement", "AXError", "AXValue", "HIServices", "libc"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber", "CFCGTypes", "CFRunLoop", "CFMachPort", "CFArray", "CFDictionary"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGContext", "CGImage", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGWindow", "CGError"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "libc", "CGPDFDocument", "CGPDFPage", "CGDataProvider", "CGColorSpace", "CGAffineTransform", "CGGeometry", "CGBitmapContext", "CGContext", "CGImage", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGWindow", "CGError"] }
 
 objc2-core-text = { version = "0.3.2", default-features = false, features = ["std", "CTLine", "CTTypesetter", "CTRun", "CTStringAttributes", "CTFont", "objc2-core-graphics"] }
 

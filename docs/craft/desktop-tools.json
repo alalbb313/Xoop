@@ -1,0 +1,63 @@
+{
+  "engine": "0.7.0",
+  "sources": {
+    "capture": {
+      "revision": "dab4924202d073dc22d1964abf72fb3725410ee1",
+      "files": {
+        "Native/Src/Setting.cpp": "ffd6f3543c55fffbba2eb904b79fd3f3f5dc3dfb3bca2fa804421c32c2835635"
+      }
+    },
+    "TranslucentTB": {
+      "revision": "05bbdf57c8a185bfbb44e5f11457e45365994e82",
+      "files": {
+        "settings.schema.json": "48353d98c6eff06b644e5534a7f3dba306afb62bfe7cea71cd5f65c065aa8691",
+        "TranslucentTB/taskbar/taskbarattributeworker.cpp": "d6385505d0cec5ee7d4a7e8197410990a3d11bb00275fe860b5206558cb6a4b3",
+        "Common/config/config.hpp": "48f8ea6d8d0e84d5d33037f381cfb7772fe27a9754b02a14b43d872f8a9e925e"
+      }
+    }
+  },
+  "keys": {
+    "capture": "F1",
+    "record": "F2",
+    "fullscreen_canvas": "F3",
+    "open_clipboard": "Alt+V",
+    "quick_translate": "Alt+C"
+  },
+  "global_hotkeys": [
+    "capture",
+    "capture_fullscreen",
+    "capture_focused_window",
+    "fullscreen_canvas",
+    "record",
+    "toggle_pins",
+    "restore_pin",
+    "show_main",
+    "open_screenshot_dir",
+    "open_history",
+    "capture_repeat",
+    "capture_delay",
+    "quick_pin",
+    "rack_quick_hang",
+    "rack_toggle",
+    "make_collage",
+    "open_clipboard",
+    "quick_translate",
+    "toggle_hotkeys"
+  ],
+  "effects": [
+    "normal",
+    "opaque",
+    "clear",
+    "blur",
+    "acrylic"
+  ],
+  "priority": [
+    "BatterySaver",
+    "TaskViewOpened",
+    "StartOpened",
+    "SearchOpened",
+    "MaximisedWindow",
+    "VisibleWindow"
+  ],
+  "desktop": "clear"
+}

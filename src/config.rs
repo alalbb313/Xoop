@@ -387,6 +387,9 @@ pub struct Config {
     pub blur: bool,
     pub wallpaper_accent: bool,
     pub launch_at_login: bool,
+    pub tools: crate::desktop::ToolsConfig,
+    // Keep the variable-length address out of the Copy tools snapshot.
+    pub ping_host: String,
     pub side_dependent: bool,
     pub focus_on_resize: bool,
     pub haptic_feedback: bool,
@@ -470,6 +473,8 @@ impl Default for Config {
             blur: true,
             wallpaper_accent: false,
             launch_at_login: false,
+            tools: Default::default(),
+            ping_host: crate::desktop::DEFAULT_PING_HOST.to_owned(),
             side_dependent: true,
             focus_on_resize: true,
             haptic_feedback: true,
@@ -547,6 +552,19 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn restored_capture_defaults(&self) -> Self {
+        // The taskbar and speed meter share ToolsConfig with the capture pages.
+        Self {
+            tools: crate::desktop::ToolsConfig {
+                taskbar: self.tools.taskbar,
+                show_speed: self.tools.show_speed,
+                bar: self.tools.bar,
+                ..Default::default()
+            },
+            ..self.clone()
+        }
+    }
+
     /// Keep earned progress and system-managed state when resetting preferences.
     pub fn restored_defaults(&self) -> Self {
         Self {
@@ -593,6 +611,13 @@ impl Config {
             {
                 *value = 0.into();
             }
+        }
+        if let Some(host) = raw.get_mut("ping_host") {
+            *host = host
+                .as_str()
+                .and_then(crate::desktop::normalize_ping_host)
+                .unwrap_or_else(|| crate::desktop::DEFAULT_PING_HOST.to_owned())
+                .into();
         }
         let mut cfg = Self::deserialize(&raw)?;
         // Upgrade existing profiles once. An existing assignment wins, and a
@@ -987,6 +1012,28 @@ impl Config {
 mod tests {
     use super::*;
 
+    #[test]
+    fn ping_host_migrates_saves_and_resets_independently_of_the_switch() {
+        use crate::desktop::DEFAULT_PING_HOST;
+
+        let legacy = Config::from_profile(r#"{"tools":{"show_speed":true}}"#).unwrap();
+        assert!(legacy.tools.show_speed);
+        assert_eq!(legacy.ping_host, "223.5.5.5");
+        let saved = Config::from_profile(r#"{"ping_host":"qq.com"}"#).unwrap();
+        assert_eq!(saved.ping_host, "qq.com");
+        let mut cfg = legacy;
+        cfg.ping_host = "192.168.1.1".into();
+        let reloaded = Config::from_profile(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(reloaded.ping_host, "192.168.1.1");
+        assert!(reloaded.tools.show_speed);
+        assert_eq!(reloaded.restored_defaults().ping_host, DEFAULT_PING_HOST);
+        let invalid =
+            Config::from_profile(r#"{"ping_host":"bad address","tools":{"show_speed":true}}"#)
+                .unwrap();
+        assert_eq!(invalid.ping_host, DEFAULT_PING_HOST);
+        assert!(invalid.tools.show_speed);
+    }
+
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn legacy_profiles_gain_only_unassigned_window_shortcuts_once() {
@@ -1374,6 +1421,46 @@ mod tests {
                 cfg
             );
         }
+    }
+
+    #[test]
+    fn capture_reset_restores_all_five_pages_but_keeps_other_preferences() {
+        let mut expected = Config {
+            ping_host: "192.168.1.1".into(),
+            trigger: "right-control".into(),
+            inspector: false,
+            excluded_apps: vec!["example.app".into()],
+            ..Config::default()
+        };
+        expected.bindings.remove(0);
+        expected.tools.taskbar = true;
+        expected.tools.bar.color = [31, 41, 59, 128];
+        expected.tools.show_speed = true;
+        let mut current = expected.clone();
+        let tools = &mut current.tools;
+        tools.capture_enabled = false;
+        tools.recall = false;
+        tools.ocr_reflow = true;
+        tools.translation = Some((0, 1));
+        tools.translation_provider = 4;
+        tools.demo_magnifier = true;
+        tools.video_hardware = false;
+        tools.hotkeys.fill(None);
+        tools.demo_hotkeys.fill(None);
+        tools.toolbar.size = 0;
+        tools.demo_toolbar.size = 0;
+        tools.video_toolbar.size = 0;
+        tools.pin_toolbar.size = 0;
+        tools.history = false;
+        tools.clipboard.persist = true;
+        tools.clipboard.position = 2;
+        tools.rack.enabled = false;
+        tools.rack.hide_basket = true;
+
+        let restored = current.restored_capture_defaults();
+        assert_eq!(restored, expected);
+        let saved = serde_json::to_string(&restored).unwrap();
+        assert_eq!(Config::from_profile(&saved).unwrap(), expected);
     }
 
     #[test]

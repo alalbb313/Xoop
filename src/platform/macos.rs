@@ -7,7 +7,7 @@ mod settings_window;
 mod touch;
 mod windows;
 pub use input::{Monitor, recorded_modifier};
-use settings_window::{SettingsWindow, settings_target};
+use settings_window::{SettingsHit, settings_hit};
 pub use settings_window::{register_settings_window, unregister_settings_window};
 pub use windows::{
     apps, current_frame, focus, haptic, hide, is_fullscreen, move_pointer,
@@ -34,28 +34,7 @@ pub struct Target {
     pub id: u64,
     pub frame: Rect,
     // Keep the specific window alive across preview, even if focus changes.
-    window: TargetWindow,
-}
-
-enum TargetWindow {
-    External(CFRetained<AXUIElement>),
-    Settings(SettingsWindow),
-}
-
-impl Target {
-    fn ax_window(&self) -> Result<&CFRetained<AXUIElement>> {
-        match &self.window {
-            TargetWindow::External(window) => Ok(window),
-            TargetWindow::Settings(_) => Err(NoWindow.into()),
-        }
-    }
-
-    pub fn fit_frame(&self, frame: Rect, work: Rect) -> Rect {
-        match &self.window {
-            TargetWindow::Settings(window) => window.fit_frame(frame, work),
-            TargetWindow::External(_) => frame,
-        }
-    }
+    window: CFRetained<AXUIElement>,
 }
 
 pub fn status() -> Result<()> {
@@ -258,9 +237,6 @@ pub fn capture_at(x: f32, y: f32) -> Result<Target> {
 }
 
 fn capture_target(at: Option<CGPoint>) -> Result<Target> {
-    if let Some(target) = settings_target(at) {
-        return Ok(target);
-    }
     status()?;
     target_from_window(selected_window(at, 0.25)?)
 }
@@ -278,7 +254,7 @@ fn target_from_window(window: CFRetained<AXUIElement>) -> Result<Target> {
         id,
         frame,
         app,
-        window: TargetWindow::External(window),
+        window,
     })
 }
 
@@ -312,10 +288,7 @@ pub fn place(target: &Target, frame: Rect) -> Result<()> {
         "窗口尺寸无效"
     );
     ensure!(!is_fullscreen(target), "请先退出 macOS 全屏模式");
-    let window = match &target.window {
-        TargetWindow::External(window) => window,
-        TargetWindow::Settings(window) => return window.place(frame),
-    };
+    let window = &target.window;
     let before = read_frame(window)?;
     let resize = frame.w != before.w || frame.h != before.h;
     if let Err(error) = write_frame(window, frame, resize) {
@@ -332,19 +305,11 @@ pub fn place(target: &Target, frame: Rect) -> Result<()> {
 }
 
 pub fn minimize(target: &Target) -> Result<()> {
-    match &target.window {
-        TargetWindow::Settings(window) => window.minimize(),
-        TargetWindow::External(window) => {
-            set_attribute(window, "AXMinimized", CFBoolean::new(true))
-        }
-    }
+    set_attribute(&target.window, "AXMinimized", CFBoolean::new(true))
 }
 
 pub fn fullscreen(target: &Target) -> Result<()> {
-    let window = match &target.window {
-        TargetWindow::External(window) => window,
-        TargetWindow::Settings(window) => return window.fullscreen(),
-    };
+    let window = &target.window;
     let current =
         attribute::<CFBoolean>(window, "AXFullScreen").context("当前窗口不支持 macOS 原生全屏")?;
     set_attribute(window, "AXFullScreen", CFBoolean::new(!current.as_bool()))
@@ -367,6 +332,16 @@ fn to_appkit(frame: Rect, primary_height: f64) -> CGRect {
         ),
         CGSize::new(frame.w as f64, frame.h as f64),
     )
+}
+
+/// The first NSScreen is the menu bar display. Its frame includes the Dock.
+pub(crate) fn primary_display_bounds() -> Result<Rect> {
+    let mtm = MainThreadMarker::new().context("读取显示器需要在主线程执行")?;
+    let frame = NSScreen::screens(mtm)
+        .firstObject()
+        .context("未找到显示器")?
+        .frame();
+    Ok(from_appkit(frame, frame.size.height))
 }
 
 pub fn screens() -> Result<Vec<Screen>> {
@@ -591,6 +566,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overlay_at_display_corner_reaches_the_appkit_bottom_edge() {
+        let screen = CGRect::new(CGPoint::new(0., 0.), CGSize::new(1718., 1232.));
+        let bounds = from_appkit(screen, screen.size.height);
+        let corner = Rect::new(bounds.w - 117., bounds.h - 61., 117., 61.);
+        let native = to_appkit(corner, screen.size.height);
+        assert_eq!(native.origin.x + native.size.width, screen.size.width);
+        assert_eq!(native.origin.y, 0.);
+    }
+
+    #[test]
     fn screen_coordinates_round_trip_above_and_left_of_primary() {
         let frame = Rect::new(-1440., -900., 1440., 875.);
         let native = to_appkit(frame, 1080.);
@@ -654,4 +639,24 @@ mod tests {
         assert_eq!(key_name(91), Some("numpad-8"));
         assert_eq!(key_name(0xffff), None);
     }
+}
+
+pub(crate) mod refresh {
+    use crate::layout::Rect;
+    // AppKit screens and CPUI placement are both in logical points.
+    pub(crate) fn scale(_: Rect) -> f32 {
+        1.
+    }
+}
+pub(crate) fn desktop_pointer() -> Option<(i32, i32, bool, bool, bool)> {
+    let point = cursor().ok()?;
+    let button =
+        |which| CGEventSource::button_state(CGEventSourceStateID::CombinedSessionState, which);
+    Some((
+        point.x.round() as i32,
+        point.y.round() as i32,
+        button(CGMouseButton::Left),
+        button(CGMouseButton::Right),
+        button(CGMouseButton::Center),
+    ))
 }

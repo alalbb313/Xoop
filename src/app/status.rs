@@ -36,6 +36,8 @@ struct SettingsHost {
 
 thread_local! {
     // Defer CPUI work until AppKit has finished dispatching the menu event.
+    static TOOL_MASK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static TOOL_PENDING: std::cell::Cell<Option<crate::desktop::Action>> = const { std::cell::Cell::new(None) };
     static CHECK_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static VISIBILITY: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static HIDE_DOCK_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -57,6 +59,16 @@ fn set_visibility(visible: bool) {
             host.wake.wake();
         }
     });
+}
+
+pub(super) fn set_tools(mask: u32) {
+    if TOOL_MASK.replace(mask) != mask {
+        update_menu();
+    }
+}
+
+pub(super) fn take_tool() -> Option<crate::desktop::Action> {
+    TOOL_PENDING.take()
 }
 
 pub(super) fn take_visibility() -> Option<bool> {
@@ -104,7 +116,8 @@ pub(super) fn close_settings(show_dock: bool) {
     // tile. A windowless Accessory app can otherwise stay in the foreground.
     HIDE_DOCK_PENDING.set(!show_dock);
     if app.isActive() && app.keyWindow().is_none() {
-        app.hide(None);
+        // A process-wide hide would also remove the speed panel and pinned images.
+        app.deactivate();
     }
 }
 
@@ -204,6 +217,13 @@ define_class!(
         #[unsafe(method(openXoopSettings:))]
         fn settings(&self,_sender:&NSMenuItem){
             show_settings();
+        }
+        #[unsafe(method(runXoopTool:))]
+        fn tool(&self,sender:&NSMenuItem) {
+            if let Some(&(action,_))=crate::desktop::ACTIONS.get(sender.tag() as usize) {
+                TOOL_PENDING.set(Some(action));
+                HOST.with_borrow(|h|if let Some(host)=h {host.wake.wake()});
+            }
         }
         #[unsafe(method(checkXoopUpdates:))]
         fn updates(&self,_sender:&NSMenuItem){
@@ -530,6 +550,27 @@ pub(super) fn update_menu() {
         };
         let version = format!("{} {}", tr("版本"), env!("CARGO_PKG_VERSION"));
         add(&version, None, "").setEnabled(false);
+        let mask = TOOL_MASK.get();
+        if mask != 0 {
+            let name = tr("桌面工具");
+            let tools = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(name));
+            tools.setAutoenablesItems(false);
+            tools.setShowsStateColumn(false);
+            tools.setFont(Some(&NSFont::menuFontOfSize(size)));
+            for (i, &(_, label)) in crate::desktop::ACTIONS.iter().enumerate() {
+                if mask & (1 << i) == 0 {
+                    continue;
+                }
+                let entry = tools.addItemWithTitle_action_keyEquivalent(
+                    &NSString::from_str(tr(label)),
+                    Some(sel!(runXoopTool:)),
+                    &NSString::from_str(""),
+                );
+                entry.setTag(i as isize);
+                entry.setTarget(Some(&delegate));
+            }
+            add(name, None, "").setSubmenu(Some(&tools));
+        }
         add(tr(CHECK_FOR_UPDATES), Some(sel!(checkXoopUpdates:)), "").setTarget(Some(&delegate));
         add(tr("设置…"), Some(sel!(openXoopSettings:)), ",").setTarget(Some(&delegate));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
@@ -709,7 +750,8 @@ pub(super) fn settings_active() -> bool {
         return true;
     }
     if !app.isHidden() && settings_window().is_some_and(|w| w.isMiniaturized()) {
-        app.hide(None);
+        // A process-wide hide would also remove the speed panel and pinned images.
+        app.deactivate();
     }
     false
 }

@@ -18,7 +18,7 @@ fn next_language(index: usize, key: &str) -> Option<usize> {
 }
 
 impl Settings {
-    fn language_chevron(&self, down: bool) -> Div {
+    pub(super) fn language_chevron(&self, down: bool) -> Div {
         let (name, path) = if down {
             ("chevron.down", "M3 8l9 9 9-9")
         } else {
@@ -30,6 +30,33 @@ impl Settings {
             if self.cfg.dark { 0xb6b6b7 } else { 0x65656a },
             9.,
         )
+    }
+
+    pub(super) fn selector_pill(&self, label: impl Into<SharedString>) -> Div {
+        self.pill(label)
+            .when(crate::i18n::is_rtl(), |d| d.flex_row_reverse())
+            .min_h(px(24.))
+            .px(px(6.))
+            .gap(px(5.))
+            .rounded(px(7.))
+    }
+
+    pub(super) fn selector_popup(&self) -> Div {
+        let rtl = crate::i18n::is_rtl();
+        div()
+            .flex()
+            .flex_col()
+            .absolute()
+            .top(px(4.))
+            .when(rtl, |d| d.left(px(4.)))
+            .when(!rtl, |d| d.right(px(4.)))
+            .p(px(4.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(self.line())
+            .shadow_lg()
+            .bg(self.tone(0xfafafa, 0x393a3d))
+            .occlude()
     }
 
     pub(super) fn language_row(&self, cx: &mut Cx) -> Div {
@@ -44,12 +71,7 @@ impl Settings {
             .hover(move |d| d.bg(hover))
             .child(tr("语言"))
             .child(
-                self.pill(self.cfg.language.name())
-                    .when(rtl, |d| d.flex_row_reverse())
-                    .min_h(px(24.))
-                    .px(px(6.))
-                    .gap(px(5.))
-                    .rounded(px(7.))
+                self.selector_pill(self.cfg.language.name())
                     .child(self.language_chevron(true)),
             )
             .on_click(cx.listener(|s, _, _, cx| {
@@ -97,20 +119,8 @@ impl Settings {
                 }));
             // Let the widest localized row set the width, even when it is
             // outside the scroll viewport. Anchor only the trailing edge.
-            let menu = div()
-                .flex()
-                .flex_col()
-                .absolute()
-                .top(px(4.))
-                .when(rtl, |d| d.left(px(4.)))
-                .when(!rtl, |d| d.right(px(4.)))
-                .p(px(4.))
-                .rounded(px(9.))
-                .border_1()
-                .border_color(self.line())
-                .shadow_lg()
-                .bg(self.tone(0xfafafa, 0x393a3d))
-                .occlude()
+            let menu = self
+                .selector_popup()
                 .on_mouse_down_out(cx.listener(|s, _, _, cx| {
                     s.ui.language_menu = None;
                     cx.notify();

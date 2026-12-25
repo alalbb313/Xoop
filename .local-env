@@ -5,3 +5,4 @@ export CLANG_MODULE_CACHE_PATH="$PWD/.local/cache/clang" SWIFT_MODULECACHE_PATH=
 export PATH="$PWD/.local/rust/bin:$PATH"
 export CARGO_PROFILE_DEV_STRIP=none CARGO_PROFILE_TEST_STRIP=none
 export CFFIXED_USER_HOME="$HOME" MACOSX_DEPLOYMENT_TARGET=13.0
+. ./scripts/windows-flags.sh

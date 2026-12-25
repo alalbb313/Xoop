@@ -1,6 +1,7 @@
 use super::*;
 mod icon;
 pub use icon::set_app_icon;
+pub(crate) use icon::title_icon;
 mod fullscreen;
 mod monitor;
 pub(crate) mod refresh;
@@ -9,6 +10,7 @@ mod tray;
 use anyhow::{Context, bail, ensure};
 pub use fullscreen::{fullscreen, is_fullscreen, restore_fullscreen};
 pub use monitor::Monitor;
+pub(crate) use monitor::ScrollWatch;
 use raw_window_handle::RawWindowHandle;
 use std::ptr::{null, null_mut};
 pub use tray::{Tray, TrayEvent};
@@ -41,6 +43,16 @@ pub fn register_settings_window(window: &impl raw_window_handle::HasWindowHandle
     Ok(())
 }
 
+// Unlike the tray owner, this handle is never the invisible login helper.
+pub(crate) fn settings_hwnd() -> HWND {
+    let hwnd = settings_window() as HWND;
+    if !hwnd.is_null() && window_pid(hwnd) == std::process::id() {
+        hwnd
+    } else {
+        null_mut()
+    }
+}
+
 fn checked(ok: i32) -> Result<()> {
     if ok == 0 {
         return Err(std::io::Error::last_os_error().into());
@@ -58,67 +70,7 @@ pub fn status() -> Result<()> {
     cursor().map(|_| ())
 }
 
-fn key_code(name: &str) -> Option<VIRTUAL_KEY> {
-    Some(match name {
-        "left-command" => VK_LWIN,
-        "right-command" => VK_RWIN,
-        "left-alt" => VK_LMENU,
-        "left-control" => VK_LCONTROL,
-        "left-shift" => VK_LSHIFT,
-        "right-alt" => VK_RMENU,
-        "right-control" => VK_RCONTROL,
-        "right-shift" => VK_RSHIFT,
-        "middle-mouse" => VK_MBUTTON,
-        "up" => VK_UP,
-        "down" => VK_DOWN,
-        "left" => VK_LEFT,
-        "right" => VK_RIGHT,
-        "space" => VK_SPACE,
-        "escape" => VK_ESCAPE,
-        "enter" => VK_RETURN,
-        "backspace" => VK_BACK,
-        "tab" => VK_TAB,
-        "home" => VK_HOME,
-        "end" => VK_END,
-        "delete" => VK_DELETE,
-        "insert" => VK_INSERT,
-        "pageup" => VK_PRIOR,
-        "pagedown" => VK_NEXT,
-        "numpad-add" => VK_ADD,
-        "numpad-subtract" => VK_SUBTRACT,
-        "numpad-divide" => VK_DIVIDE,
-        "numpad-multiply" => VK_MULTIPLY,
-        "numpad-clear" => VK_CLEAR,
-        "numpad-decimal" => VK_DECIMAL,
-        "numpad-equal" => VK_OEM_NEC_EQUAL,
-        "`" => VK_OEM_3,
-        "-" => VK_OEM_MINUS,
-        "=" => VK_OEM_PLUS,
-        "[" => VK_OEM_4,
-        "]" => VK_OEM_6,
-        "\\" => VK_OEM_5,
-        ";" => VK_OEM_1,
-        "'" => VK_OEM_7,
-        "," => VK_OEM_COMMA,
-        "." => VK_OEM_PERIOD,
-        "/" => VK_OEM_2,
-        n if n.len() > 1 && n.starts_with('f') => {
-            VK_F1
-                + (n[1..]
-                    .parse::<u16>()
-                    .ok()
-                    .filter(|v| (1..=20).contains(v))?
-                    - 1)
-        }
-        n if n.starts_with("numpad-") => {
-            VK_NUMPAD0 + n[7..].parse::<u16>().ok().filter(|v| *v <= 9)?
-        }
-        _ => match name.as_bytes() {
-            [c] if c.is_ascii_alphanumeric() => c.to_ascii_uppercase().into(),
-            _ => return None,
-        },
-    })
-}
+pub(crate) use super::virtual_key as key_code;
 
 fn pressed(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(key.into()) < 0 }
@@ -215,7 +167,7 @@ pub struct Target {
     pid: u32,
 }
 
-fn window_pid(hwnd: HWND) -> u32 {
+pub(crate) fn window_pid(hwnd: HWND) -> u32 {
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
     pid
@@ -226,7 +178,7 @@ fn owner(hwnd: HWND) -> Result<u32> {
     // The Windows settings window can host a ring, but it can never be
     // controlled by a gesture, a shortcut or a delayed capture.
     ensure!(
-        pid != 0 && pid != std::process::id() && allowed_owner(hwnd as usize, Some(pid)),
+        pid != 0 && allowed_owner(hwnd as usize, Some(pid)),
         "当前窗口不支持调整"
     );
     Ok(pid)
@@ -236,11 +188,11 @@ fn target_id(hwnd: HWND, pid: u32) -> u64 {
     (u64::from(pid) << 32) | u64::from(hwnd as u32)
 }
 
-fn visible(hwnd: HWND) -> bool {
+pub(crate) fn visible(hwnd: HWND) -> bool {
     unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
 }
 
-fn cloaked(hwnd: HWND) -> bool {
+pub(crate) fn cloaked(hwnd: HWND) -> bool {
     let mut value: u32 = 0;
     unsafe {
         DwmGetWindowAttribute(
@@ -305,7 +257,7 @@ pub fn capture(under_pointer: bool) -> Result<Target> {
     target(hwnd)
 }
 
-fn class_name(hwnd: HWND) -> String {
+pub(crate) fn class_name(hwnd: HWND) -> String {
     let mut class = [0u16; 128];
     let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
     String::from_utf16_lossy(&class[..len as usize])
@@ -401,7 +353,7 @@ pub fn place(target: &Target, frame: Rect) -> Result<()> {
     )
 }
 
-fn process_name(pid: u32) -> Option<String> {
+pub(crate) fn process_name(pid: u32) -> Option<String> {
     use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::*};
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {
@@ -503,47 +455,6 @@ pub fn overlay(handle: RawWindowHandle, bounds: Rect) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn native_codes_cover_non_modifier_bindings_without_collisions() {
-        let mut seen = std::collections::HashSet::new();
-        let mut names: Vec<_> = (b'!'..=b'~')
-            .map(|v| char::from(v).to_string())
-            .filter(|s| crate::config::valid_key(s))
-            .collect();
-        names.extend((1..=20).map(|i| format!("f{i}")));
-        names.extend((0..=9).map(|i| format!("numpad-{i}")));
-        names.extend(
-            [
-                "home",
-                "end",
-                "pageup",
-                "pagedown",
-                "insert",
-                "delete",
-                "up",
-                "down",
-                "left",
-                "right",
-                "space",
-                "enter",
-                "backspace",
-                "tab",
-                "numpad-add",
-                "numpad-subtract",
-                "numpad-divide",
-                "numpad-multiply",
-                "numpad-decimal",
-                "numpad-clear",
-                "numpad-equal",
-            ]
-            .map(str::to_string),
-        );
-        for name in names {
-            let code = key_code(&name).unwrap_or_else(|| panic!("missing {name}"));
-            assert!(seen.insert(code), "duplicate: {name}");
-        }
-    }
 
     #[test]
     fn hidden_borders_are_outside_the_visible_target() {

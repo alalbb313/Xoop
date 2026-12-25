@@ -13,6 +13,17 @@ pub enum ImageFormat {
 
 pub struct Image(pub(in crate::app) Option<Bitmap>);
 
+thread_local! {
+    static CACHE: RefCell<VecDeque<(u64, Bitmap)>> = const { RefCell::new(VecDeque::new()) };
+    static SIZES: RefCell<VecDeque<(Bitmap, Bitmap)>> = const { RefCell::new(VecDeque::new()) };
+}
+
+pub(in crate::app) fn release_image_cache() {
+    // Scaled symbols keep the source bitmap alive too.
+    drop(SIZES.take());
+    drop(CACHE.take());
+}
+
 impl Image {
     /// Cache decoded pixels across immediate-mode frames. Images returned
     /// from the operating system may be large, so limit both bytes and count.
@@ -20,9 +31,6 @@ impl Image {
         let mut hasher = DefaultHasher::new();
         (format, &bytes).hash(&mut hasher);
         let key = hasher.finish();
-        thread_local! {
-            static CACHE:RefCell<VecDeque<(u64,Bitmap)>>=const{RefCell::new(VecDeque::new())};
-        }
         CACHE.with_borrow_mut(|cache| {
             if let Some(idx) = cache.iter().position(|(id, _)| *id == key) {
                 cache.swap(0, idx);
@@ -75,9 +83,6 @@ pub(in crate::app) fn sample_symbol(bitmap: &Bitmap, w: u32, h: u32) -> Bitmap {
     if bitmap.size() == (w, h) {
         return bitmap.clone();
     }
-    thread_local! {
-        static SIZES: RefCell<VecDeque<(Bitmap, Bitmap)>> = const { RefCell::new(VecDeque::new()) };
-    }
     SIZES.with_borrow_mut(|sizes| {
         // Bitmap clones share storage. Keep the source alive so its address
         // cannot be reused by an icon of a different color or appearance.
@@ -106,6 +111,21 @@ pub(in crate::app) fn sample_symbol(bitmap: &Bitmap, w: u32, h: u32) -> Bitmap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn hiding_settings_releases_images_and_scaled_copies_without_invalidating_live_handles() {
+        let icon = crate::icons::icon(0).png(32).unwrap();
+        let image = Image::from_bytes(ImageFormat::Png, icon.into_owned())
+            .0
+            .unwrap();
+        let scaled = sample_symbol(&image, 16, 16);
+        release_image_cache();
+        assert!(CACHE.with_borrow(VecDeque::is_empty));
+        assert!(SIZES.with_borrow(VecDeque::is_empty));
+        assert_eq!(sample_symbol(&image, 16, 16).rgba(), scaled.rgba());
+        release_image_cache();
+    }
 
     #[test]
     fn symbol_sampling_keeps_thin_strokes_and_distinct_sizes_and_colors() {

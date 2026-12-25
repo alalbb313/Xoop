@@ -92,7 +92,13 @@ fn selected(
         }
 }
 
-pub(super) fn settings_target(at: Option<CGPoint>) -> Option<Target> {
+// AppKit only supplies the information needed for wheel preview.
+// A settings window can never be a placement target.
+pub(super) struct SettingsHit {
+    pub(super) fullscreen: bool,
+}
+
+pub(super) fn settings_hit(at: Option<CGPoint>) -> Option<SettingsHit> {
     let window = SETTINGS.with_borrow(Clone::clone)?;
     let mtm = window.mtm();
     if !available(&window) {
@@ -110,116 +116,9 @@ pub(super) fn settings_target(at: Option<CGPoint>) -> Option<Target> {
     ) {
         return None;
     }
-    let number = u32::try_from(number).ok()?;
-    Some(Target {
-        id: (u64::from(std::process::id()) << 32) | u64::from(number),
-        frame,
-        app: "app.loop.gpui".into(),
-        window: TargetWindow::Settings(SettingsWindow { window, number }),
+    Some(SettingsHit {
+        fullscreen: window.styleMask().contains(NSWindowStyleMask::FullScreen),
     })
-}
-
-pub(super) struct SettingsWindow {
-    window: Retained<NSWindow>,
-    number: u32,
-}
-
-impl SettingsWindow {
-    // Revalidate the retained window before a delayed trigger, resize
-    // animation or restore can write to a closed/replaced settings window.
-    pub(super) fn number(&self) -> Result<u32> {
-        ensure!(
-            SETTINGS.with_borrow(|registered| registered
-                .as_ref()
-                .is_some_and(|w| std::ptr::eq(&**w, &*self.window)))
-                && self.window.windowNumber() == self.number as isize,
-            "目标窗口已失效"
-        );
-        Ok(self.number)
-    }
-
-    pub(super) fn frame(&self) -> Result<Rect> {
-        self.number()?;
-        let height = primary_height(self.window.mtm()).context("未找到显示器")?;
-        Ok(from_appkit(self.window.frame(), height))
-    }
-
-    pub(super) fn is_fullscreen(&self) -> bool {
-        self.window
-            .styleMask()
-            .contains(NSWindowStyleMask::FullScreen)
-    }
-
-    fn minimum(&self) -> CGSize {
-        // Winit sets the minimum content size. Convert it to the outer
-        // frame with the native style (including CPUI's integrated title bar).
-        self.window
-            .frameRectForContentRect(CGRect::new(
-                CGPoint::default(),
-                self.window.contentMinSize(),
-            ))
-            .size
-    }
-
-    pub(super) fn fit_frame(&self, frame: Rect, work: Rect) -> Rect {
-        let min = self.minimum();
-        super::super::fit_minimum(frame, work, min.width as f32, min.height as f32)
-    }
-
-    pub(super) fn place(&self, mut frame: Rect) -> Result<()> {
-        self.number()?;
-        ensure!(available(&self.window), "目标窗口已失效");
-        let height = primary_height(self.window.mtm()).context("未找到显示器")?;
-        let min = self.minimum();
-        // Sessions normally fit their preview first. A direct placement (e.g.
-        // a restore) can still need clamping on a different display.
-        if f64::from(frame.w) < min.width || f64::from(frame.h) < min.height {
-            let (x, y) = frame.center();
-            let screens = screens()?;
-            let screen = screens
-                .iter()
-                .find(|s| s.bounds.contains(x, y))
-                .or_else(|| screens.first())
-                .context("未找到显示器")?;
-            frame = self.fit_frame(frame, screen.work);
-        }
-        self.window
-            .setFrame_display(to_appkit(frame, height), false);
-        Ok(())
-    }
-
-    pub(super) fn minimize(&self) -> Result<()> {
-        self.number()?;
-        self.window.miniaturize(None);
-        Ok(())
-    }
-
-    pub(super) fn fullscreen(&self) -> Result<()> {
-        self.number()?;
-        self.window.toggleFullScreen(None);
-        Ok(())
-    }
-
-    pub(super) fn hide(&self) -> Result<()> {
-        self.number()?;
-        NSApplication::sharedApplication(self.window.mtm()).hide(None);
-        Ok(())
-    }
-
-    pub(super) fn focus(&self) -> Result<()> {
-        self.number()?;
-        let app = NSApplication::sharedApplication(self.window.mtm());
-        if app.isHidden() {
-            app.unhideWithoutActivation();
-        }
-        if self.window.isMiniaturized() {
-            self.window.deminiaturize(None);
-        }
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
-        self.window.makeKeyAndOrderFront(None);
-        Ok(())
-    }
 }
 
 #[cfg(test)]

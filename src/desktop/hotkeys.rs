@@ -1,0 +1,590 @@
+//! Capture global shortcut rows, in the same order as the settings editor.
+use super::{Action, ToolsConfig};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+
+const FIRST: i32 = 0x5850;
+
+pub(crate) const HOTKEYS: [(Action, &str); 19] = [
+    (Action::Capture, "capture"),
+    (Action::Video, "record"),
+    (Action::Demo, "fullscreen_canvas"),
+    (Action::SilentFullscreen, "capture_fullscreen"),
+    (Action::Repeat, "capture_repeat"),
+    (Action::Delay, "capture_delay"),
+    (Action::Focused, "capture_focused_window"),
+    (Action::QuickPin, "quick_pin"),
+    (Action::Clipboard, "open_clipboard"),
+    (Action::RackHang, "rack_quick_hang"),
+    (Action::RackToggle, "rack_toggle"),
+    (Action::Translate, "quick_translate"),
+    (Action::ToggleHotkeys, "toggle_hotkeys"),
+    (Action::Settings, "show_main"),
+    (Action::Collage, "make_collage"),
+    (Action::Folder, "open_screenshot_dir"),
+    (Action::CaptureHistory, "open_history"),
+    (Action::RestorePin, "restore_pin"),
+    (Action::TogglePins, "toggle_pins"),
+];
+
+// Session bindings are registered only while F3 owns the screen. Keep their
+// config IDs independent of the global hotkey table and of translated labels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub(crate) enum DemoKey {
+    Through,
+    Toolbar,
+    Record,
+    Magnifier,
+    Audio,
+    Gif,
+    Mic,
+    Snapshot,
+}
+impl DemoKey {
+    pub const ALL: [Self; 8] = [
+        Self::Through,
+        Self::Toolbar,
+        Self::Record,
+        Self::Magnifier,
+        Self::Audio,
+        Self::Gif,
+        Self::Mic,
+        Self::Snapshot,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Through => "cmd_mouse_through",
+            Self::Toolbar => "cmd_toggle_toolbar",
+            Self::Record => "cmd_record_toggle",
+            Self::Magnifier => "cmd_toggle_magnifier",
+            Self::Audio => "cmd_toggle_system_audio",
+            Self::Gif => "cmd_toggle_gif",
+            Self::Mic => "cmd_toggle_mic",
+            Self::Snapshot => "cmd_demo_snapshot",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Through => "鼠标穿透",
+            Self::Toolbar => "隐藏或显示工具栏",
+            Self::Record => "开始或暂停录制",
+            Self::Magnifier => "局部放大",
+            Self::Audio => "录制系统声音",
+            Self::Gif => "录制动图",
+            Self::Mic => "录制麦克风",
+            Self::Snapshot => "创建快照",
+        }
+    }
+
+    pub fn default_binding(self) -> Option<Binding> {
+        match self {
+            Self::Through => Binding::session(0, VK_OEM_3),
+            Self::Toolbar => Binding::session(0, VK_F1),
+            Self::Record => Binding::session(0, VK_F2),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn hotkey(id: usize) -> Option<Action> {
+    HOTKEYS
+        .get(id.checked_sub(FIRST as usize)?)
+        .map(|row| row.0)
+}
+
+pub(super) fn defaults() -> [Option<Binding>; HOTKEYS.len()] {
+    HOTKEYS.map(|(action, _)| match action {
+        Action::Capture => Binding::new(0, VK_F1),
+        Action::Video => Binding::new(0, VK_F2),
+        Action::Demo => Binding::new(0, VK_F3),
+        Action::Clipboard => Binding::new(MOD_ALT, VK_V),
+        Action::Translate => Binding::new(MOD_ALT, VK_C),
+        _ => None,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Binding {
+    pub mods: u32,
+    pub vk: u16,
+}
+
+impl Binding {
+    pub fn from_key(name: &str, mods: u32) -> Option<Self> {
+        Self::new(
+            mods,
+            crate::platform::virtual_key(&name.to_ascii_lowercase())?,
+        )
+    }
+
+    pub fn session(mods: u32, vk: u16) -> Option<Self> {
+        if mods == 0 && vk == VK_OEM_3 {
+            Some(Self { mods, vk })
+        } else {
+            Self::new(mods, vk)
+        }
+    }
+
+    pub fn new(mods: u32, vk: u16) -> Option<Self> {
+        if mods & !(MOD_CONTROL | MOD_SHIFT | MOD_ALT | MOD_WIN) != 0 {
+            return None;
+        }
+        if mods == 0 && !matches!(vk, VK_F1..=VK_F24 | VK_SNAPSHOT | VK_SCROLL | VK_PAUSE) {
+            return None;
+        }
+        // Match the system-reserved list of the upstream shortcut editor.
+        let reserved = match mods {
+            MOD_WIN => matches!(vk, VK_L | VK_D | VK_E | VK_R | VK_TAB),
+            MOD_ALT => matches!(vk, VK_TAB | VK_ESCAPE | VK_F4),
+            MOD_CONTROL => vk == VK_ESCAPE,
+            m if m == (MOD_CONTROL | MOD_SHIFT) => vk == VK_ESCAPE,
+            m if m == (MOD_CONTROL | MOD_ALT) => vk == VK_DELETE,
+            _ => false,
+        };
+        if reserved {
+            return None;
+        }
+        key_name(vk)?;
+        Some(Self { mods, vk })
+    }
+
+    pub fn label(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl fmt::Display for Binding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (bit, prefix) in [
+            (MOD_WIN, "Win+"),
+            (MOD_CONTROL, "Ctrl+"),
+            (MOD_ALT, "Alt+"),
+            (MOD_SHIFT, "Shift+"),
+        ] {
+            if self.mods & bit != 0 {
+                f.write_str(prefix)?;
+            }
+        }
+        if let Some(name) = key_name(self.vk) {
+            f.write_str(&name)
+        } else {
+            write!(f, "VK {:#04X}", self.vk)
+        }
+    }
+}
+
+pub(super) fn key_name(vk: u16) -> Option<String> {
+    Some(
+        match vk {
+            VK_F1..=VK_F24 => return Some(format!("F{}", vk - VK_F1 + 1)),
+            VK_0..=VK_9 | VK_A..=VK_Z => return Some((vk as u8 as char).to_string()),
+            VK_NUMPAD0..=VK_NUMPAD9 => return Some(format!("Num{}", vk - VK_NUMPAD0)),
+            VK_SNAPSHOT => "PrintScreen",
+            VK_SCROLL => "ScrollLock",
+            VK_PAUSE => "Pause",
+            VK_UP => "Up",
+            VK_DOWN => "Down",
+            VK_LEFT => "Left",
+            VK_RIGHT => "Right",
+            VK_SPACE => "Space",
+            VK_ESCAPE => "Esc",
+            VK_RETURN => "Enter",
+            VK_BACK => "Backspace",
+            VK_TAB => "Tab",
+            VK_HOME => "Home",
+            VK_END => "End",
+            VK_DELETE => "Delete",
+            VK_INSERT => "Insert",
+            VK_PRIOR => "PageUp",
+            VK_NEXT => "PageDown",
+            VK_ADD => "NumAdd",
+            VK_SUBTRACT => "NumSubtract",
+            VK_MULTIPLY => "NumMultiply",
+            VK_DIVIDE => "NumDivide",
+            VK_CLEAR => "NumClear",
+            VK_DECIMAL => "NumDecimal",
+            VK_OEM_NEC_EQUAL => "NumEqual",
+            VK_OEM_3 => "`",
+            VK_OEM_MINUS => "-",
+            VK_OEM_PLUS => "=",
+            VK_OEM_4 => "[",
+            VK_OEM_6 => "]",
+            VK_OEM_5 => "\\",
+            VK_OEM_1 => ";",
+            VK_OEM_7 => "'",
+            VK_OEM_COMMA => ",",
+            VK_OEM_PERIOD => ".",
+            VK_OEM_2 => "/",
+            _ => return None,
+        }
+        .into(),
+    )
+}
+
+#[derive(Default)]
+pub(super) struct Keys {
+    #[cfg(unix)]
+    native: Option<NativeKeys>,
+    pub(super) owner: usize,
+    active: u32,
+    pub(super) conflicts: Vec<String>,
+}
+
+impl Keys {
+    pub(super) fn registered(&self, cfg: &ToolsConfig, action: Action) -> Option<Binding> {
+        let i = HOTKEYS.iter().position(|row| row.0 == action)?;
+        cfg.hotkeys[i].filter(|_| self.active & (1 << i) != 0)
+    }
+
+    pub(super) fn update(&mut self, hwnd: usize, cfg: ToolsConfig, muted: bool) {
+        self.clear();
+        if !cfg.capture_enabled {
+            return;
+        }
+        self.owner = hwnd;
+        #[cfg(unix)]
+        {
+            (self.active, self.conflicts) = register(&cfg, muted, |id, binding| {
+                self.native.as_mut().is_some_and(|n| n.install(id, binding))
+            });
+        }
+        #[cfg(windows)]
+        {
+            (self.active, self.conflicts) = register(&cfg, muted, |id, binding| {
+                hwnd != 0
+                    && unsafe {
+                        RegisterHotKey(
+                            hwnd as HWND,
+                            id,
+                            binding.mods | MOD_NOREPEAT,
+                            binding.vk.into(),
+                        ) != 0
+                    }
+            });
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn enable(&mut self, waker: cpui::Waker) {
+        if self.native.is_none() {
+            self.native = NativeKeys::new(waker);
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn actions(&mut self) -> Vec<Action> {
+        self.native
+            .as_ref()
+            .map(|n| {
+                n.pending
+                    .try_iter()
+                    .filter_map(|id| n.registered.iter().find(|(k, _)| k.id() == id).map(|p| p.1))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn clear(&mut self) {
+        #[cfg(unix)]
+        if let Some(keys) = &mut self.native {
+            for (key, _) in keys.registered.drain(..) {
+                let _ = keys.manager.unregister(key);
+            }
+            while keys.pending.try_recv().is_ok() {}
+        }
+        // The tray window registers and releases only its own successful IDs.
+        #[cfg(windows)]
+        for i in 0..HOTKEYS.len() {
+            if self.active & (1 << i) != 0 {
+                unsafe {
+                    UnregisterHotKey(self.owner as HWND, FIRST + i as i32);
+                }
+            }
+        }
+        self.owner = 0;
+        self.active = 0;
+        self.conflicts.clear();
+    }
+}
+
+#[cfg(unix)]
+struct NativeKeys {
+    manager: global_hotkey::GlobalHotKeyManager,
+    registered: Vec<(global_hotkey::hotkey::HotKey, Action)>,
+    pending: std::sync::mpsc::Receiver<u32>,
+}
+
+#[cfg(unix)]
+fn native_hotkey(binding: Binding) -> Option<global_hotkey::hotkey::HotKey> {
+    use global_hotkey::hotkey::{HotKey, Modifiers};
+    let mut mods = Modifiers::empty();
+    for (bit, m) in [
+        (MOD_CONTROL, Modifiers::CONTROL),
+        (MOD_SHIFT, Modifiers::SHIFT),
+        (MOD_ALT, Modifiers::ALT),
+        (MOD_WIN, Modifiers::SUPER),
+    ] {
+        if binding.mods & bit != 0 {
+            mods |= m;
+        }
+    }
+    let key = key_name(binding.vk)?;
+    let name = match key.as_str() {
+        "NumDecimal" => "NumpadDecimal",
+        "NumEqual" => "NumpadEqual",
+        "NumMultiply" => "NumpadMultiply",
+        "NumSubtract" => "NumpadSubtract",
+        "NumDivide" => "NumpadDivide",
+        other => other,
+    };
+    Some(HotKey::new(Some(mods), name.parse::<HotKey>().ok()?.key))
+}
+
+#[cfg(unix)]
+impl NativeKeys {
+    fn new(waker: cpui::Waker) -> Option<Self> {
+        use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+        let manager = GlobalHotKeyManager::new()
+            .inspect_err(|e| eprintln!("Xoop hotkeys: {e}"))
+            .ok()?;
+        let (sender, pending) = std::sync::mpsc::sync_channel(16);
+        GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+            if event.state == HotKeyState::Pressed && sender.try_send(event.id).is_ok() {
+                waker.wake();
+            }
+        }));
+        Some(Self {
+            manager,
+            pending,
+            registered: vec![],
+        })
+    }
+    fn install(&mut self, id: i32, binding: Binding) -> bool {
+        let Some((key, action)) = native_hotkey(binding).zip(hotkey(id as usize)) else {
+            return false;
+        };
+        if self.manager.register(key).is_err() {
+            return false;
+        }
+        self.registered.push((key, action));
+        true
+    }
+}
+
+impl Drop for Keys {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+fn register(
+    cfg: &ToolsConfig,
+    muted: bool,
+    mut install: impl FnMut(i32, Binding) -> bool,
+) -> (u32, Vec<String>) {
+    let mut active = 0u32;
+    let mut conflicts = vec![];
+    for (i, &(action, _)) in HOTKEYS.iter().enumerate() {
+        let Some(binding) = cfg.hotkeys[i] else {
+            continue;
+        };
+        if !cfg.allows(action) || (muted && action != Action::ToggleHotkeys) {
+            continue;
+        }
+        // Validate restored profiles too. Duplicate active rows must not both
+        // fire, even if User32 allows two registrations on the same thread.
+        let duplicate = (0..i).any(|j| active & (1 << j) != 0 && cfg.hotkeys[j] == Some(binding));
+        if !duplicate
+            && Binding::new(binding.mods, binding.vk).is_some()
+            && install(FIRST + i as i32, binding)
+        {
+            active |= 1 << i;
+        } else {
+            conflicts.push(binding.label());
+        }
+    }
+    (active, conflicts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nineteen_routes_use_the_five_upstream_defaults() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../docs/craft/desktop-tools.json")).unwrap();
+        let defaults = defaults();
+        assert_eq!(defaults.iter().flatten().count(), 5);
+        let upstream = fixture["global_hotkeys"].as_array().unwrap();
+        assert_eq!(upstream.len(), HOTKEYS.len());
+        for (i, &(action, name)) in HOTKEYS.iter().enumerate() {
+            assert!(
+                upstream.iter().any(|key| key == name),
+                "Missing upstream action {name}"
+            );
+            assert_eq!(hotkey(FIRST as usize + i), Some(action));
+            assert!(!HOTKEYS[..i].iter().any(|&(a, n)| a == action || n == name));
+            assert_eq!(
+                defaults[i].map(|b| b.label()).as_deref(),
+                fixture["keys"][name].as_str(),
+                "{name}"
+            );
+        }
+        for id in [
+            0,
+            FIRST as usize - 1,
+            FIRST as usize + HOTKEYS.len(),
+            usize::MAX,
+        ] {
+            assert_eq!(hotkey(id), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_shortcuts_cover_defaults_and_common_custom_bindings() {
+        for binding in defaults().into_iter().flatten().chain(
+            [
+                "left",
+                "=",
+                "-",
+                "\\",
+                "numpad-0",
+                "numpad-add",
+                "escape",
+                "f12",
+            ]
+            .map(|name| Binding::from_key(name, MOD_ALT | MOD_CONTROL).unwrap()),
+        ) {
+            assert!(native_hotkey(binding).is_some(), "{binding}");
+        }
+    }
+
+    #[test]
+    fn omitted_bindings_use_defaults_and_explicit_empty_rows_stay_empty() {
+        let mut cfg: ToolsConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(cfg.hotkeys, defaults());
+        let partial: ToolsConfig =
+            serde_json::from_str(r#"{"hotkeys":{"capture":null,"record":{"mods":0,"vk":65}}}"#)
+                .unwrap();
+        assert_eq!(partial.hotkeys[0], None);
+        assert_eq!(partial.hotkeys[1], None);
+        assert_eq!(partial.hotkeys[2], defaults()[2]);
+        cfg.hotkeys.fill(None);
+        cfg.hotkeys[18] = Binding::from_key("f24", MOD_CONTROL | MOD_ALT);
+        let restored: ToolsConfig =
+            serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert_eq!(restored.hotkeys, cfg.hotkeys);
+        assert!(restored.hotkeys[0].is_none());
+        assert_eq!(restored.hotkeys[18].unwrap().label(), "Ctrl+Alt+F24");
+    }
+
+    #[test]
+    fn editor_accepts_single_function_keys_and_valid_combinations() {
+        for i in 1..=24 {
+            assert_eq!(
+                Binding::from_key(&format!("f{i}"), 0).unwrap().vk,
+                VK_F1 + i - 1
+            );
+        }
+        for label in ["PrintScreen", "ScrollLock", "Pause"] {
+            assert_eq!(Binding::from_key(label, 0).unwrap().label(), label);
+        }
+        assert_eq!(
+            Binding::from_key("a", MOD_SHIFT | MOD_ALT | MOD_CONTROL | MOD_WIN)
+                .unwrap()
+                .label(),
+            "Win+Ctrl+Alt+Shift+A"
+        );
+        for name in [
+            "a",
+            "1",
+            "space",
+            "right",
+            "enter",
+            "numpad-0",
+            "numpad-add",
+            "=",
+            "\\",
+            "/",
+        ] {
+            assert!(Binding::from_key(name, 0).is_none());
+            assert!(Binding::from_key(name, MOD_CONTROL).is_some());
+        }
+        for name in [
+            "",
+            "f0",
+            "f01",
+            "f25",
+            "f+1",
+            "numpad-10",
+            "left-command",
+            "right-control",
+            "middle-mouse",
+        ] {
+            assert!(Binding::from_key(name, MOD_ALT).is_none());
+        }
+        for (mods, key) in [
+            (MOD_NOREPEAT, VK_A),
+            (MOD_ALT, VK_TAB),
+            (MOD_WIN, VK_L),
+            (MOD_CONTROL | MOD_ALT, VK_DELETE),
+            (MOD_CONTROL, VK_LCONTROL),
+        ] {
+            assert!(Binding::new(mods, key).is_none());
+        }
+    }
+
+    #[test]
+    fn simulated_registration_covers_last_slot_conflicts_muting_and_feature_gates() {
+        let mut cfg = ToolsConfig {
+            capture_enabled: true,
+            history: true,
+            recall: true,
+            ..Default::default()
+        };
+        cfg.rack.enabled = true;
+        cfg.hotkeys = std::array::from_fn(|i| Binding::new(0, VK_F1 + i as u16));
+        let mut calls = vec![];
+        let (active, conflicts) = register(&cfg, false, |id, _| {
+            calls.push(hotkey(id as usize).unwrap());
+            true
+        });
+        assert_eq!(active.count_ones(), 19);
+        assert!(conflicts.is_empty());
+        assert_eq!(calls, HOTKEYS.map(|row| row.0));
+        cfg.hotkeys[18] = cfg.hotkeys[0];
+        let (active, conflicts) = register(&cfg, false, |_, b| b.vk != VK_F3);
+        assert_eq!(active.count_ones(), 17);
+        assert_eq!(conflicts, ["F3", "F1"]);
+        let (active, _) = register(&cfg, true, |id, _| {
+            assert_eq!(hotkey(id as usize), Some(Action::ToggleHotkeys));
+            true
+        });
+        assert_eq!(active.count_ones(), 1);
+        cfg.history = false;
+        cfg.rack.enabled = false;
+        cfg.recall = false;
+        let _ = register(&cfg, false, |id, _| {
+            assert!(!matches!(
+                hotkey(id as usize),
+                Some(
+                    Action::Clipboard
+                        | Action::RackHang
+                        | Action::RackToggle
+                        | Action::CaptureHistory
+                )
+            ));
+            true
+        });
+        cfg.capture_enabled = false;
+        assert_eq!(register(&cfg, false, |_, _| panic!()).0, 0);
+    }
+}

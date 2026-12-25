@@ -65,7 +65,11 @@ fn asset_name() -> Result<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Ok("Xoop-macos-arm64.zip"),
         ("macos", "x86_64") => Ok("Xoop-macos-x86_64.zip"),
+        ("windows", "aarch64") => Ok("xoop-windows-arm64.exe"),
+        ("windows", "x86") => Ok("xoop-windows-x86.exe"),
         ("windows", "x86_64") => Ok("xoop-windows-x86_64.exe"),
+        ("linux", "aarch64") => Ok("xoop-linux-arm64"),
+        ("linux", "x86") => Ok("xoop-linux-x86"),
         ("linux", "x86_64") => Ok("xoop-linux-x86_64"),
         _ => bail!("此系统架构暂不支持应用内更新。"),
     }
@@ -117,7 +121,7 @@ fn select(bytes: &[u8], current: &str, name: &'static str) -> Result<Check> {
 }
 
 // Use the system trust store. Disable curlrc, shell expansion and HTTP downgrades.
-fn curl() -> Command {
+pub(crate) fn curl() -> Command {
     #[cfg(target_os = "windows")]
     let mut cmd = Command::new(
         PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))

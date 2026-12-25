@@ -1,0 +1,487 @@
+//! The selection spans the Quartz coordinate space, including monitors left
+//! of the primary display. Native capture and OCR stay off the UI thread.
+use super::*;
+#[path = "system_audio.rs"]
+pub(in crate::desktop::capture) mod system_audio;
+use objc2::{
+    class, msg_send,
+    rc::{Retained, autoreleasepool},
+    runtime::{AnyClass, AnyObject},
+};
+use objc2_core_foundation::{CFRetained, CFType, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{
+    CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, CGWindowListCopyWindowInfo,
+    CGWindowListOption,
+};
+use objc2_foundation::{NSArray, NSData, NSString};
+use std::{
+    ffi::c_void,
+    ptr::{self, NonNull},
+    sync::Mutex,
+};
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGGetActiveDisplayList(max: u32, list: *mut u32, count: *mut u32) -> i32;
+    fn CGDisplayBounds(id: u32) -> CGRect;
+    fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut CGRect) -> bool;
+    static kCGWindowNumber: &'static NSString;
+    static kCGWindowOwnerPID: &'static NSString;
+    static kCGWindowLayer: &'static NSString;
+    static kCGWindowBounds: &'static NSString;
+    static kCGColorSpaceSRGB: &'static NSString;
+    fn CGColorSpaceCreateWithName(name: &NSString) -> *mut CFType;
+    fn CGBitmapContextCreate(
+        data: *mut c_void,
+        width: usize,
+        height: usize,
+        bits: usize,
+        stride: usize,
+        space: &CFType,
+        format: u32,
+    ) -> *mut CFType;
+    fn CGContextDrawImage(context: &CFType, rect: CGRect, image: &CFType);
+}
+
+// Keep an explicit class reference for each framework so the release
+// linker cannot dead-strip a framework only used via dynamic messages.
+#[link(name = "Vision", kind = "framework")]
+unsafe extern "C" {
+    #[link_name = "OBJC_CLASS_$_VNImageRequestHandler"]
+    static VISION_HANDLER: AnyClass;
+}
+#[link(name = "ScreenCaptureKit", kind = "framework")]
+unsafe extern "C" {
+    #[link_name = "OBJC_CLASS_$_SCShareableContent"]
+    static SHAREABLE_CONTENT: AnyClass;
+}
+
+fn rect(r: CGRect) -> [i32; 4] {
+    [r.origin.x, r.origin.y, r.size.width, r.size.height].map(|n| n.round() as i32)
+}
+
+fn cgrect([x, y, w, h]: [i32; 4]) -> CGRect {
+    CGRect::new(
+        CGPoint::new(x.into(), y.into()),
+        CGSize::new(w.into(), h.into()),
+    )
+}
+
+pub(super) fn monitors() -> Vec<[i32; 4]> {
+    let mut ids = [0; 64];
+    let mut count = 0;
+    // SAFETY: the display list is bounded by the supplied capacity.
+    unsafe {
+        if CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) != 0 {
+            return vec![];
+        }
+        ids.iter()
+            .take(count as usize)
+            .map(|&id| rect(CGDisplayBounds(id)))
+            .collect()
+    }
+}
+
+pub(in crate::desktop::capture) fn top_level_frames() -> Vec<WindowHit> {
+    let Some(list) = CGWindowListCopyWindowInfo(
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+        0,
+    ) else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    for index in 0..list.count() {
+        // SAFETY: CoreGraphics returns an owned array of dictionaries.
+        // Entries and their NSNumber / CGRect values live as long as list.
+        unsafe {
+            let Some(dict) = list.value_at_index(index).cast::<AnyObject>().as_ref() else {
+                continue;
+            };
+            let number = |key: &NSString| -> Option<u32> {
+                let n: *mut AnyObject = msg_send![dict,objectForKey:key];
+                let value = n.as_ref()?;
+                Some(msg_send![value, unsignedIntValue])
+            };
+            let (Some(0), Some(id), Some(pid)) = (
+                number(kCGWindowLayer),
+                number(kCGWindowNumber),
+                number(kCGWindowOwnerPID),
+            ) else {
+                continue;
+            };
+            let bounds: *mut AnyObject = msg_send![dict,objectForKey:kCGWindowBounds];
+            let mut r = CGRect::default();
+            if bounds.is_null() || !CGRectMakeWithDictionaryRepresentation(bounds.cast(), &mut r) {
+                continue;
+            }
+            let [x, y, w, h] = rect(r);
+            if w > 0 && h > 0 {
+                result.push(WindowHit {
+                    frame: (x, y, x + w, y + h),
+                    hwnd: id as usize,
+                    pid,
+                });
+            }
+        }
+    }
+    result
+}
+
+pub(super) fn focused() -> Option<[i32; 4]> {
+    let (x, y, r, b) = top_level_frames()
+        .into_iter()
+        .find(|f| f.pid != std::process::id())?
+        .frame;
+    Some([x, y, r - x, b - y])
+}
+
+pub(super) fn element_frames(hit: WindowHit, at: (i32, i32)) -> Vec<WindowFrame> {
+    use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
+    use objc2_core_foundation::{CFString, ConcreteType};
+    fn attr<T: ConcreteType>(n: &AXUIElement, k: &str) -> Option<CFRetained<T>> {
+        let mut p = ptr::null();
+        // SAFETY: Copy methods return retained objects. Verify exact type.
+        unsafe {
+            if n.copy_attribute_value(&CFString::from_str(k), NonNull::from(&mut p))
+                != AXError::Success
+            {
+                return None;
+            }
+            CFRetained::from_raw(NonNull::new(p.cast_mut())?)
+                .downcast::<T>()
+                .ok()
+        }
+    }
+    if hit.pid == 0 || hit.pid == std::process::id() {
+        return vec![];
+    }
+    let mut frames = vec![];
+    // Query the owner of the frozen window directly, never the selector.
+    unsafe {
+        let app = AXUIElement::new_application(hit.pid as i32);
+        app.set_messaging_timeout(0.08);
+        let mut item = ptr::null();
+        if app.copy_element_at_position(at.0 as f32, at.1 as f32, NonNull::from(&mut item))
+            != AXError::Success
+        {
+            return vec![];
+        }
+        let Some(p) = NonNull::new(item.cast_mut()) else {
+            return vec![];
+        };
+        let mut node = CFRetained::from_raw(p);
+        for _ in 0..16 {
+            node.set_messaging_timeout(0.08);
+            let mut pos = CGPoint::default();
+            let mut size = CGSize::default();
+            if let (Some(origin), Some(dim)) = (
+                attr::<AXValue>(&node, "AXPosition"),
+                attr::<AXValue>(&node, "AXSize"),
+            ) && origin.value(AXValueType::CGPoint, NonNull::from(&mut pos).cast())
+                && dim.value(AXValueType::CGSize, NonNull::from(&mut size).cast())
+            {
+                let [x, y, w, h] = rect(CGRect::new(pos, size));
+                frames.push((x, y, x.saturating_add(w), y.saturating_add(h)));
+            }
+            let Some(parent) = attr::<AXUIElement>(&node, "AXParent") else {
+                break;
+            };
+            node = parent;
+        }
+    }
+    frames.reverse();
+    frames
+}
+
+static EXCLUDED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+pub(in crate::desktop) fn exclude_overlay(handle: usize) -> bool {
+    if handle == 0 || objc2::MainThreadMarker::new().is_none() {
+        return false;
+    }
+    // SAFETY: the app supplies a live NSWindow from the current CPUI frame.
+    let id: isize = unsafe { msg_send![&*(handle as *const AnyObject), windowNumber] };
+    let Ok(id) = u32::try_from(id) else {
+        return false;
+    };
+    if id == 0 {
+        return false;
+    }
+    let mut list = EXCLUDED.lock().unwrap_or_else(|e| e.into_inner());
+    if !list.contains(&id) {
+        if list.len() >= 256 {
+            list.remove(0);
+        }
+        list.push(id);
+    }
+    true
+}
+
+fn render(image: &CFType, [w, h]: [i32; 2]) -> Result<RgbaImage> {
+    let mut buffer = RgbaImage::new(w as u32, h as u32);
+    // SAFETY: context and its color space are dropped before the backing
+    // vec is returned. Premultiplied RGBA in big-endian component order.
+    unsafe {
+        let cs = CFRetained::from_raw(
+            NonNull::new(CGColorSpaceCreateWithName(kCGColorSpaceSRGB)).context("截图格式无效")?,
+        );
+        let context = CFRetained::from_raw(
+            NonNull::new(CGBitmapContextCreate(
+                buffer.as_mut_ptr().cast(),
+                w as usize,
+                h as usize,
+                8,
+                w as usize * 4,
+                &cs,
+                0x4001,
+            ))
+            .context("截图尺寸无效")?,
+        );
+        CGContextDrawImage(&context, cgrect([0, 0, w, h]), image);
+    }
+    Ok(buffer)
+}
+
+pub(in crate::desktop) fn cursor_image() -> Option<(i32, i32, RgbaImage)> {
+    use objc2_core_graphics::CGEvent;
+    let event = CGEvent::new(None)?;
+    let pos = CGEvent::location(Some(&event));
+    autoreleasepool(|_| unsafe {
+        // NSCursor exposes the system-wide pointer independently of which
+        // process owns the frontmost window. NSImage returns a borrowed image.
+        let cursor: Option<Retained<AnyObject>> = msg_send![class!(NSCursor), currentSystemCursor];
+        let cursor = cursor?;
+        let hot: CGPoint = msg_send![&*cursor, hotSpot];
+        let image: Retained<AnyObject> = msg_send![&*cursor, image];
+        let size: CGSize = msg_send![&*image, size];
+        let [w, h] = [size.width.round() as i32, size.height.round() as i32];
+        if !(1..=1024).contains(&w) || !(1..=1024).contains(&h) {
+            return None;
+        }
+        let src: *const c_void = msg_send![&*image,CGImageForProposedRect:ptr::null_mut::<CGRect>(), context:ptr::null::<AnyObject>(), hints:ptr::null::<AnyObject>()];
+        let mut pixels = render(src.cast::<CFType>().as_ref()?, [w, h]).ok()?;
+        for p in pixels.pixels_mut() {
+            let alpha = u32::from(p[3]);
+            if alpha != 0 && alpha != 255 {
+                for c in &mut p.0[..3] {
+                    *c = (u32::from(*c) * 255 / alpha).min(255) as u8;
+                }
+            }
+        }
+        Some((
+            (pos.x - hot.x).round() as i32,
+            (pos.y - hot.y).round() as i32,
+            pixels,
+        ))
+    })
+}
+
+// SCShareableContent is an immutable snapshot that Apple explicitly allows
+// transferring across queues. Ownership moves once, from completion to worker.
+struct Content(Retained<AnyObject>);
+unsafe impl Send for Content {}
+struct Part {
+    rect: [i32; 4],
+    filter: Retained<AnyObject>,
+    config: Retained<AnyObject>,
+}
+
+fn parts(area: [i32; 4]) -> Result<Vec<Part>> {
+    use block2::RcBlock;
+    use objc2::rc::Allocated;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let callback = RcBlock::new(move |content: *mut AnyObject, _err: *mut AnyObject| {
+        // The block may outlive the caller on timeout. Retain the snapshot
+        // before ScreenCaptureKit releases its borrowed callback parameters.
+        let _ = tx.send(unsafe { Retained::retain(content) }.map(Content));
+    });
+    unsafe {
+        let _: () = msg_send![&SHAREABLE_CONTENT,getShareableContentExcludingDesktopWindows:false, onScreenWindowsOnly:true, completionHandler:&*callback];
+    }
+    let source = rx
+        .recv_timeout(std::time::Duration::from_secs(5))?
+        .context("请在系统设置中允许 Xoop 录制屏幕")?
+        .0;
+    let ids = EXCLUDED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut pieces = vec![];
+    // SAFETY: below objects are the documented SCShareableContent arrays.
+    // The filter retains the display and windows after the snapshot drops.
+    unsafe {
+        let windows: Retained<NSArray<AnyObject>> = msg_send![&*source, windows];
+        let omit: Vec<_> = windows
+            .to_vec()
+            .into_iter()
+            .filter(|w| {
+                let id: u32 = msg_send![&**w, windowID];
+                if !ids.contains(&id) {
+                    return false;
+                }
+                let owner: Option<Retained<AnyObject>> = msg_send![&**w, owningApplication];
+                owner.is_some_and(|p| {
+                    let pid: i32 = msg_send![&*p, processID];
+                    pid as u32 == std::process::id()
+                })
+            })
+            .collect();
+        let omitted = NSArray::from_retained_slice(&omit);
+        let displays: Retained<NSArray<AnyObject>> = msg_send![&*source, displays];
+        for display in displays.to_vec() {
+            let frame: CGRect = msg_send![&*display, frame];
+            let bounds = rect(frame);
+            let Some(rect @ [x, y, w, h]) = intersect_rect(area, bounds) else {
+                continue;
+            };
+            let alloc: Allocated<AnyObject> = msg_send![class!(SCContentFilter), alloc];
+            let filter: Retained<AnyObject> =
+                msg_send![alloc,initWithDisplay:&*display, excludingWindows:&*omitted];
+            let config: Retained<AnyObject> = msg_send![class!(SCStreamConfiguration), new];
+            let _: () = msg_send![&*config,setSourceRect:cgrect([x-bounds[0],y-bounds[1],w,h])];
+            let _: () = msg_send![&*config,setWidth:w as usize];
+            let _: () = msg_send![&*config,setHeight:h as usize];
+            let _: () = msg_send![&*config,setShowsCursor:false];
+            pieces.push(Part {
+                rect,
+                filter,
+                config,
+            });
+        }
+    }
+    ensure!(!pieces.is_empty(), "截图区域大小无效");
+    Ok(pieces)
+}
+
+pub(super) struct Reader {
+    area: [i32; 4],
+    parts: Vec<Part>,
+}
+impl Reader {
+    pub(super) fn new(area: [i32; 4]) -> Result<Self> {
+        ensure!(
+            CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess(),
+            "请在系统设置中允许 Xoop 录制屏幕"
+        );
+        let parts = if AnyClass::get(c"SCScreenshotManager").is_some() {
+            autoreleasepool(|_| parts(area))?
+        } else {
+            vec![]
+        };
+        Ok(Self { area, parts })
+    }
+    pub(super) fn frame(&mut self) -> Result<RgbaImage> {
+        let [left, top, w, h] = self.area;
+        let Some(manager) = AnyClass::get(c"SCScreenshotManager") else {
+            // macOS 13 predates SCScreenshotManager. Resolve the legacy API
+            // only on that OS, avoiding a required import on newer releases.
+            use objc2_core_foundation::CFArray;
+            use objc2_core_graphics::{CGWindowImageOption, CGWindowListCreate};
+            type Capture =
+                unsafe extern "C" fn(CGRect, &CFArray, CGWindowImageOption) -> *mut CFType;
+            let list = CGWindowListCreate(CGWindowListOption::OptionOnScreenOnly, 0)
+                .context("无法读取屏幕上的窗口")?;
+            let excluded = EXCLUDED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            // SAFETY: CGWindowListCreate stores the window numbers in
+            // pointer-sized slots. Null callbacks preserve these raw IDs
+            // without treating the entries as reference-counted objects.
+            unsafe {
+                let mut ids: Vec<_> = (0..list.count())
+                    .map(|index| list.value_at_index(index))
+                    .filter(|&id| !excluded.contains(&(id as usize as u32)))
+                    .collect();
+                let visible = CFArray::new(None, ids.as_mut_ptr(), ids.len() as isize, ptr::null())
+                    .context("无法读取屏幕上的窗口")?;
+                let ptr = libc::dlsym(
+                    libc::RTLD_DEFAULT,
+                    c"CGWindowListCreateImageFromArray".as_ptr(),
+                );
+                ensure!(!ptr.is_null(), "无法启动屏幕捕捉");
+                let capture: Capture = std::mem::transmute(ptr);
+                let image = CFRetained::from_raw(
+                    NonNull::new(capture(
+                        cgrect(self.area),
+                        &visible,
+                        CGWindowImageOption::NominalResolution,
+                    ))
+                    .context("截图失败")?,
+                );
+                return render(&image, [w, h]);
+            }
+        };
+        autoreleasepool(|_| {
+            let (send, recv) = std::sync::mpsc::channel();
+            for part in &self.parts {
+                let tx = send.clone();
+                let [x, y, cw, ch] = part.rect;
+                let done =
+                    block2::RcBlock::new(move |image: *const c_void, _error: *mut AnyObject| {
+                        // Render within the callback while the CGImage is valid.
+                        let pixels = unsafe { image.cast::<CFType>().as_ref() }
+                            .context("截图失败")
+                            .and_then(|i| render(i, [cw, ch]));
+                        let _ = tx.send((x, y, pixels));
+                    });
+                unsafe {
+                    let _: () = msg_send![manager,captureImageWithFilter:&*part.filter, configuration:&*part.config, completionHandler:&*done];
+                }
+            }
+            drop(send);
+            let mut image = None;
+            for _ in &self.parts {
+                let (x, y, data) = recv.recv_timeout(std::time::Duration::from_secs(4))?;
+                let data = data?;
+                if self.parts.len() == 1 && data.dimensions() == (w as u32, h as u32) {
+                    return Ok(data);
+                }
+                let canvas = image.get_or_insert_with(|| RgbaImage::new(w as u32, h as u32));
+                image::imageops::replace(canvas, &data, (x - left).into(), (y - top).into());
+            }
+            image.context("截图失败")
+        })
+    }
+}
+
+pub(super) fn recognize(gray: &image::GrayImage) -> Result<Vec<(String, [f32; 4])>> {
+    use image::ImageEncoder;
+    use objc2::rc::Allocated;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png).write_image(
+        gray.as_raw(),
+        gray.width(),
+        gray.height(),
+        image::ExtendedColorType::L8,
+    )?;
+    // SAFETY: Vision requests are synchronous and all Objective-C objects
+    // are retained until the text and normalized bounds are copied.
+    autoreleasepool(|_| unsafe {
+        let data = NSData::with_bytes(&png);
+        let config: Retained<AnyObject> = msg_send![class!(NSDictionary), new];
+        let alloc: Allocated<AnyObject> = msg_send![&VISION_HANDLER, alloc];
+        let handler: Retained<AnyObject> = msg_send![alloc,initWithData:&*data, options:&*config];
+        let request: Retained<AnyObject> = msg_send![class!(VNRecognizeTextRequest), new];
+        let _: () = msg_send![&*request,setAutomaticallyDetectsLanguage:true];
+        let _: () = msg_send![&*request,setUsesLanguageCorrection:true];
+        let requests = NSArray::from_slice(&[&*request]);
+        let ok: bool = msg_send![&*handler,performRequests:&*requests, error:ptr::null_mut::<*mut AnyObject>()];
+        ensure!(ok, "文字识别失败");
+        let mut lines = Vec::new();
+        let found: Option<Retained<NSArray<AnyObject>>> = msg_send![&*request, results];
+        if let Some(found) = found {
+            for obs in found.to_vec() {
+                let top: Retained<NSArray<AnyObject>> = msg_send![&*obs,topCandidates:1usize];
+                let Some(candidate) = top.firstObject() else {
+                    continue;
+                };
+                let text: Retained<NSString> = msg_send![&*candidate, string];
+                let frame: CGRect = msg_send![&*obs, boundingBox];
+                let (w, h) = (gray.width() as f64, gray.height() as f64);
+                let [l, t, r, b] = [
+                    frame.origin.x * w,
+                    (1. - frame.origin.y - frame.size.height) * h,
+                    (frame.origin.x + frame.size.width) * w,
+                    (1. - frame.origin.y) * h,
+                ]
+                .map(|v| v as f32);
+                lines.push((text.to_string(), [l, t, r, b]));
+            }
+        }
+        Ok(lines)
+    })
+}

@@ -10,13 +10,15 @@ use std::{
 fn check_elf(mut file: impl Read) -> Result<()> {
     let mut header = [0; 20];
     file.read_exact(&mut header).context("ELF 文件头不完整")?;
-    let machine = match std::env::consts::ARCH {
-        "x86_64" => 62,
-        "aarch64" => 183,
+    let (class, machine) = match std::env::consts::ARCH {
+        "x86" => (1, 3),
+        "x86_64" => (2, 62),
+        "aarch64" => (2, 183),
         _ => anyhow::bail!("不支持当前 Linux 架构的自动更新"),
     };
     ensure!(
-        &header[..7] == b"\x7fELF\x02\x01\x01"
+        &header[..4] == b"\x7fELF"
+            && header[4..7] == [class, 1, 1]
             && matches!(u16::from_le_bytes([header[16], header[17]]), 2 | 3)
             && u16::from_le_bytes([header[18], header[19]]) == machine,
         "更新包不是适用于当前处理器的 Linux 程序"
@@ -133,13 +135,19 @@ mod tests {
         let mut header = [0; 20];
         header[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
         header[16] = 3;
-        header[18] = if cfg!(target_arch = "aarch64") {
-            183
-        } else {
-            62
+        header[18] = match std::env::consts::ARCH {
+            "x86" => {
+                header[4] = 1;
+                3
+            }
+            "aarch64" => 183,
+            _ => 62,
         };
         assert!(check_elf(&header[..]).is_ok());
         assert!(check_elf(&header[..19]).is_err());
+        let mut wrong_width = header;
+        wrong_width[4] = 3 - header[4];
+        assert!(check_elf(&wrong_width[..]).is_err());
         for offset in [0, 4, 5, 16, 18] {
             let mut invalid = header;
             invalid[offset] = 0;

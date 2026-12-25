@@ -24,16 +24,17 @@ fn check_pe(mut file: impl Read + Seek) -> Result<()> {
     file.seek(SeekFrom::Start(offset.into()))?;
     let mut pe = [0; 26];
     file.read_exact(&mut pe).context("PE 文件头不完整")?;
-    let machine = match std::env::consts::ARCH {
-        "x86_64" => 0x8664,
-        "aarch64" => 0xaa64,
+    let (machine, magic) = match std::env::consts::ARCH {
+        "x86" => (0x014c, 0x10b),
+        "x86_64" => (0x8664, 0x20b),
+        "aarch64" => (0xaa64, 0x20b),
         _ => bail!("不支持当前 Windows 架构的自动更新"),
     };
     ensure!(
         &pe[..4] == b"PE\0\0"
             && u16::from_le_bytes([pe[4], pe[5]]) == machine
             && u16::from_le_bytes([pe[22], pe[23]]) & 0x2002 == 2 // executable, not DLL
-            && u16::from_le_bytes([pe[24], pe[25]]) == 0x20b,
+            && u16::from_le_bytes([pe[24], pe[25]]) == magic,
         "更新包不是适用于当前处理器的 Windows 程序"
     );
     Ok(())
@@ -195,16 +196,16 @@ mod tests {
         bytes[..2].copy_from_slice(b"MZ");
         bytes[60] = 64;
         bytes[64..68].copy_from_slice(b"PE\0\0");
-        let machine = if cfg!(target_arch = "aarch64") {
-            0xaa64u16
-        } else {
-            0x8664
+        let (machine, magic): (u16, u16) = match std::env::consts::ARCH {
+            "aarch64" => (0xaa64, 0x20b),
+            "x86" => (0x014c, 0x10b),
+            _ => (0x8664, 0x20b),
         };
         bytes[68..70].copy_from_slice(&machine.to_le_bytes());
         bytes[86] = 2;
-        bytes[88..].copy_from_slice(&0x20bu16.to_le_bytes());
+        bytes[88..].copy_from_slice(&magic.to_le_bytes());
         assert!(check_pe(Cursor::new(bytes)).is_ok());
-        for offset in [0, 60, 64, 68, 86, 88] {
+        for offset in [0, 60, 64, 68, 86, 88, 89] {
             let mut invalid = bytes;
             invalid[offset] = 0;
             assert!(check_pe(Cursor::new(invalid)).is_err());

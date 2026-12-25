@@ -68,6 +68,10 @@ pub(crate) struct Presenter {
     /// The system refused a flip-model swap chain, so softbuffer presents instead.
     #[cfg(windows)]
     dxgi_failed: bool,
+    /// Independent of the last present. A layered window may never set `presented`,
+    /// and a hidden window can still receive resize events.
+    #[cfg(windows)]
+    release_hidden_at: Option<Instant>,
     /// Presents Wayland frames through `wl_shm` buffers instead of `softbuffer`.
     #[cfg(target_os = "linux")]
     wayland: Option<WaylandShm>,
@@ -85,7 +89,9 @@ impl Presenter {
         let wayland = matches!(raw, Ok(RawWindowHandle::Wayland(_)));
         let x11 = matches!(raw, Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)));
         let context = softbuffer::Context::new(window.clone()).map_err(|e| e.to_string())?;
-        let surface = if cfg!(target_os = "linux") && wayland {
+        // A Win32 surface allocates a full-size GDI bitmap on resize. Create it
+        // only if presentation actually falls back to GDI in frame().
+        let surface = if cfg!(windows) || (cfg!(target_os = "linux") && wayland) {
             None
         } else {
             Some(softbuffer::Surface::new(&context, window.clone()).map_err(|e| e.to_string())?)
@@ -108,6 +114,8 @@ impl Presenter {
             dxgi: None,
             #[cfg(windows)]
             dxgi_failed: false,
+            #[cfg(windows)]
+            release_hidden_at: None,
             #[cfg(target_os = "linux")]
             wayland: None,
             #[cfg(target_os = "linux")]
@@ -228,7 +236,9 @@ impl Presenter {
             else {
                 return true;
             };
-            let _ = surface.resize(nonzero(self.width), nonzero(self.height));
+            if surface.resize(nonzero(self.width), nonzero(self.height)).is_err() {
+                return true;
+            }
             self.surface = Some(surface);
             #[cfg(target_os = "linux")]
             if let Some(wire) = &mut self.wire {
@@ -276,6 +286,10 @@ impl Presenter {
 
     /// When to release the idle buffer; `None` if released, never presented or not releasable.
     pub(crate) fn purgeable_at(&self) -> Option<Instant> {
+        #[cfg(windows)]
+        if self.release_hidden_at.is_some() {
+            return self.release_hidden_at;
+        }
         // Keep the decorated settings window's device across focus changes.
         // Releasing the opaque fallback here would recreate D3D11 on the
         // first click after two idle seconds. Acrylic also needs its visual.
@@ -295,7 +309,16 @@ impl Presenter {
         if self.purgeable_at().is_some_and(|at| Instant::now() >= at) {
             self.surface = None;
             #[cfg(windows)]
-            {
+            if self.release_hidden_at.take().is_some() {
+                // Keep the HWND, D3D device, swap chain and Acrylic visual.
+                // Neither backend may reuse dirty rectangles on its next frame.
+                if let Some(dxgi) = &mut self.dxgi {
+                    dxgi.discard_frame();
+                }
+                if let Some(layered) = &mut self.layered {
+                    layered.discard_frame();
+                }
+            } else {
                 self.dxgi = None;
             }
             self.presented = None;
@@ -381,8 +404,15 @@ impl Presenter {
         }
     }
 
-    /// Nothing to do; [`Self::make_idle_purgeable`] releases idle buffers.
+    /// A quick hide/show can reuse its buffers. CPUI still polls a hidden
+    /// renderer's deadline even when no further frame is requested.
     pub(crate) fn set_occluded(&mut self, _occluded: bool) -> bool {
+        #[cfg(windows)]
+        if !_occluded {
+            self.release_hidden_at = None;
+        } else if self.layered.is_some() || self.dxgi.is_some() || self.surface.is_some() {
+            self.release_hidden_at.get_or_insert_with(|| Instant::now() + RELEASE_IDLE);
+        }
         false
     }
 }

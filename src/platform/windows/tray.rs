@@ -2,7 +2,10 @@
 use super::*;
 use crate::i18n::tr;
 use raw_window_handle::HasWindowHandle;
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+};
 #[cfg(test)]
 use tests::notify;
 #[cfg(not(test))]
@@ -36,27 +39,79 @@ pub enum TrayEvent {
     Show,
     Hide,
     Quit,
+    Desktop,
+    Hotkeys,
+    Rack,
+    Clipboard((usize, usize)),
+    Tool(crate::desktop::Action),
 }
 
-// The settings HWND and CPUI's update run on the same thread. Keep only the
-// final visibility transition and never let a later message overwrite Quit.
+// The HWND and CPUI run on the same thread. Reserve one extra slot for a
+// native visibility change even when a burst of commands fills the queue.
+const MAX_PENDING: usize = 32;
 thread_local! {
-    static PENDING: Cell<Option<TrayEvent>> = const { Cell::new(None) };
+    static TOOLS: Cell<crate::desktop::ToolsConfig> = Cell::new(Default::default());
+    static PENDING: RefCell<VecDeque<TrayEvent>> = const { RefCell::new(VecDeque::new()) };
     static WAKE: RefCell<Option<cpui::Waker>> = const { RefCell::new(None) };
     static LOGIN_OWNER: Cell<HWND> = const { Cell::new(null_mut()) };
+    // Both the native subclass and CPUI run on the settings window's thread.
+    static CAPTURE_ACTIVE: Cell<bool> = const { Cell::new(false) };
 }
 
 fn emit(event: TrayEvent) {
-    if PENDING.get() == Some(TrayEvent::Quit) || PENDING.get() == Some(event) {
-        return;
-    }
-    PENDING.set(Some(event));
-    if let Some(waker) = WAKE.with_borrow(Clone::clone) {
+    use TrayEvent::{Hide, Quit, Show};
+    let wake = PENDING.with_borrow_mut(|pending| {
+        if pending.front() == Some(&Quit) {
+            return false;
+        }
+        let wake = pending.is_empty();
+        match event {
+            Quit => pending.clear(),
+            Show | Hide => {
+                if matches!(pending.back(), Some(Show | Hide)) {
+                    pending.pop_back();
+                }
+            }
+            _ if pending.len() >= MAX_PENDING => return false,
+            _ => {}
+        }
+        pending.push_back(event);
+        wake
+    });
+    if wake && let Some(waker) = WAKE.with_borrow(Clone::clone) {
         waker.wake();
     }
 }
 
 impl Tray {
+    /// Deliver non-modal feedback without creating or activating a CPUI window.
+    pub(crate) fn tool_notice(owner: usize, message: &str) {
+        use windows_sys::Win32::UI::Shell::{NIF_INFO, NIIF_INFO, NIIF_NOSOUND};
+        let mut item = data(owner as HWND);
+        item.uFlags = NIF_INFO;
+        item.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+        item.szInfoTitle = tray_text("Xoop");
+        item.szInfo = tray_text(message);
+        if owner == 0 || unsafe { notify(NIM_MODIFY, &item) } == 0 {
+            eprintln!("Xoop · {message}");
+        }
+    }
+
+    pub(crate) fn set_capture_active(active: bool) {
+        CAPTURE_ACTIVE.set(active);
+    }
+
+    pub(crate) fn capture_active() -> bool {
+        CAPTURE_ACTIVE.get()
+    }
+
+    pub fn owner(&self) -> usize {
+        self.hwnd as usize
+    }
+    pub fn tools(config: crate::desktop::ToolsConfig) {
+        TOOLS.set(config);
+    }
+
     /// CPUI does not run the first UI frame of an initially hidden window.
     /// Own the tray from an invisible top-level window until settings opens.
     /// A message-only HWND would miss Explorer's TaskbarCreated broadcast.
@@ -104,8 +159,28 @@ impl Tray {
         Self::attach(handle.hwnd.get() as HWND, ui.waker())
     }
 
-    pub fn take_event() -> Option<TrayEvent> {
-        PENDING.take()
+    pub fn take_events() -> Vec<TrayEvent> {
+        // CPUI applies window requests *after* update. Let a close or reopen
+        // take effect before a following capture, and never batch two settings
+        // toggles against the same visibility. Desktop::queue holds eight tools.
+        use crate::desktop::Action;
+        let (events, more) = PENDING.with_borrow_mut(|pending| {
+            if pending.is_empty() {
+                return (Vec::new(), false);
+            }
+            let count = pending
+                .iter()
+                .take(8)
+                .take_while(|e| matches!(e, TrayEvent::Tool(a) if *a != Action::Settings))
+                .count()
+                .max(1);
+            let events = pending.drain(..count).collect();
+            (events, !pending.is_empty())
+        });
+        if more && let Some(waker) = WAKE.with_borrow(Clone::clone) {
+            waker.wake();
+        }
+        events
     }
 
     fn attach(hwnd: HWND, wake: cpui::Waker) -> Result<Self> {
@@ -154,6 +229,26 @@ impl Drop for Tray {
     }
 }
 
+// NOTIFYICONDATAW is packed on i686. Populate the buffer in aligned storage
+// and assign it by value, reserving room for the terminating NUL.
+fn tray_text<const N: usize>(text: &str) -> [u16; N] {
+    let mut buffer = [0; N];
+    let mut len = 0;
+    for c in text.chars() {
+        if len + c.len_utf16() >= N {
+            break;
+        }
+        len += c.encode_utf16(&mut buffer[len..]).len();
+    }
+    buffer
+}
+
+#[test]
+fn tray_text_keeps_complete_surrogate_pairs_and_terminator() {
+    assert_eq!(tray_text::<4>("A🚀B"), [65, 0xd83d, 0xde80, 0]);
+    assert_eq!(tray_text::<3>("A🚀B"), [65, 0, 0]);
+}
+
 fn data(hwnd: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -167,10 +262,10 @@ fn remove(hwnd: HWND) {
     unsafe {
         if RemoveWindowSubclass(hwnd, Some(subclass), ID as usize) != 0 {
             WAKE.set(None);
-            // Opening settings replaces the login owner. A Quit received
-            // between the show request and that first frame still applies.
-            if LOGIN_OWNER.get() != hwnd || PENDING.get() != Some(TrayEvent::Quit) {
-                PENDING.set(None);
+            // Opening settings replaces the login owner. Its queued commands
+            // still belong to this CPUI thread after the HWND handoff.
+            if LOGIN_OWNER.get() != hwnd {
+                PENDING.with_borrow_mut(VecDeque::clear);
             }
             notify(NIM_DELETE, &data(hwnd));
         }
@@ -191,9 +286,7 @@ fn ensure_icon(hwnd: HWND) -> bool {
         item.uCallbackMessage = TRAY_EVENT;
         // Shell_NotifyIconW copies the icon synchronously.
         item.hIcon = icon.0;
-        for (dst, src) in item.szTip.iter_mut().zip("Xoop".encode_utf16()) {
-            *dst = src;
-        }
+        item.szTip = tray_text("Xoop");
         notify(NIM_MODIFY, &item) != 0 || notify(NIM_ADD, &item) != 0
     }
 }
@@ -206,6 +299,9 @@ fn hide(hwnd: HWND) {
 }
 
 fn restore(hwnd: HWND) {
+    if Tray::capture_active() {
+        return;
+    }
     if LOGIN_OWNER.get() == hwnd {
         emit(TrayEvent::Show);
         return;
@@ -240,6 +336,42 @@ fn tray_menu() -> HMENU {
             },
         );
         AppendMenuW(menu, MF_STRING, 1, localized_wide("打开设置").as_ptr());
+        let config = TOOLS.get();
+        if config.capture_enabled {
+            let tools = CreatePopupMenu();
+            if !tools.is_null() {
+                for (idx, &(action, label)) in crate::desktop::ACTIONS.iter().enumerate() {
+                    if config.allows(action) {
+                        let key = crate::desktop::HOTKEYS
+                            .iter()
+                            .position(|(id, _)| *id == action)
+                            .and_then(|i| config.hotkeys[i]);
+                        let mut text = tr(label).replace('&', "&&");
+                        if let Some(key) = key {
+                            text.push('\t');
+                            text.push_str(&key.label());
+                        }
+                        let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+                        AppendMenuW(tools, MF_STRING, 100 + idx, text.as_ptr());
+                    }
+                }
+                AppendMenuW(tools, MF_SEPARATOR, 0, null());
+                AppendMenuW(tools, MF_STRING, 3, localized_wide("截图设置").as_ptr());
+                AppendMenuW(tools, MF_STRING, 4, localized_wide("全局热键").as_ptr());
+                AppendMenuW(tools, MF_STRING, 5, localized_wide("晾衣架").as_ptr());
+                if AppendMenuW(
+                    menu,
+                    MF_POPUP,
+                    tools as usize,
+                    localized_wide("截图").as_ptr(),
+                ) == 0
+                {
+                    DestroyMenu(tools);
+                }
+            }
+        } else {
+            AppendMenuW(menu, MF_STRING, 3, localized_wide("桌面工具").as_ptr());
+        }
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(menu, MF_STRING, 2, localized_wide("退出 Xoop").as_ptr());
         menu
@@ -253,6 +385,13 @@ fn menu(hwnd: HWND) {
         restore(hwnd);
         return;
     }
+    // The native menu needs a foreground owner. Save the original editor
+    // before the tray can take focus, and only for an enabled clipboard.
+    let target = if TOOLS.get().allows(crate::desktop::Action::Clipboard) {
+        crate::desktop::clipboard_target()
+    } else {
+        (0, 0)
+    };
     unsafe {
         SetForegroundWindow(hwnd);
         let command = TrackPopupMenu(
@@ -266,15 +405,43 @@ fn menu(hwnd: HWND) {
         );
         DestroyMenu(menu);
         PostMessageW(hwnd, WM_NULL, 0, 0);
-        menu_command(hwnd, command);
+        let target = menu_target(hwnd as usize, GetForegroundWindow() as usize, target);
+        menu_command(hwnd, command, target);
     }
 }
 
-fn menu_command(hwnd: HWND, command: i32) {
+fn menu_target(owner: usize, foreground: usize, target: (usize, usize)) -> (usize, usize) {
+    // A canceled focus transfer may leave the original editor active. Never
+    // redirect a pending paste to another app that took over during the menu.
+    if foreground != 0 && (foreground == owner || foreground == target.0) {
+        target
+    } else {
+        (0, 0)
+    }
+}
+
+fn menu_command(hwnd: HWND, command: i32, target: (usize, usize)) {
     match command {
         1 => restore(hwnd),
         // winit owns the message loop. Ask CPUI to quit from its next update.
         2 => emit(TrayEvent::Quit),
+        3..=5 => {
+            restore(hwnd);
+            emit(match command {
+                4 => TrayEvent::Hotkeys,
+                5 => TrayEvent::Rack,
+                _ => TrayEvent::Desktop,
+            });
+        }
+        n if n >= 100 => {
+            if let Some(&(action, _)) = crate::desktop::ACTIONS.get((n - 100) as usize) {
+                if action == crate::desktop::Action::Clipboard {
+                    emit(TrayEvent::Clipboard(target));
+                } else {
+                    emit(TrayEvent::Tool(action));
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -291,6 +458,18 @@ unsafe extern "system" fn subclass(
     // normal size, activation, destruction and icon ownership to CPUI.
     unsafe {
         match msg {
+            WM_WINDOWPOSCHANGING if Tray::capture_active() && l != 0 => {
+                // Reentrant visibility requests can bypass the tray, including
+                // a queued first CPUI frame. Never suppress a hide or a resize.
+                let position = &mut *(l as *mut WINDOWPOS);
+                position.flags &= !SWP_SHOWWINDOW;
+            }
+            WM_HOTKEY => {
+                if let Some(action) = crate::desktop::hotkey(w) {
+                    emit(TrayEvent::Tool(action));
+                    return 0;
+                }
+            }
             WM_CLOSE | WM_SYSCOMMAND if msg == WM_CLOSE || w as u32 & 0xfff0 == SC_MINIMIZE => {
                 // Never hide the only way back into Xoop if Explorer is absent.
                 if ensure_icon(hwnd) {
@@ -322,13 +501,8 @@ unsafe extern "system" fn subclass(
                 return 0;
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE | WM_THEMECHANGED | WM_SETTINGCHANGE => {
-                // Let CPUI handle the suggested window bounds before reading its DPI.
+                // The window icon subclass handles DPI for all Xoop windows.
                 let result = DefSubclassProc(hwnd, msg, w, l);
-                if msg == WM_DPICHANGED
-                    && let Err(e) = icon::rescale(hwnd)
-                {
-                    eprintln!("无法更新窗口图标尺寸 • {e:#}");
-                }
                 ensure_icon(hwnd);
                 return result;
             }
@@ -387,8 +561,69 @@ mod tests {
     }
 
     #[test]
+    fn only_adjacent_visibility_events_coalesce() {
+        use crate::desktop::Action::{Capture, Settings, Translate};
+        use TrayEvent::{Hide, Hotkeys, Show, Tool};
+        for event in [
+            Show,
+            Hide,
+            Hide,
+            Tool(Capture),
+            Tool(Capture),
+            Tool(Translate),
+            Hide,
+            Show,
+            Hotkeys,
+            Tool(Settings),
+            Tool(Settings),
+        ] {
+            emit(event);
+        }
+        assert_eq!(Tray::take_events(), [Hide]);
+        assert_eq!(
+            Tray::take_events(),
+            [Tool(Capture), Tool(Capture), Tool(Translate)]
+        );
+        assert_eq!(Tray::take_events(), [Show]);
+        assert_eq!(Tray::take_events(), [Hotkeys]);
+        assert_eq!(Tray::take_events(), [Tool(Settings)]);
+        assert_eq!(Tray::take_events(), [Tool(Settings)]);
+        assert!(Tray::take_events().is_empty());
+    }
+
+    #[test]
+    fn bursts_are_bounded_and_quit_preempts_even_a_full_queue() {
+        use crate::desktop::Action::{Capture, Translate};
+        use TrayEvent::{Hide, Quit, Show, Tool};
+        for _ in 0..MAX_PENDING {
+            emit(Tool(Capture));
+        }
+        emit(Tool(Translate));
+        emit(Show);
+        emit(Hide);
+        for _ in 0..MAX_PENDING / 8 {
+            assert_eq!(Tray::take_events(), [Tool(Capture); 8]);
+        }
+        assert_eq!(Tray::take_events(), [Hide]);
+        assert!(Tray::take_events().is_empty());
+        for _ in 0..MAX_PENDING {
+            emit(Tool(Capture));
+        }
+        emit(Quit);
+        emit(Show);
+        emit(Tool(Translate));
+        assert_eq!(Tray::take_events(), [Quit]);
+        assert!(Tray::take_events().is_empty());
+    }
+
+    #[test]
     fn tray_popup_has_no_check_column_and_keeps_native_commands() {
+        let previous = TOOLS.replace(crate::desktop::ToolsConfig {
+            capture_enabled: false,
+            ..Default::default()
+        });
         let menu = tray_menu();
+        Tray::tools(previous);
         assert!(!menu.is_null());
         let mut info = MENUINFO {
             cbSize: size_of::<MENUINFO>() as u32,
@@ -399,11 +634,75 @@ mod tests {
         unsafe {
             assert_ne!(GetMenuInfo(menu, &mut info), 0);
             assert_ne!(info.dwStyle & MNS_NOCHECK, 0);
-            assert_eq!(GetMenuItemCount(menu), 3);
+            assert_eq!(GetMenuItemCount(menu), 4);
             assert_eq!(GetMenuItemID(menu, 0), 1);
-            assert_eq!(GetMenuItemID(menu, 2), 2);
+            assert_eq!(GetMenuItemID(menu, 1), 3);
+            assert_eq!(GetMenuItemID(menu, 3), 2);
             DestroyMenu(menu);
         }
+    }
+
+    #[test]
+    fn clipboard_menu_preserves_only_the_pre_menu_target() {
+        let target = (11, 12);
+        assert_eq!(menu_target(31, 31, target), target);
+        assert_eq!(menu_target(31, 11, target), target);
+        assert_eq!(menu_target(31, 99, target), (0, 0));
+        assert_eq!(menu_target(31, 0, target), (0, 0));
+        assert_eq!(menu_target(31, 31, (0, 0)), (0, 0));
+    }
+
+    #[test]
+    fn clipboard_menu_and_commands_follow_the_history_switch() {
+        for history in [false, true] {
+            Tray::tools(crate::desktop::ToolsConfig {
+                capture_enabled: true,
+                history,
+                recall: !history,
+                ..Default::default()
+            });
+            let menu = tray_menu();
+            // SAFETY: this test owns the unshown popup and its submenu.
+            unsafe {
+                let sub = GetSubMenu(menu, 1);
+                assert!(!sub.is_null());
+                let count = GetMenuItemCount(sub);
+                assert_eq!(GetMenuItemID(sub, count - 3), 3);
+                assert_eq!(GetMenuItemID(sub, count - 2), 4);
+                assert_eq!(GetMenuItemID(sub, count - 1), 5);
+                let mut actions = Vec::new();
+                for index in 0..count - 4 {
+                    let id = GetMenuItemID(sub, index);
+                    menu_command(null_mut(), id as i32, (11, 12));
+                    let events = Tray::take_events();
+                    match events.as_slice() {
+                        [TrayEvent::Clipboard((11, 12))] => {
+                            actions.push(crate::desktop::Action::Clipboard)
+                        }
+                        [TrayEvent::Tool(action)]
+                            if *action != crate::desktop::Action::Clipboard =>
+                        {
+                            actions.push(*action)
+                        }
+                        _ => panic!("unmapped desktop tool"),
+                    }
+                }
+                assert_eq!(
+                    actions.contains(&crate::desktop::Action::Clipboard),
+                    history
+                );
+                assert_eq!(actions.contains(&crate::desktop::Action::Recall), !history);
+                assert_eq!(
+                    actions.len(),
+                    crate::desktop::ACTIONS
+                        .iter()
+                        .filter(|(action, _)| TOOLS.get().allows(*action))
+                        .count()
+                );
+                DestroyMenu(menu);
+            }
+        }
+        Tray::tools(Default::default());
     }
 
     #[test]
@@ -424,24 +723,24 @@ mod tests {
             EXPLORER.set(Some(false));
             SendMessageW(hwnd, created, 0, 0);
             assert_eq!(EXPLORER.get(), Some(true));
-            assert_eq!(Tray::take_event(), None);
+            assert!(Tray::take_events().is_empty());
             for (msg, w, l) in [
                 (REOPEN, 0, 0),
                 (TRAY_EVENT, ID as usize, WM_LBUTTONUP as LPARAM),
             ] {
                 SendMessageW(hwnd, msg, w, l);
-                assert_eq!(Tray::take_event(), Some(TrayEvent::Show));
+                assert_eq!(Tray::take_events(), [TrayEvent::Show]);
                 assert_eq!(IsWindowVisible(hwnd), 0);
             }
             EXPLORER.set(None);
             SendMessageW(hwnd, created, 0, 0);
-            assert_eq!(Tray::take_event(), Some(TrayEvent::Show));
+            assert_eq!(Tray::take_events(), [TrayEvent::Show]);
             assert_eq!(IsWindowVisible(hwnd), 0);
             EXPLORER.set(Some(true));
-            menu_command(hwnd, 2);
-            menu_command(hwnd, 1);
+            menu_command(hwnd, 2, (0, 0));
+            menu_command(hwnd, 1, (0, 0));
             drop(tray);
-            assert_eq!(Tray::take_event(), Some(TrayEvent::Quit));
+            assert_eq!(Tray::take_events(), [TrayEvent::Quit]);
             assert_eq!(IsWindow(hwnd), 0);
             assert!(LOGIN_OWNER.get().is_null());
             assert_eq!(EXPLORER.get(), Some(false));
@@ -487,8 +786,8 @@ mod tests {
             .unwrap();
             let expect = |event| {
                 assert_eq!(wakes.swap(0, Ordering::Relaxed), 1);
-                assert_eq!(Tray::take_event(), Some(event));
-                assert_eq!(Tray::take_event(), None);
+                assert_eq!(Tray::take_events(), [event]);
+                assert!(Tray::take_events().is_empty());
             };
             assert_eq!(EXPLORER.get(), Some(true));
             let updates = UPDATES.get();
@@ -529,6 +828,36 @@ mod tests {
                 }
             };
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            // The native close and both hotkeys can all arrive before CPUI
+            // runs one update. A follow-up wake must survive the hidden frame.
+            let capture = crate::desktop::Action::Capture;
+            let hotkey = (0..=u16::MAX as usize)
+                .find(|&id| crate::desktop::hotkey(id) == Some(capture))
+                .unwrap();
+            SendMessageW(hwnd, WM_CLOSE, 0, 0);
+            SendMessageW(hwnd, WM_HOTKEY, hotkey, 0);
+            SendMessageW(hwnd, WM_HOTKEY, hotkey, 0);
+            assert_eq!(wakes.swap(0, Ordering::Relaxed), 1);
+            assert_eq!(Tray::take_events(), [TrayEvent::Hide]);
+            assert_eq!(wakes.swap(0, Ordering::Relaxed), 1);
+            assert_eq!(Tray::take_events(), [TrayEvent::Tool(capture); 2]);
+            assert!(Tray::take_events().is_empty());
+            // Alt+V has no native popup and still takes its target at dispatch.
+            let clipboard = crate::desktop::Action::Clipboard;
+            let id = (0..=u16::MAX as usize)
+                .find(|&id| crate::desktop::hotkey(id) == Some(clipboard))
+                .unwrap();
+            SendMessageW(hwnd, WM_HOTKEY, id, 0);
+            expect(TrayEvent::Tool(clipboard));
+            assert_eq!(IsWindowVisible(hwnd), 0);
+            Tray::set_capture_active(true);
+            SendMessageW(hwnd, TRAY_EVENT, ID as usize, WM_LBUTTONUP as LPARAM);
+            SendMessageW(hwnd, REOPEN, 0, 0);
+            assert_eq!(IsWindowVisible(hwnd), 0);
+            assert!(Tray::take_events().is_empty());
+            Tray::set_capture_active(false);
+            SendMessageW(hwnd, TRAY_EVENT, ID as usize, WM_LBUTTONUP as LPARAM);
+            expect(TrayEvent::Show);
             for (msg, w) in [(WM_CLOSE, 0), (WM_SYSCOMMAND, SC_MINIMIZE)] {
                 SendMessageW(hwnd, msg, w as usize, 0);
                 assert_ne!(IsWindow(hwnd), 0);
@@ -539,7 +868,7 @@ mod tests {
                 expect(TrayEvent::Show);
                 // A double-click may also send another button-up.
                 SendMessageW(hwnd, TRAY_EVENT, ID as usize, WM_LBUTTONDBLCLK as LPARAM);
-                assert_eq!(Tray::take_event(), None);
+                assert!(Tray::take_events().is_empty());
                 assert_eq!(current_icons(), original);
             }
             ShowWindow(hwnd, SW_MINIMIZE);
@@ -561,16 +890,16 @@ mod tests {
             assert_eq!(EXPLORER.get(), Some(true));
             assert_eq!(current_icons(), original);
             assert_eq!(IsWindowVisible(hwnd), 0);
-            assert_eq!(Tray::take_event(), None);
+            assert!(Tray::take_events().is_empty());
             EXPLORER.set(None);
             SendMessageW(hwnd, created, 0, 0);
             assert_ne!(IsWindowVisible(hwnd), 0);
             expect(TrayEvent::Show);
             EXPLORER.set(Some(true));
-            menu_command(hwnd, 2);
+            menu_command(hwnd, 2, (0, 0));
             // Late visibility messages before the next update cannot cancel quit.
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
-            menu_command(hwnd, 1);
+            menu_command(hwnd, 1, (0, 0));
             expect(TrayEvent::Quit);
             drop(tray);
             assert_eq!(EXPLORER.get(), Some(false));

@@ -12,7 +12,6 @@ use std::cell::RefCell;
 pub use tray::{Tray, TrayEvent};
 use x11rb::{
     connection::Connection,
-    properties::WmSizeHints,
     protocol::{
         Event,
         randr::ConnectionExt as _,
@@ -150,6 +149,10 @@ impl X11 {
         self.window_at(pointer.root_x as f32, pointer.root_y as f32)
     }
 
+    fn viewable(&self, win: Window) -> Result<bool> {
+        Ok(self.conn.get_window_attributes(win)?.reply()?.map_state == MapState::VIEWABLE)
+    }
+
     fn window_at(&self, x: f32, y: f32) -> Result<Window> {
         // The root child may be a window-manager decoration, not a client.
         // Look up visible EWMH clients from top to bottom instead.
@@ -158,12 +161,9 @@ impl X11 {
             .into_iter()
             .rev()
         {
-            let visible = self
-                .conn
-                .get_window_attributes(win)?
-                .reply()
-                .is_ok_and(|attrs| attrs.map_state == MapState::VIEWABLE);
-            if visible && self.frame(win).is_ok_and(|frame| frame.contains(x, y)) {
+            if self.viewable(win).unwrap_or(false)
+                && self.frame(win).is_ok_and(|frame| frame.contains(x, y))
+            {
                 return Ok(win);
             }
         }
@@ -175,7 +175,7 @@ impl X11 {
         ensure!(
             allowed_owner(win as usize, target.pid)
                 && self.first(win, self.atoms._NET_WM_PID)? == target.pid
-                && self.conn.get_window_attributes(win)?.reply()?.map_state == MapState::VIEWABLE,
+                && self.viewable(win)?,
             "目标窗口已更换或关闭"
         );
         Ok(win)
@@ -193,7 +193,7 @@ pub fn status() -> Result<()> {
     })
 }
 
-fn keysym(name: &str) -> Option<u32> {
+pub(super) fn keysym(name: &str) -> Option<u32> {
     Some(match name {
         "left-alt" => 0xffe9,
         "left-control" => 0xffe3,
@@ -320,29 +320,51 @@ fn work_area(bounds: Rect, desktop: &[u32]) -> Rect {
     Rect::new(left, top, right - left, bottom - top)
 }
 
+impl X11 {
+    fn monitor_bounds(&self) -> Result<Vec<(Rect, bool)>> {
+        if let Ok(cookie) = self.conn.randr_get_monitors(self.root, true)
+            && let Ok(reply) = cookie.reply()
+            && !reply.monitors.is_empty()
+        {
+            return Ok(reply
+                .monitors
+                .iter()
+                .map(|m| {
+                    let rect = Rect::new(m.x as f32, m.y as f32, m.width as f32, m.height as f32);
+                    (rect, m.primary)
+                })
+                .collect());
+        }
+        let root = self.conn.get_geometry(self.root)?.reply()?;
+        Ok(vec![(
+            Rect::new(0., 0., root.width as f32, root.height as f32),
+            true,
+        )])
+    }
+}
+
+// Keep RandR's original order for window cycling. Only the meter follows the
+// primary flag, and it does not need to query the desktop's reserved panel area.
+fn primary_monitor(monitors: &[(Rect, bool)]) -> Option<Rect> {
+    monitors
+        .iter()
+        .find(|(_, primary)| *primary)
+        .or_else(|| monitors.first())
+        .map(|(bounds, _)| *bounds)
+}
+
+pub(crate) fn primary_display_bounds() -> Result<Rect> {
+    display(|x| primary_monitor(&x.monitor_bounds()?).context("未找到显示器"))
+}
+
 pub fn screens() -> Result<Vec<Screen>> {
     display(|x| {
         let desktop = x.first(x.root, x.atoms._NET_CURRENT_DESKTOP)?.unwrap_or(0) as usize;
         let areas = x.prop(x.root, x.atoms._NET_WORKAREA)?;
         let area = areas.get(desktop.saturating_mul(4)..).unwrap_or_default();
-        let mut bounds = vec![];
-        if let Ok(cookie) = x.conn.randr_get_monitors(x.root, true)
-            && let Ok(reply) = cookie.reply()
-        {
-            bounds.extend(
-                reply
-                    .monitors
-                    .iter()
-                    .map(|m| Rect::new(m.x as f32, m.y as f32, m.width as f32, m.height as f32)),
-            );
-        }
-        if bounds.is_empty() {
-            let root = x.conn.get_geometry(x.root)?.reply()?;
-            bounds.push(Rect::new(0., 0., root.width as f32, root.height as f32));
-        }
-        Ok(bounds
+        Ok(x.monitor_bounds()?
             .into_iter()
-            .map(|bounds| Screen {
+            .map(|(bounds, _)| Screen {
                 bounds,
                 work: work_area(bounds, area),
             })
@@ -355,7 +377,6 @@ pub struct Target {
     pub frame: Rect,
     pub app: String,
     pid: Option<u32>,
-    pub(super) minimum: Option<(f32, f32)>,
 }
 
 pub fn register_settings_window(window: &impl raw_window_handle::HasWindowHandle) -> Result<()> {
@@ -404,12 +425,23 @@ impl X11 {
                 "当前窗口不支持调整"
             );
         }
+        let target = Target {
+            id: (u64::from(pid.unwrap_or_default()) << 32) | u64::from(win),
+            frame: self.frame(win)?,
+            pid,
+            app: self.app_name(win, pid)?,
+        };
+        self.validate(&target)?;
+        Ok(target)
+    }
+
+    fn app_name(&self, win: Window, pid: Option<u32>) -> Result<String> {
         let class = self
             .conn
             .get_property(false, win, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 512)?
             .reply()?
             .value;
-        let app = class
+        Ok(class
             .split(|b| *b == 0)
             .rfind(|s| !s.is_empty())
             .map(|s| String::from_utf8_lossy(s).into_owned())
@@ -417,28 +449,7 @@ impl X11 {
                 pid.and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok())
                     .map(|s| s.trim().into())
             })
-            .unwrap_or_default();
-        // WM_NORMAL_HINTS describes the client in X11 pixels. The engine
-        // works with the outer frame, including the WM's decorations.
-        let minimum = if pid == Some(std::process::id())
-            && let Some((w, h)) = WmSizeHints::get_normal_hints(&self.conn, win)?
-                .reply()?
-                .and_then(|hints| hints.min_size)
-        {
-            let [left, right, top, bottom] = self.extents(win)?;
-            Some((w as f32 + left + right, h as f32 + top + bottom))
-        } else {
-            None
-        };
-        let target = Target {
-            id: (u64::from(pid.unwrap_or_default()) << 32) | u64::from(win),
-            frame: self.frame(win)?,
-            pid,
-            app,
-            minimum,
-        };
-        self.validate(&target)?;
-        Ok(target)
+            .unwrap_or_default())
     }
 }
 
@@ -489,9 +500,6 @@ pub fn focus(t: &Target) -> Result<()> {
 }
 
 pub fn hide(t: &Target) -> Result<()> {
-    if t.pid == Some(std::process::id()) {
-        return minimize(t);
-    }
     current_frame(t)?;
     for win in windows()?
         .into_iter()
@@ -588,7 +596,6 @@ pub fn place(target: &Target, frame: Rect) -> Result<()> {
             && frame.h > 0.,
         "窗口尺寸无效"
     );
-    let frame = target.fit_for_placement(frame);
     display(|x| {
         let win = x.validate(target)?;
         let atoms = &x.atoms;
@@ -679,52 +686,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_codes_cover_non_modifier_bindings_without_collisions() {
-        let mut seen = std::collections::HashSet::new();
-        let mut names: Vec<_> = (b'!'..=b'~')
-            .map(|v| char::from(v).to_string())
-            .filter(|s| crate::config::valid_key(s))
-            .collect();
-        names.extend((1..=20).map(|i| format!("f{i}")));
-        names.extend((0..=9).map(|i| format!("numpad-{i}")));
-        names.extend(
-            [
-                "home",
-                "end",
-                "pageup",
-                "pagedown",
-                "insert",
-                "delete",
-                "up",
-                "down",
-                "left",
-                "right",
-                "space",
-                "enter",
-                "backspace",
-                "tab",
-                "numpad-add",
-                "numpad-subtract",
-                "numpad-divide",
-                "numpad-multiply",
-                "numpad-decimal",
-                "numpad-clear",
-                "numpad-equal",
-            ]
-            .map(str::to_string),
-        );
-        for name in names {
-            let code = keysym(&name).unwrap_or_else(|| panic!("missing {name}"));
-            assert!(seen.insert(code), "duplicate: {name}");
-        }
-    }
-
-    #[test]
     fn desktop_targets() {
         assert_eq!(desktop_index(-1, 0, 3).unwrap(), 2);
         assert_eq!(desktop_index(0, 2, 3).unwrap(), 0);
         assert_eq!(desktop_index(3, 0, 3).unwrap(), 2);
         assert!(desktop_index(4, 2, 3).is_err());
+    }
+
+    #[test]
+    fn primary_monitor_uses_randr_flag_then_first_output() {
+        let left = Rect::new(0., 0., 1920., 1080.);
+        let right = Rect::new(1920., 260., 2560., 1440.);
+        assert_eq!(
+            primary_monitor(&[(left, false), (right, true)]),
+            Some(right)
+        );
+        assert_eq!(
+            primary_monitor(&[(left, false), (right, false)]),
+            Some(left)
+        );
+        assert_eq!(primary_monitor(&[]), None);
     }
 
     #[test]
@@ -745,4 +726,17 @@ mod tests {
             [0x2f0a, (-1437i32) as u32, 57, 793, 573]
         );
     }
+}
+pub(crate) fn desktop_pointer() -> Option<(i32, i32, bool, bool, bool)> {
+    display(|x| {
+        let p = x.conn.query_pointer(x.root)?.reply()?;
+        Ok((
+            i32::from(p.root_x),
+            i32::from(p.root_y),
+            p.mask.contains(KeyButMask::BUTTON1),
+            p.mask.contains(KeyButMask::BUTTON3),
+            p.mask.contains(KeyButMask::BUTTON2),
+        ))
+    })
+    .ok()
 }

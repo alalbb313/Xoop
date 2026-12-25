@@ -14,11 +14,11 @@ pub(super) struct Recorder {
     pub(super) trigger: actions::WindowsTrigger,
     #[cfg(not(target_os = "macos"))]
     menu: Option<(usize, Point<Pixels>)>,
-    anchor: Point<Pixels>,
-    warning: Option<(usize, String, Instant)>,
+    pub(super) anchor: Point<Pixels>,
+    pub(super) warning: Option<(usize, String, Instant)>,
 }
 
-fn normalized(key: &str, mods: Modifiers) -> &str {
+pub(super) fn normalized(key: &str, mods: Modifiers) -> &str {
     match key {
         "+" => "=",
         "_" => "-",
@@ -87,6 +87,9 @@ fn special_caption(name: &str) -> Option<String> {
         "tab" => "⇥",
         "escape" => "⎋",
         "insert" => "?⃝",
+        "printscreen" => "PrtSc",
+        "scrolllock" => "ScrLk",
+        "pause" => "Pause",
         key if key.starts_with("numpad-") => {
             let symbol = match key {
                 "numpad-clear" => "☒".into(),
@@ -116,7 +119,7 @@ pub(super) fn key_caption(name: &str, _cx: &Cx) -> String {
     key_label(name)
 }
 
-fn sort_key(name: &str) -> (bool, u16) {
+pub(super) fn sort_key(name: &str) -> (bool, u16) {
     #[cfg(target_os = "macos")]
     let order = platform::key_code(name).unwrap_or(255);
     #[cfg(not(target_os = "macos"))]
@@ -132,6 +135,7 @@ fn sort_key(name: &str) -> (bool, u16) {
 
 impl Settings {
     pub(in crate::app) fn cancel_recording(&mut self) {
+        self.cancel_capture_key();
         if self.ui.sheet == Some(Sheet::Trigger) {
             // A modifier released in another window must not be committed on return.
             self.close();
@@ -172,7 +176,7 @@ impl Settings {
         cx.notify();
     }
 
-    fn warn_binding(&mut self, i: usize, message: String, cx: &mut Cx) {
+    pub(super) fn warn_binding(&mut self, i: usize, message: String, cx: &mut Cx) {
         self.ui.recorder.warning = Some((i, message, Instant::now()));
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -253,6 +257,9 @@ impl Settings {
         self.save(cx);
     }
     pub(super) fn recorder_key(&mut self, e: &KeyDownEvent, cx: &mut Cx) -> bool {
+        if self.capture_key(e, cx) {
+            return true;
+        }
         #[cfg(not(target_os = "macos"))]
         if self.ui.recorder.menu.take().is_some() {
             cx.stop_propagation();
@@ -269,6 +276,9 @@ impl Settings {
         true
     }
     pub(super) fn key_up(&mut self, e: &KeyUpEvent, _: &mut Window, cx: &mut Cx) {
+        if self.capture_key_up(e, cx) {
+            return;
+        }
         if self.recording.is_some() {
             cx.stop_propagation();
             self.commit_keys(cx);
@@ -291,7 +301,7 @@ impl Settings {
         self.apply_binding(i, item, cx);
     }
 
-    fn open_key_menu(&mut self, i: usize, pos: Point<Pixels>, cx: &mut Cx) {
+    pub(super) fn open_key_menu(&mut self, i: usize, pos: Point<Pixels>, cx: &mut Cx) {
         self.cancel_recording();
         self.ui.recorder.anchor = pos;
         #[cfg(target_os = "macos")]
@@ -303,20 +313,19 @@ impl Settings {
         cx.notify();
     }
 
-    pub(super) fn combination(&self, i: usize, bound_keys: &[&str], cx: &mut Cx) -> Stateful<Div> {
-        let b = &self.cfg.bindings[i];
-        let rec = self.recording == Some(i);
-        let mut keys: Vec<&str> = if rec {
-            self.held.iter().map(String::as_str).collect()
-        } else {
-            b.key.split('+').collect()
-        };
-        if keys.is_empty() {
-            keys.push("");
-        }
-        keys.sort_by_key(|k| sort_key(k));
+    // Keep the focus ring, hit bounds, dismissal, and warning animation
+    // identical for both the window manager and independent capture actions.
+    pub(super) fn shortcut_recorder<'a>(
+        &self,
+        (id, i): (&'static str, usize),
+        keys: impl IntoIterator<Item = &'a str>,
+        rec: bool,
+        duplicate: bool,
+        left_command: bool,
+        begin: fn(&mut Self, usize, Point<Pixels>, &mut Cx),
+        cx: &mut Cx,
+    ) -> Div {
         let hover = self.selection();
-        let duplicate = !rec && self.cfg.conflict_for(i, b).is_some();
         let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
         let capture = bounds.clone();
         let mut recorder = center()
@@ -328,18 +337,18 @@ impl Settings {
                     )));
                 }
             })
-            .id(("record", i))
+            .id((id, i))
             .gap(px(4.))
             .rounded(px(8.))
             .hover(move |d| d.bg(hover))
             .when(duplicate, |d| d.opacity(0.5))
             .children(
                 keys.into_iter()
-                    .map(|k| self.keycap(b.key_legend(k), rec, b.left_command, cx)),
+                    .map(|k| self.keycap(k, rec, left_command, cx)),
             )
             .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                s.begin_recording(i, bounds.get().unwrap_or_else(|| e.position()), cx);
+                begin(s, i, bounds.get().unwrap_or_else(|| e.position()), cx);
             }));
         if rec
             || self
@@ -362,6 +371,31 @@ impl Settings {
                 recorder = recorder.relative().left(px(5. * (elapsed * 35.).sin()));
             }
         }
+        recorder
+    }
+
+    pub(super) fn combination(&self, i: usize, bound_keys: &[&str], cx: &mut Cx) -> Stateful<Div> {
+        let b = &self.cfg.bindings[i];
+        let rec = self.recording == Some(i);
+        let mut keys: Vec<&str> = if rec {
+            self.held.iter().map(String::as_str).collect()
+        } else {
+            b.key.split('+').collect()
+        };
+        if keys.is_empty() {
+            keys.push("");
+        }
+        keys.sort_by_key(|k| sort_key(k));
+        let duplicate = !rec && self.cfg.conflict_for(i, b).is_some();
+        let recorder = self.shortcut_recorder(
+            ("record", i),
+            keys.into_iter().map(|k| b.key_legend(k)),
+            rec,
+            duplicate,
+            b.left_command,
+            Self::begin_recording,
+            cx,
+        );
         center()
             .id(("chord", i))
             .flex_none()
@@ -415,19 +449,23 @@ impl Settings {
         if self.recording.is_none() && self.ui.sheet != Some(Sheet::Trigger) {
             self.ui.recorder.monitor = None;
         }
+        if let Some(confirm) = self.capture_confirm_panel(size, _cx) {
+            return Some(confirm);
+        }
         #[cfg(not(target_os = "macos"))]
-        if let Some((i, p)) = self.ui.recorder.menu
-            && let Some(b) = self.cfg.bindings.get(i)
-        {
-            let title = if b.bypass_trigger_key {
-                tr("关联触发键")
+        if let Some((i, p)) = self.ui.recorder.menu {
+            let capture = self.page == DesktopTools;
+            let link = if capture {
+                None
+            } else if self.cfg.bindings.get(i)?.bypass_trigger_key {
+                Some(tr("关联触发键"))
             } else {
-                tr("解除与触发键的关联")
+                Some(tr("解除与触发键的关联"))
             };
             let mut menu = column()
                 .absolute()
                 .left((size.width - px(188.)).min(p.x))
-                .top((size.height - px(68.)).min(p.y))
+                .top((size.height - px(if capture { 40. } else { 68. })).min(p.y))
                 .w(px(184.))
                 .p(px(5.))
                 .rounded(px(10.))
@@ -437,7 +475,11 @@ impl Settings {
                     s.ui.recorder.menu = None;
                     cx.notify();
                 }));
-            for (clear, label) in [(false, title), (true, tr("清空快捷键"))] {
+            for (clear, label) in link
+                .map(|label| (false, label))
+                .into_iter()
+                .chain([(true, tr("清空快捷键"))])
+            {
                 menu = menu.child(
                     self.button(
                         ("menu-key", usize::from(clear)),
@@ -445,6 +487,10 @@ impl Settings {
                         _cx,
                         move |s, cx| {
                             s.ui.recorder.menu = None;
+                            if capture {
+                                s.clear_capture_key(i, cx);
+                                return;
+                            }
                             s.link_action(i, clear, cx)
                         },
                     )
@@ -463,6 +509,11 @@ impl Settings {
         }
         let pos = self.ui.recorder.anchor;
         let width = (msg.chars().count() as f32 * 12. + 32.).clamp(154., 315.);
+        let width = if self.page == DesktopTools && msg.chars().any(|c| !c.is_ascii()) {
+            (msg.chars().count() as f32 * 14. + 36.).clamp(width, 315.)
+        } else {
+            width
+        };
         let x = (pos.x - width / 2.).clamp(8., (size.width - width - 8.).max(8.));
         let below = pos.y < px(95.);
         let y = if below {

@@ -84,6 +84,7 @@ struct Settings {
     monitor: Option<platform::Monitor>,
     #[cfg(target_os = "windows")]
     tray: Option<platform::Tray>,
+    desktop: crate::desktop::Desktop,
     #[cfg(target_os = "linux")]
     tray_events: Option<async_channel::Sender<platform::TrayEvent>>,
     login_enabled: bool,
@@ -101,6 +102,24 @@ struct Settings {
 }
 
 impl Settings {
+    fn tool_status(&self, capture: bool) -> String {
+        self.desktop.status(capture)
+    }
+    fn tool_failed(&self, capture: bool) -> bool {
+        self.desktop.failed(capture)
+    }
+    fn retry_tool(&mut self, capture: bool, cx: &mut App) {
+        if !self.demo {
+            self.desktop.retry(capture);
+            cx.notify();
+        }
+    }
+    fn tool_action(&mut self, action: crate::desktop::Action, cx: &mut App) {
+        if !self.demo {
+            self.desktop.queue(action);
+            cx.notify();
+        }
+    }
     fn sync_language(&self, cx: &mut App) {
         if !crate::i18n::apply(self.cfg.language) {
             return;
@@ -141,6 +160,7 @@ impl Settings {
             tray_events: None,
             #[cfg(target_os = "windows")]
             tray: None,
+            desktop: Default::default(),
             login_enabled: cfg.launch_at_login,
             #[cfg(target_os = "macos")]
             appearance: (cfg.show_dock, cfg.icon, cfg.hide_menu_bar_icon),
@@ -203,6 +223,10 @@ impl Settings {
                 }
             };
             while let Ok(event) = rx.recv().await {
+                if let TrayEvent::Tools(mask) = event {
+                    tray.set_tools(mask).await;
+                    continue;
+                }
                 if event == TrayEvent::Language {
                     tray.refresh_menu().await;
                     continue;
@@ -215,7 +239,9 @@ impl Settings {
                 }
                 if this
                     .update(cx, |s, cx| {
-                        if event == TrayEvent::Quit {
+                        if let TrayEvent::Tool(action) = event {
+                            s.tool_action(action, cx);
+                        } else if event == TrayEvent::Quit {
                             cx.quit();
                         } else {
                             cx.show_settings();
@@ -403,6 +429,7 @@ impl Settings {
                         // GetCursorPos may be unavailable briefly at login.
                         s.refresh_permission(cx);
                     }
+                    let paused = paused || s.desktop.busy();
                     // The settings window can receive its own AppKit events
                     // without permission to control other apps.
                     let can_listen = s.ready || (cfg!(target_os = "macos") && s.active);
@@ -566,6 +593,17 @@ impl Settings {
         }
     }
 
+    #[cfg(unix)]
+    fn sync_tray_tools(&self) {
+        let mask = self.cfg.tools.tray_mask();
+        #[cfg(target_os = "macos")]
+        status::set_tools(mask);
+        #[cfg(target_os = "linux")]
+        if let Some(tx) = &self.tray_events {
+            let _ = tx.try_send(platform::TrayEvent::Tools(mask));
+        }
+    }
+
     fn save(&mut self, cx: &mut App) {
         self.sync_language(cx);
         // Leave the Windows listener running across appearance and language
@@ -589,6 +627,8 @@ impl Settings {
         if !self.demo {
             #[cfg(target_os = "macos")]
             self.sync_appearance();
+            #[cfg(unix)]
+            self.sync_tray_tools();
             if self.login_enabled != self.cfg.launch_at_login {
                 match login_item(Some(self.cfg.launch_at_login)) {
                     Ok(value) => {

@@ -25,6 +25,8 @@ pub(in crate::app) enum Slider {
     Y,
     Width,
     Height,
+    TaskbarChannel(usize),
+    TaskbarBackgroundOpacity,
 }
 impl Slider {
     fn info(self, c: &Config) -> (&'static str, u32, u32, u32, &'static str) {
@@ -77,6 +79,20 @@ impl Slider {
             Y => ("Y", c.custom_frame[1], 0, 99, "%"),
             Width => ("宽度", c.custom_frame[2], 1, 100, "%"),
             Height => ("高度", c.custom_frame[3], 1, 100, "%"),
+            TaskbarChannel(i) => (
+                ["红色", "绿色", "蓝色"][i],
+                c.tools.bar.color[i].into(),
+                0,
+                255,
+                "",
+            ),
+            TaskbarBackgroundOpacity => (
+                "背景不透明度",
+                (u32::from(c.tools.bar.color[3]) * 100 + 127) / 255,
+                0,
+                100,
+                "%",
+            ),
         }
     }
     fn steps(self) -> Option<f32> {
@@ -87,6 +103,9 @@ impl Slider {
         }
     }
     fn track_width(self, c: &Config) -> f32 {
+        if matches!(self, Self::TaskbarChannel(_)) {
+            return COMPACT_TRACK;
+        }
         if matches!(self, Self::Side(_) | Self::ExternalBar | Self::Gap)
             && c.outer_padding.is_some()
         {
@@ -161,6 +180,8 @@ impl Slider {
             Stage => c.stage_strip = n,
             Titlebar => c.titlebar_height = n,
             Timeout => c.trigger_timeout = n,
+            TaskbarChannel(i) => c.tools.bar.color[i] = n as u8,
+            TaskbarBackgroundOpacity => c.tools.bar.color[3] = ((n * 255 + 50) / 100) as u8,
             X | Y => {
                 let i = usize::from(self == Y);
                 c.custom_frame[i] = n;
@@ -359,6 +380,17 @@ impl Settings {
             .child(label)
             .child(self.caption(hint))
     }
+    pub(super) fn key_plate(&self) -> Div {
+        center()
+            .min_w(px(27.))
+            .h(px(27.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(self.line())
+            .bg(self.fill())
+            .text_size(px(12.))
+    }
+
     pub(super) fn pill(&self, label: impl Into<SharedString>) -> Div {
         center()
             .flex_none()
@@ -631,6 +663,42 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::{Config, Slider};
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn taskbar_background_drag_reaches_both_track_ends() {
+        struct Drag(Config);
+        impl cpui::App for Drag {
+            fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+                let window = super::Window::new(ui);
+                let slider = Slider::TaskbarBackgroundOpacity;
+                let middle = super::NAV + (super::PANE - 1.) * 0.5;
+                let travel = slider.track_width(&self.0) * 0.5 - 10.;
+                for (offset, alpha) in [(travel, 255), (0., 128), (-travel, 0)] {
+                    slider.change(&mut self.0, middle + offset, &window);
+                    assert_eq!(self.0.tools.bar.color[3], alpha);
+                }
+            }
+        }
+        let mut ctx = cpui::Context::new(cpui::Theme::light());
+        let mut frame = cpui::Offscreen::new(super::RAIL, 546., 1.).unwrap();
+        let mut drag = Drag(Config::default());
+        drag.0.tools.bar.color = [11, 54, 112, 92];
+        ctx.frame(&mut frame, &mut drag);
+        assert_eq!(drag.0.tools.bar.color, [11, 54, 112, 0]);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn taskbar_background_opacity_round_trips_every_percent_without_touching_rgb() {
+        let mut c = Config::default();
+        c.tools.bar.color = [26, 132, 250, 0];
+        let slider = Slider::TaskbarBackgroundOpacity;
+        for percent in 0..=100 {
+            slider.set(&mut c, percent);
+            assert_eq!(slider.info(&c), ("背景不透明度", percent, 0, 100, "%"));
+            assert_eq!(&c.tools.bar.color[..3], &[26, 132, 250]);
+        }
+    }
     #[test]
     fn radius_and_thickness_cannot_cross() {
         let mut c = Config::default();

@@ -4,6 +4,7 @@ mod app;
 mod automation;
 mod config;
 mod custom;
+mod desktop;
 mod engine;
 mod gesture;
 mod i18n;
@@ -52,12 +53,29 @@ fn main() -> Result<()> {
     match args.as_slice() {
         ["--version" | "-V"] => println!("Xoop {}", env!("CARGO_PKG_VERSION")),
         // Keep the modified renderer's notices accessible in single-file builds, too.
-        ["--licenses"] => print!(
-            "{}\n{}\n{}",
-            include_str!("../LICENSE"),
-            include_str!("../vendor/cpui-render/NOTICE"),
-            include_str!("../vendor/cpui-render/LICENSE")
-        ),
+        ["--licenses"] => {
+            print!(
+                "{}\n{}\n{}",
+                include_str!("../LICENSE"),
+                include_str!("../vendor/cpui-render/NOTICE"),
+                include_str!("../vendor/cpui-render/LICENSE")
+            );
+            println!(
+                "\n{}\n{}\n{}\n{}\n{}",
+                include_str!("../assets/windows/capture/NOTICE"),
+                include_str!("../assets/windows/capture/LICENSE"),
+                include_str!("../assets/windows/rack/art/NOTICE.txt"),
+                include_str!("../assets/windows/rack/art/LICENSE"),
+                include_str!("../assets/windows/rack/PicRope-LICENSE.txt"),
+            );
+            #[cfg(xoop_ppocr)]
+            println!(
+                "\n{}\n{}\n{}",
+                include_str!("../vendor/lw-ppocr/LICENSE"),
+                include_str!("../vendor/lw-ppocr/THIRD-PARTY-NOTICES.md"),
+                include_str!("../assets/windows/ppocr-tiny/LICENSE")
+            );
+        }
         ["--help" | "help" | "-h"] => println!(
             "Xoop • Rust + CPUI\n  xoop                       设置与窗口管理\n  xoop --demo                试用，不控制窗口或保存设置\n  xoop --preview             显示三秒透明预览\n  xoop list actions|keybinds|radial-menu|screens|windows|gestures|apps|excluded-apps\n  xoop run <action> [--window-id N | --bundle-id APP] [--screen-id N] [--dry-run]\n  xoop xoop://list/actions\n  xoop --standalone list|run ...   跳过常驻进程\n  xoop doctor\n  xoop --licenses\n  xoop --version"
         ),

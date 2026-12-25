@@ -11,11 +11,14 @@ pub enum TrayEvent {
     Quit,
     Appearance(bool),
     Language,
+    Tools(u32),
+    Tool(crate::desktop::Action),
 }
 
 struct TrayItem {
     events: Sender<TrayEvent>,
     icons: Vec<Icon>,
+    tools: u32,
 }
 
 impl TrayItem {
@@ -23,6 +26,7 @@ impl TrayItem {
         Ok(Self {
             events,
             icons: Self::icons(dark)?,
+            tools: 0,
         })
     }
 
@@ -75,12 +79,29 @@ impl ksni::Tray for TrayItem {
             }
             .into()
         };
-        vec![
-            action(tr("设置…"), TrayEvent::Show),
+        let mut menu = vec![action(tr("设置…"), TrayEvent::Show)];
+        if self.tools != 0 {
+            let submenu = crate::desktop::ACTIONS
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| self.tools & (1 << i) != 0)
+                .map(|(_, &(tool, name))| action(tr(name), TrayEvent::Tool(tool)))
+                .collect();
+            menu.push(
+                ksni::menu::SubMenu {
+                    label: tr("桌面工具").into(),
+                    submenu,
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+        menu.extend([
             action(tr("检查更新…"), TrayEvent::CheckUpdates),
             MenuItem::Separator,
             action(tr("退出 Xoop"), TrayEvent::Quit),
-        ]
+        ]);
+        menu
     }
 }
 
@@ -97,6 +118,10 @@ impl Tray {
         let icons = TrayItem::icons(dark)?;
         self.0.update(|item| item.icons = icons).await;
         Ok(())
+    }
+
+    pub async fn set_tools(&self, mask: u32) {
+        self.0.update(move |item| item.tools = mask).await;
     }
 
     pub async fn refresh_menu(&self) {
@@ -119,6 +144,38 @@ mod dbus_test;
 mod tests {
     use super::*;
     use ksni::Tray as _;
+
+    #[test]
+    fn tools_menu_only_dispatches_enabled_actions() {
+        let (tx, rx) = async_channel::unbounded();
+        let mut item = TrayItem::new(tx, false).unwrap();
+        let mut config = crate::desktop::ToolsConfig::default();
+        for (capture, history, rack) in [
+            (false, true, true),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            config.capture_enabled = capture;
+            config.history = history;
+            config.rack.enabled = rack;
+            item.tools = config.tray_mask();
+            for entry in item.menu() {
+                if let MenuItem::SubMenu(sub) = entry {
+                    for entry in sub.submenu {
+                        if let MenuItem::Standard(command) = entry {
+                            (command.activate)(&mut item);
+                        }
+                    }
+                }
+            }
+            for &(tool, _) in crate::desktop::ACTIONS {
+                if config.allows(tool) {
+                    assert_eq!(rx.try_recv(), Ok(TrayEvent::Tool(tool)));
+                }
+            }
+            assert!(rx.is_empty());
+        }
+    }
 
     #[test]
     fn status_menu_and_click_dispatch_to_the_settings_window() {

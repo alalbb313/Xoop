@@ -21,10 +21,10 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetWindowLongW, GetWindowRect, SetWindowLongW, ULW_ALPHA, UpdateLayeredWindow,
-    WS_EX_LAYERED,
+    UpdateLayeredWindowIndirect, UPDATELAYEREDWINDOWINFO, ULW_EX_NORESIZE, WS_EX_LAYERED,
 };
 
-use crate::draw::canvas::Canvas;
+use crate::draw::canvas::{Canvas, IRect};
 use crate::region::Region;
 
 /// A bitmap selected into a memory device context, with its pixels.
@@ -158,18 +158,22 @@ impl Layered {
         self.drawn && self.style() & WS_EX_LAYERED != 0
     }
 
+    /// Drop the memory DC and DIB without changing the window's extended style.
+    pub(crate) fn discard_frame(&mut self) {
+        (self.bitmap, self.drawn) = (None, false);
+    }
+
     /// Sizes below 1 become 1. The bitmap is made anew by the next frame.
     pub(crate) fn resize(&mut self, width: u32, height: u32) {
         let size = (width.max(1), height.max(1));
         if size != (self.width, self.height) {
             (self.width, self.height) = size;
-            (self.bitmap, self.drawn) = (None, false);
+            self.discard_frame();
         }
     }
 
     /// Draws into the bitmap (stride equals width) and shows it. The bitmap keeps the last frame,
-    /// so it is one frame old to `paint`, unless it was made anew here. What `paint` returns is
-    /// unused: the whole window is presented.
+    /// so it is one frame old to `paint`, unless it was made anew here.
     ///
     /// Always returns `true`, even when the bitmap cannot be created, as retrying would not help.
     pub(crate) fn frame(
@@ -190,16 +194,28 @@ impl Layered {
         // accepts any lifetime, so it cannot keep the slice.
         let pixels = unsafe { std::slice::from_raw_parts_mut(bitmap.pixels, width * height) };
         let age = (!fresh && self.drawn).then_some(1);
-        let _ = paint(Canvas::new(pixels, width, height, width), age);
-        self.drawn = true;
-        self.present();
+        let painted = paint(Canvas::new(pixels, width, height, width), age);
+        // Keep the first presentation, a resized bitmap and a repaired style
+        // complete. Otherwise a moving toolbar only needs its old and new bounds.
+        let mut dirty = None;
+        if age.is_some() && self.retains() && let Some(region) = painted {
+            let all = IRect::new(0, 0, self.width as i32, self.height as i32);
+            let Some(r) = region.iter().map(|r| r.intersect(all))
+                .filter(|r| !r.is_empty()).reduce(IRect::union) else {
+                return true;
+            };
+            if r != all {
+                dirty = Some(RECT { left: r.x0, top: r.y0, right: r.x1, bottom: r.y1 });
+            }
+        }
+        self.drawn = self.present(dirty);
         true
     }
 
     /// Presents the last frame again if the window stopped being a layered one.
     pub(crate) fn restore(&mut self) {
         if self.set_style(true) && self.drawn {
-            self.present();
+            self.drawn = self.present(None);
         }
     }
 
@@ -207,7 +223,7 @@ impl Layered {
     ///
     /// Skipped while the window has another size than the bitmap, as presenting would resize the
     /// window: the frame drawn for the new size presents.
-    fn present(&self) -> bool {
+    fn present(&self, dirty: Option<RECT>) -> bool {
         let Some(bitmap) = &self.bitmap else {
             return false;
         };
@@ -238,6 +254,26 @@ impl Layered {
             {
                 return false;
             }
+            if let Some(dirty) = dirty {
+                let info = UPDATELAYEREDWINDOWINFO {
+                    cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                    psize: &size,
+                    hdcSrc: bitmap.dc,
+                    pptSrc: &origin,
+                    pblend: &blend,
+                    dwFlags: ULW_ALPHA | ULW_EX_NORESIZE,
+                    prcDirty: &dirty,
+                    hdcDst: ptr::null_mut(),
+                    pptDst: ptr::null(),
+                    crKey: 0,
+                };
+                if UpdateLayeredWindowIndirect(self.window, &info) != 0 {
+                    GdiFlush();
+                    return true;
+                }
+            }
+            // Fall back to the full retained DIB if the compositor rejected
+            // an incremental presentation.
             let shown = UpdateLayeredWindow(
                 self.window,
                 ptr::null_mut(),
@@ -288,7 +324,26 @@ mod tests {
             canvas.px.fill(0x8080_0000);
             None
         });
-        assert!(layered.present(), "the system takes the bitmap");
+        assert!(layered.present(None), "the system takes the bitmap");
+        assert!(layered.retains());
+        layered.frame(|canvas, age| {
+            assert_eq!(age, Some(1));
+            canvas.px[2 * 64 + 3] = 0xff00_ff00;
+            let mut dirty = Region::EMPTY;
+            dirty.add(IRect::new(3, 2, 1, 1));
+            Some(dirty)
+        });
+        assert!(layered.retains());
+
+        layered.discard_frame();
+        assert!(layered.bitmap.is_none());
+        assert!(!layered.retains());
+        assert_ne!(layered.style() & WS_EX_LAYERED, 0);
+        layered.frame(|canvas, age| {
+            assert_eq!(age, None);
+            canvas.px.fill(0x8000_0080);
+            None
+        });
         assert!(layered.retains());
 
         // The style is lost as when winit sets the styles anew, and comes back.
@@ -299,7 +354,7 @@ mod tests {
         // A bitmap of another size than the window is not presented.
         layered.resize(32, 32);
         layered.frame(|_, _| None);
-        assert!(!layered.present());
+        assert!(!layered.present(None));
         // SAFETY: the window was created above and is not used again.
         unsafe { DestroyWindow(window) };
     }

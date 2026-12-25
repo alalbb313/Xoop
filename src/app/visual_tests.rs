@@ -57,7 +57,7 @@ fn controls(frame: &cpui::Snapshot) -> u64 {
     hasher.finish()
 }
 
-fn capture(name: &str, frame: &cpui::Snapshot) {
+pub(super) fn capture(name: &str, frame: &cpui::Snapshot) {
     if std::env::var_os("XOOP_TEST_SCREENSHOTS").is_none() {
         return;
     }
@@ -97,6 +97,7 @@ fn settings_pages_respond_to_sidebar_and_render_distinct_content() {
         (Keys, "keys"),
         (Advanced, "advanced"),
         (Exclusions, "exclusions"),
+        (DesktopTools, "desktop-tools"),
         (About, "about"),
         (Gestures, "gestures"),
         (Extra, "extra"),
@@ -124,7 +125,7 @@ fn settings_pages_respond_to_sidebar_and_render_distinct_content() {
         let mut signatures = HashSet::new();
         // Sidebar rows are 38pt with a 4pt gap. A section adds 40pt.
         for (i, (page, name)) in pages.into_iter().enumerate() {
-            if i == 9 {
+            if page == Gestures {
                 click(&mut ctx, &mut output, &mut client, 80., top + 342.);
             }
             let section = usize::from(i >= 4) + usize::from(i >= 6);

@@ -4,10 +4,14 @@ use crate::i18n::tr;
 pub(in crate::app) use crate::config::ICON_UNLOCKS as UNLOCKS;
 use crate::icons::icon;
 
+type IconCache = std::collections::HashMap<(usize, u32, bool), Arc<Image>>;
+thread_local! { static ICON_CACHE: std::cell::RefCell<IconCache> = std::cell::RefCell::default(); }
+
+pub(super) fn release_icons() {
+    drop(ICON_CACHE.take());
+}
+
 pub(super) fn app_image(index: usize, points: f32) -> Img {
-    use std::{cell::RefCell, collections::HashMap};
-    type Cache = HashMap<(usize, u32, bool), Arc<Image>>;
-    thread_local! { static ICON_CACHE: RefCell<Cache> = RefCell::default(); }
     widget(move |ui, _| {
         let pixels = (points * ui.scale_factor()).round().max(1.) as u32;
         #[cfg(target_os = "macos")]

@@ -1,0 +1,1522 @@
+[
+  {
+    "code": "en",
+    "label": "English"
+  },
+  {
+    "code": "zh",
+    "label": "简体中文",
+    "to_en": {
+      "dir": "models/zh-en/cjk_retrain_base-memory_cNY_yaJCStGwnTeXgW8A5w/exported",
+      "assets": [
+        {
+          "name": "model.zhen.intgemm.alphas.bin",
+          "compressed": 32726806,
+          "bytes": 43977787,
+          "sha256": "5cd149601802fc8a18124a1c1306144dbbedc058630c4ddb2d53aa76fa9c7c06",
+          "previous": {
+            "bytes": 59504955,
+            "sha256": "3535442962ec8f4a553cc19b206befcac689ee9cddaea44fa91e21527fc30ac2"
+          }
+        },
+        {
+          "name": "vocab.zhen.spm",
+          "compressed": 738862,
+          "bytes": 1359697,
+          "sha256": "dff594318ab7d8b7b60b844ab98ebe6b932ae8045fab15235404c787715965b3"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-zh/llmaat_finetune10M_qe8_f2_ByQcSxGXQRqGi-UTxYE43g/exported",
+      "assets": [
+        {
+          "name": "model.enzh.intgemm.alphas.bin",
+          "compressed": 33375922,
+          "bytes": 43849787,
+          "sha256": "4e5accc141373565ddc8fa1565bceaa8d0c3482a82cab8131c719ebcc6c2157c"
+        },
+        {
+          "name": "srcvocab.enzh.spm",
+          "compressed": 407784,
+          "bytes": 806952,
+          "sha256": "bd9b65504acc6d9726dd281f7defc2adb7c2c22d0688fe2f84697de25197c8c5"
+        },
+        {
+          "name": "trgvocab.enzh.spm",
+          "compressed": 425748,
+          "bytes": 772004,
+          "sha256": "aded6993c36e440284d11cec3f6b8aef9c0e43188a772d80be342a713adf223d"
+        }
+      ]
+    }
+  },
+  {
+    "code": "zh_hant",
+    "label": "繁體中文",
+    "to_en": {
+      "dir": "models/zh_hant-en/zh_hant_openlid_zh_tw_lr0002_WJi5Ozi7SZWC6hgfD5GhTA/exported",
+      "assets": [
+        {
+          "name": "model.zh_hanten.intgemm.alphas.bin",
+          "compressed": 33653648,
+          "bytes": 43849787,
+          "sha256": "0aee91790894458f5d367551f6edcd4c9cb97852c34f221bcbf9f4701ebcf0cd"
+        },
+        {
+          "name": "lex.50.50.zh_hanten.s2t.bin",
+          "compressed": 3268812,
+          "bytes": 6385944,
+          "sha256": "aa7daf6cfc85c0cd2c10e2944d66f6da55497c9c6408789f3adfded4074c2fb1"
+        },
+        {
+          "name": "srcvocab.zh_hanten.spm",
+          "compressed": 423691,
+          "bytes": 769669,
+          "sha256": "5cc6a76611dbf86219f109141533606b15ecb34eee83673bb86b2c16b14734db"
+        },
+        {
+          "name": "trgvocab.zh_hanten.spm",
+          "compressed": 408143,
+          "bytes": 812572,
+          "sha256": "7bf002db37c10d3b114cc5588d7fdcb16c57d0fd1e2c34354c22cc9f0b6c3c29"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-zh_hant/zh_hant_llmaat_finetune10M_qe8_f2_aQ8azdOMQOSBVjBDOVDIZQ/exported",
+      "assets": [
+        {
+          "name": "model.enzh_hant.intgemm.alphas.bin",
+          "compressed": 33291007,
+          "bytes": 43849787,
+          "sha256": "559ab90d723a58c1f1e2ab7cc12137bc667af5ba3e325e3eb30b5cdc930db520"
+        },
+        {
+          "name": "lex.50.50.enzh_hant.s2t.bin",
+          "compressed": 2290215,
+          "bytes": 4057188,
+          "sha256": "d891404d1436a7334df12539fe30a26f9e9f2b80bd42fdb8b5f8849e8a1e942b"
+        },
+        {
+          "name": "srcvocab.enzh_hant.spm",
+          "compressed": 404976,
+          "bytes": 803694,
+          "sha256": "2266df70492162a249ab1c0154f929bd6098b246544c666c1a0d5a24dde7d2ea"
+        },
+        {
+          "name": "trgvocab.enzh_hant.spm",
+          "compressed": 416659,
+          "bytes": 751671,
+          "sha256": "22b91a4436d70b91ab8777c677252ab5fae2bc284d71f977df5206c110e3444c"
+        }
+      ]
+    }
+  },
+  {
+    "code": "ru",
+    "label": "Русский",
+    "to_en": {
+      "dir": "models/ru-en/spring-2024_QrcdYgbwS7e7xbhtOSdoNQ/exported",
+      "assets": [
+        {
+          "name": "model.ruen.intgemm.alphas.bin",
+          "compressed": 12613599,
+          "bytes": 17141051,
+          "sha256": "b1d85c13cfbb05e1d326dd6f0fb5ef270a2011b547450260f96567a93f446c94"
+        },
+        {
+          "name": "lex.50.50.ruen.s2t.bin",
+          "compressed": 1962008,
+          "bytes": 4483844,
+          "sha256": "f654693577505fd38b1f3d220cdd4ffffbb45afb900a60cf751f0724eadc74e0"
+        },
+        {
+          "name": "vocab.ruen.spm",
+          "compressed": 419860,
+          "bytes": 905257,
+          "sha256": "93bdc941b16e523695c319f74778bca9fd8b75a25ad75020cdc98aef74cdc0fc"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-ru/student_base_AYqN3ysXRp2EGkEqeaA5Rg/exported",
+      "assets": [
+        {
+          "name": "model.enru.intgemm.alphas.bin",
+          "compressed": 30698731,
+          "bytes": 42992955,
+          "sha256": "0ef9a209c5edc46692750e7505b3695655b1c7c3ec73058b641201ef18c481ce"
+        },
+        {
+          "name": "lex.50.50.enru.s2t.bin",
+          "compressed": 1348215,
+          "bytes": 2768468,
+          "sha256": "3587f93c10c1d457f874c2ba7ff4d5e2686fdaf7f3fd179cfefeacab3c6990b9"
+        },
+        {
+          "name": "vocab.enru.spm",
+          "compressed": 419005,
+          "bytes": 904455,
+          "sha256": "56ee63e14e8cb926c394242adc3ed7cc602644c3d33058cff2ce2959d52a6258"
+        }
+      ]
+    }
+  },
+  {
+    "code": "ko",
+    "label": "한국어",
+    "to_en": {
+      "dir": "models/ko-en/cjk_icu_base_BnKgBdd0Rzq87oUYN3L9-A/exported",
+      "assets": [
+        {
+          "name": "model.koen.intgemm.alphas.bin",
+          "compressed": 43140465,
+          "bytes": 59504955,
+          "sha256": "1c902d6f7a8d7e3efe6ff4f7d4960a369957bca4ce2ce4a6e8572c231d525090"
+        },
+        {
+          "name": "lex.50.50.koen.s2t.bin",
+          "compressed": 4380580,
+          "bytes": 8617080,
+          "sha256": "471cd980c4ba08c240246f9361f64eb5d627848a135b5731d665f9efaa1e26ae"
+        },
+        {
+          "name": "vocab.koen.spm",
+          "compressed": 706864,
+          "bytes": 1410063,
+          "sha256": "1c72b740ab793cdc3a8f16913dd6b4e806c77421077dd2d85edeb7be38418598"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-ko/cjk_hplt2_Fzrv_XPwTs6KVNkktUeuOA/exported",
+      "assets": [
+        {
+          "name": "model.enko.intgemm.alphas.bin",
+          "compressed": 45488445,
+          "bytes": 59504955,
+          "sha256": "1c310a79b61b8824b2eb26b045db043d92722f3e66ea06998f7c89f48da9f6bc"
+        },
+        {
+          "name": "lex.50.50.enko.s2t.bin",
+          "compressed": 3697379,
+          "bytes": 6676356,
+          "sha256": "7734265822ce315c72334ad538e698ab3900ab8e8f04bd43768d0aecad6b6df7"
+        },
+        {
+          "name": "vocab.enko.spm",
+          "compressed": 706904,
+          "bytes": 1406926,
+          "sha256": "709bf0e425345e0e92ce41ed84348a1296a2107c92bdb6624404450ffecbd1f9"
+        }
+      ]
+    }
+  },
+  {
+    "code": "ja",
+    "label": "日本語",
+    "to_en": {
+      "dir": "models/ja-en/cjk_icu_base_U4VUAW3STh-bF0Sr-dX69g/exported",
+      "assets": [
+        {
+          "name": "model.jaen.intgemm.alphas.bin",
+          "compressed": 43084737,
+          "bytes": 59504955,
+          "sha256": "a9bf800679bba570520e1161d7b4fbfcb957add32ca35812134add85689752ad"
+        },
+        {
+          "name": "lex.50.50.jaen.s2t.bin",
+          "compressed": 4819431,
+          "bytes": 9346816,
+          "sha256": "8f858a72fcbaa476c582577b04d6f5f89d645d2335b0b4a794c2706d4b1f75ff"
+        },
+        {
+          "name": "vocab.jaen.spm",
+          "compressed": 746616,
+          "bytes": 1443222,
+          "sha256": "5cb217758bae05877bb3f0c2f612e4e7c1e4cb03c10db11f4a47098d7ae62919"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-ja/llmaat_finetune10M_qe8_f2_ApiGGQIwTKuF9i_k3n9Q2Q/exported",
+      "assets": [
+        {
+          "name": "model.enja.intgemm.alphas.bin",
+          "compressed": 33052218,
+          "bytes": 43849787,
+          "sha256": "59ae659f9bb63e4f81f474fe3c03d3f4499434b5f9e779fab7c12a45f31fd562"
+        },
+        {
+          "name": "lex.50.50.enja.s2t.bin",
+          "compressed": 2341409,
+          "bytes": 4128360,
+          "sha256": "edfb7eb47b98a2689b804ab3614c31b24f1257aa54b1154da3d85e1ae8152d9f"
+        },
+        {
+          "name": "srcvocab.enja.spm",
+          "compressed": 404352,
+          "bytes": 796275,
+          "sha256": "970c98d174fc01e0339fbabbf45af36a4be3f26f819ec1a5ea1189f71e091889"
+        },
+        {
+          "name": "trgvocab.enja.spm",
+          "compressed": 431278,
+          "bytes": 827144,
+          "sha256": "3b3d9f8f3a034d98d0a476f1794fa79c01e4e98a967ceb6777a66ba2d03ec1e1"
+        }
+      ]
+    }
+  },
+  {
+    "code": "fr",
+    "label": "Français",
+    "to_en": {
+      "dir": "models/fr-en/retrain_hr_EFgIftH_RrCyzl5gjemVNg/exported",
+      "assets": [
+        {
+          "name": "model.fren.intgemm.alphas.bin",
+          "compressed": 23175075,
+          "bytes": 31561787,
+          "sha256": "15f997bc0d13808b0b0fbd0786e684a3c8a52adcd8071844b76123fdacbf2b90"
+        },
+        {
+          "name": "lex.50.50.fren.s2t.bin",
+          "compressed": 2649934,
+          "bytes": 4824120,
+          "sha256": "87c6752ea908f5f0347c10ac0cf7d80d9c2f4f20c81c90168f3e8230b56d4440"
+        },
+        {
+          "name": "vocab.fren.spm",
+          "compressed": 409706,
+          "bytes": 814404,
+          "sha256": "783abf3abe075afdf8d85d233994bef2c3a064e935ab1bed946820aff6ac002a"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-fr/retrain_hr_NLIxDbE1TBGyOTI-zwZagw/exported",
+      "assets": [
+        {
+          "name": "model.enfr.intgemm.alphas.bin",
+          "compressed": 23045432,
+          "bytes": 31561787,
+          "sha256": "6322e296d4fecfe395a8d5723da4ec37ecbe6d7613bb1dfcf4b28e2a47498b68"
+        },
+        {
+          "name": "lex.50.50.enfr.s2t.bin",
+          "compressed": 2297334,
+          "bytes": 4372936,
+          "sha256": "2585ed98d3af0bc949865aedeb390493d591f56870814376e73e4144c41ed059"
+        },
+        {
+          "name": "vocab.enfr.spm",
+          "compressed": 409706,
+          "bytes": 814404,
+          "sha256": "783abf3abe075afdf8d85d233994bef2c3a064e935ab1bed946820aff6ac002a"
+        }
+      ]
+    }
+  },
+  {
+    "code": "es",
+    "label": "Español",
+    "to_en": {
+      "dir": "models/es-en/retrain_hr_HbNjJ60BTwmVTbhfFxuduA/exported",
+      "assets": [
+        {
+          "name": "model.esen.intgemm.alphas.bin",
+          "compressed": 23288494,
+          "bytes": 31561787,
+          "sha256": "4aed7734152ae0045d1a69ae49c86cfda18f53c61f90e95e1d1de1c7c7c3b033"
+        },
+        {
+          "name": "lex.50.50.esen.s2t.bin",
+          "compressed": 2543246,
+          "bytes": 4636248,
+          "sha256": "e2610211d3b9577d012638fe7e7e74ed7b4b708ce96b9e792e67c282a6492daa"
+        },
+        {
+          "name": "vocab.esen.spm",
+          "compressed": 409312,
+          "bytes": 816054,
+          "sha256": "5ae254fa9b15aa182e70fd2a6186b1333c63a29a48043a9224c6aa4fcac058ad"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-es/retrain_hr_fix_names_CUAEXUHoQum_cFqh-ZAryw/exported",
+      "assets": [
+        {
+          "name": "model.enes.intgemm.alphas.bin",
+          "compressed": 22698792,
+          "bytes": 31561787,
+          "sha256": "3b1c399511c01c84c36fae5c0524df44096288efdc8236e182b5c97d7ad2244c"
+        },
+        {
+          "name": "lex.50.50.enes.s2t.bin",
+          "compressed": 2265250,
+          "bytes": 4198436,
+          "sha256": "7d51237c0a07027dcd61643cfbbb0f8c48597d19907ef53d2cae9d6bec2cf25c"
+        },
+        {
+          "name": "vocab.enes.spm",
+          "compressed": 409312,
+          "bytes": 816054,
+          "sha256": "5ae254fa9b15aa182e70fd2a6186b1333c63a29a48043a9224c6aa4fcac058ad"
+        }
+      ]
+    }
+  },
+  {
+    "code": "de",
+    "label": "Deutsch",
+    "to_en": {
+      "dir": "models/de-en/retrain_hr2_WZOW24i4QJmIib61LeHfwg/exported",
+      "assets": [
+        {
+          "name": "model.deen.intgemm.alphas.bin",
+          "compressed": 22403755,
+          "bytes": 31561787,
+          "sha256": "3e6f7c2c2425d10824797270b382bee718ff34af2cab9308841c82ca46dc6f20"
+        },
+        {
+          "name": "lex.50.50.deen.s2t.bin",
+          "compressed": 2626658,
+          "bytes": 4945796,
+          "sha256": "113b98460468360cca68c042e1cddf49c4e1931cbb975ed04349c9a3bd607010"
+        },
+        {
+          "name": "vocab.deen.spm",
+          "compressed": 413879,
+          "bytes": 810073,
+          "sha256": "69f730becafa48e3bb2c244eab66456877c08959a02f2bd5519b5a3088b62f9c"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-de/retrain_hr_fix_names_SCgGhxUPQ2WAECHLRtzrMg/exported",
+      "assets": [
+        {
+          "name": "model.ende.intgemm.alphas.bin",
+          "compressed": 22992073,
+          "bytes": 31561787,
+          "sha256": "8df29d9494d19f47fd5d97c6a73474c6f657e9f81c1a607c431d02befdf3810f"
+        },
+        {
+          "name": "lex.50.50.ende.s2t.bin",
+          "compressed": 2314750,
+          "bytes": 4347672,
+          "sha256": "7ed39f1cffbd68a27ddf05bbfe068de2060f1d7e69f1a20e27ae923551dd7393"
+        },
+        {
+          "name": "vocab.ende.spm",
+          "compressed": 413879,
+          "bytes": 810073,
+          "sha256": "69f730becafa48e3bb2c244eab66456877c08959a02f2bd5519b5a3088b62f9c"
+        }
+      ]
+    }
+  },
+  {
+    "code": "pt",
+    "label": "Português",
+    "to_en": {
+      "dir": "models/pt-en/retrain_hr_drxrs5bGSsOWvfK9lyZISw/exported",
+      "assets": [
+        {
+          "name": "model.pten.intgemm.alphas.bin",
+          "compressed": 22700409,
+          "bytes": 31561787,
+          "sha256": "7b854f1ec5a485dd33efd7c1bc01dd7d5a57f566957c5e47722af333f0ce9157"
+        },
+        {
+          "name": "lex.50.50.pten.s2t.bin",
+          "compressed": 2487847,
+          "bytes": 4634492,
+          "sha256": "2685d8b6530be92a4db4cc61f15a097eb114552be15cb6c1699e9d2d99d24470"
+        },
+        {
+          "name": "vocab.pten.spm",
+          "compressed": 408686,
+          "bytes": 816726,
+          "sha256": "d9f46182823d5bbc84201252b2dfcac28f63e561f0ec827ed858f241864c9def"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-pt/retrain_hr_aVKqP2DxQ7m60IRacm5sRg/exported",
+      "assets": [
+        {
+          "name": "model.enpt.intgemm.alphas.bin",
+          "compressed": 23546635,
+          "bytes": 31561787,
+          "sha256": "3ca4400ae45f173c3d647e169e474af804e5198cccf20bc405c93bb12bf9906d"
+        },
+        {
+          "name": "lex.50.50.enpt.s2t.bin",
+          "compressed": 2117087,
+          "bytes": 3969472,
+          "sha256": "a8f5c51abfa78cae9b8e5e4ed284491681b77efac6f9c541a1caee5a5721b12f"
+        },
+        {
+          "name": "vocab.enpt.spm",
+          "compressed": 408686,
+          "bytes": 816726,
+          "sha256": "d9f46182823d5bbc84201252b2dfcac28f63e561f0ec827ed858f241864c9def"
+        }
+      ]
+    }
+  },
+  {
+    "code": "it",
+    "label": "Italiano",
+    "to_en": {
+      "dir": "models/it-en/retrain_hr_d1nPDwVeSD6t-HdtWA4xNg/exported",
+      "assets": [
+        {
+          "name": "model.iten.intgemm.alphas.bin",
+          "compressed": 23301774,
+          "bytes": 31561787,
+          "sha256": "21b70978ce2f3b4da7a06b5de86a09abe3acd30b9eee1b2ebb3582b9bad790bf"
+        },
+        {
+          "name": "lex.50.50.iten.s2t.bin",
+          "compressed": 2532929,
+          "bytes": 4713616,
+          "sha256": "0700d6d70b30490e68ff9deca0b45b80310745b491855bde3a13e1692d0cbce1"
+        },
+        {
+          "name": "vocab.iten.spm",
+          "compressed": 407598,
+          "bytes": 812724,
+          "sha256": "3ef0211d4ae6db21440892f180f2019fe2bfc110a330ffa9d2eca9665e4f2bc5"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-it/retrain_hr_fix_names_GPSr_u8PSmC9fOx1ZDCHoA/exported",
+      "assets": [
+        {
+          "name": "model.enit.intgemm.alphas.bin",
+          "compressed": 23892889,
+          "bytes": 31561787,
+          "sha256": "248f47568788ecc351da7e5e07064d4153b4f71e011364ae2c931ffeec4d1cc2"
+        },
+        {
+          "name": "lex.50.50.enit.s2t.bin",
+          "compressed": 2209348,
+          "bytes": 4133192,
+          "sha256": "8b21914804625b2777dae7fdb636eb78f02a3eb8b7bceaa50f29ac740961da93"
+        },
+        {
+          "name": "vocab.enit.spm",
+          "compressed": 407598,
+          "bytes": 812724,
+          "sha256": "3ef0211d4ae6db21440892f180f2019fe2bfc110a330ffa9d2eca9665e4f2bc5"
+        }
+      ]
+    }
+  },
+  {
+    "code": "nl",
+    "label": "Nederlands",
+    "to_en": {
+      "dir": "models/nl-en/retrain_hr_JbTCb42HREGvK8d6aOCjFQ/exported",
+      "assets": [
+        {
+          "name": "model.nlen.intgemm.alphas.bin",
+          "compressed": 22647743,
+          "bytes": 31561787,
+          "sha256": "ff987741ff15a5d94fff16cbef28f2b0a85a6e9547d982fad60ac09d16d11270"
+        },
+        {
+          "name": "lex.50.50.nlen.s2t.bin",
+          "compressed": 2616098,
+          "bytes": 4862412,
+          "sha256": "811ac8f9dcbd12706e2d73a7057a7bbe6b9f0607d15170ffe9439977e8229b41"
+        },
+        {
+          "name": "vocab.nlen.spm",
+          "compressed": 410222,
+          "bytes": 807708,
+          "sha256": "c09588ca5662b230ed65bd39a07f58d9f7dd21c3a19e4aeb1bff39bf3b297c56"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-nl/retrain_hr_fix_names_fR8XhBiBQniIbi4I_ebJ2Q/exported",
+      "assets": [
+        {
+          "name": "model.ennl.intgemm.alphas.bin",
+          "compressed": 23386633,
+          "bytes": 31561787,
+          "sha256": "7e8402da61972dc2fdcf7147c7f1e12f7916a6d9349514ee7a731288357575a9"
+        },
+        {
+          "name": "lex.50.50.ennl.s2t.bin",
+          "compressed": 2155034,
+          "bytes": 4030624,
+          "sha256": "bb4922718f8ca6d746ad090c0a88110a664dc050ee3f311bce33698b4e1679e9"
+        },
+        {
+          "name": "vocab.ennl.spm",
+          "compressed": 410222,
+          "bytes": 807708,
+          "sha256": "c09588ca5662b230ed65bd39a07f58d9f7dd21c3a19e4aeb1bff39bf3b297c56"
+        }
+      ]
+    }
+  },
+  {
+    "code": "pl",
+    "label": "Polski",
+    "to_en": {
+      "dir": "models/pl-en/retrain_hr_HLLa6ZwsSomB0kyBr7Iz6w/exported",
+      "assets": [
+        {
+          "name": "model.plen.intgemm.alphas.bin",
+          "compressed": 22630393,
+          "bytes": 31561787,
+          "sha256": "06dbab3baa3bbceab746bc6a3bba807878f38536382c03acddf59d3edf3b5d94"
+        },
+        {
+          "name": "lex.50.50.plen.s2t.bin",
+          "compressed": 2489764,
+          "bytes": 4964208,
+          "sha256": "b295dfefa7022a62e105276e8c39fdfd67bffe588f4fd78583edd4e04ee0cb3b"
+        },
+        {
+          "name": "vocab.plen.spm",
+          "compressed": 413194,
+          "bytes": 821612,
+          "sha256": "2000f182efa8ce5f69bc3f9e574666b5bc2c0af684eedd32f69d15aa9021ea85"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-pl/llmaat-newspalm-diverse10m-hymt2_GXfwJfiKQPWt3vZprSkDDA/exported",
+      "assets": [
+        {
+          "name": "model.enpl.intgemm.alphas.bin",
+          "compressed": 23057139,
+          "bytes": 31561787,
+          "sha256": "e96aa79109012aca799df00761f3b63600bf2e202c45301d8374f27293f826bd"
+        },
+        {
+          "name": "lex.50.50.enpl.s2t.bin",
+          "compressed": 1475670,
+          "bytes": 2766532,
+          "sha256": "becefd887824c0785364701fc2e43bd8bd193d15db53ee3bfebe1c26c6c57868"
+        },
+        {
+          "name": "vocab.enpl.spm",
+          "compressed": 413194,
+          "bytes": 821612,
+          "sha256": "2000f182efa8ce5f69bc3f9e574666b5bc2c0af684eedd32f69d15aa9021ea85"
+        }
+      ]
+    }
+  },
+  {
+    "code": "uk",
+    "label": "Українська",
+    "to_en": {
+      "dir": "models/uk-en/spring-2024_WEPBsc-zQWSDn34b5KFscw/exported",
+      "assets": [
+        {
+          "name": "model.uken.intgemm.alphas.bin",
+          "compressed": 12677432,
+          "bytes": 17141051,
+          "sha256": "2e7b8bc9d2569d8b4ae244e964cdc343a0aa3735cc83ecb664be84a37cb45f48"
+        },
+        {
+          "name": "lex.50.50.uken.s2t.bin",
+          "compressed": 1790588,
+          "bytes": 3914120,
+          "sha256": "32b5e0df493671a223cb5cb32430181cbb7fe6b5562c91dbc3d35410d37e5ff6"
+        },
+        {
+          "name": "vocab.uken.spm",
+          "compressed": 415266,
+          "bytes": 886410,
+          "sha256": "8b51480dfc4ca2d7a08d2bfdaa9e57353ca97e6cf3d5f9aba4c0179d3665bfc0"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-uk/spring-2024_J4QWVDPJQdOGbUB0xfzj1Q/exported",
+      "assets": [
+        {
+          "name": "model.enuk.intgemm.alphas.bin",
+          "compressed": 12679068,
+          "bytes": 17141051,
+          "sha256": "66d2bc90cf1079743afb8c71e95182007c884c8f8a511685c1d47edda4a3e8af"
+        },
+        {
+          "name": "lex.50.50.enuk.s2t.bin",
+          "compressed": 1350156,
+          "bytes": 2822044,
+          "sha256": "8f63978540e82a2cae89101cab9a35e7ea0abd3de1fe234b2f769ed378b894f9"
+        },
+        {
+          "name": "vocab.enuk.spm",
+          "compressed": 414957,
+          "bytes": 885736,
+          "sha256": "330fe40da410c7a41fcbf6aa98a2e619600b235b278c186c0f04c8ad1c2fbb7d"
+        }
+      ]
+    }
+  },
+  {
+    "code": "tr",
+    "label": "Türkçe",
+    "to_en": {
+      "dir": "models/tr-en/spring-2024_SDD81N6sRu61LOL4xZJc-Q/exported",
+      "assets": [
+        {
+          "name": "model.tren.intgemm.alphas.bin",
+          "compressed": 13093223,
+          "bytes": 17141051,
+          "sha256": "d925534bc877ee8377c60b6f1677bbd71d0884103df4e94acbfec854f0a458fb"
+        },
+        {
+          "name": "lex.50.50.tren.s2t.bin",
+          "compressed": 2144863,
+          "bytes": 4964736,
+          "sha256": "3e32f1d5e173f0b4dfa504eacb5684449c25b9d92911ab7339e2ef22d614176a"
+        },
+        {
+          "name": "vocab.tren.spm",
+          "compressed": 395484,
+          "bytes": 798419,
+          "sha256": "756e6de004c94399fdc1fdc8166782ec02ee60436e5c8ebe7bd37f01c0c639cd"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-tr/spring-2024_LiFGeNrEQpKdNlziG2qP_A/exported",
+      "assets": [
+        {
+          "name": "model.entr.intgemm.alphas.bin",
+          "compressed": 13159314,
+          "bytes": 17141051,
+          "sha256": "ea3cd4ee09de190df265c78d84260e277a9a8a3ddff05eb55d72afe7fc0fdbf4"
+        },
+        {
+          "name": "lex.50.50.entr.s2t.bin",
+          "compressed": 1546258,
+          "bytes": 3261300,
+          "sha256": "3aba0be842bd4c192659c781e6fdce8eb9b2b1fff29a40d22f75da369d59f46f"
+        },
+        {
+          "name": "vocab.entr.spm",
+          "compressed": 395473,
+          "bytes": 798793,
+          "sha256": "a220363d60391f7ce3df8ec9785424dbc00c24d5786d1a4308cf8ca3ed3385c2"
+        }
+      ]
+    }
+  },
+  {
+    "code": "ar",
+    "label": "العربية",
+    "to_en": {
+      "dir": "models/ar-en/experiments-ar-v2.2-split-vocab-aug-nocase_FWFsHyk-SD-j-i9Z-rLj-w/exported",
+      "assets": [
+        {
+          "name": "model.aren.intgemm.alphas.bin",
+          "compressed": 30454343,
+          "bytes": 42992955,
+          "sha256": "f3888b9db780da4d681aaf987adfcd6ea54f82dd14ed2594b2b7ac7d253b6290"
+        },
+        {
+          "name": "lex.50.50.aren.s2t.bin",
+          "compressed": 2260042,
+          "bytes": 4624316,
+          "sha256": "8aef44303621870863d20a27f3606470dc4677214374ad6ba56c2abe07b4f428"
+        },
+        {
+          "name": "vocab.aren.spm",
+          "compressed": 416700,
+          "bytes": 860035,
+          "sha256": "51b4ee3f828d10015464523d0b4f5a6c086b0b2a9bde716a581001cf6c260366"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-ar/experiments-ar-v2.1-student_C4jFEo1gRkWiAvM13-4hcw/exported",
+      "assets": [
+        {
+          "name": "model.enar.intgemm.alphas.bin",
+          "compressed": 32224151,
+          "bytes": 42992955,
+          "sha256": "988c78be70a37ae8a63eb8e8ecbef5fc6854522a6f3275a08e2c693e261f8518"
+        },
+        {
+          "name": "lex.50.50.enar.s2t.bin",
+          "compressed": 1633784,
+          "bytes": 3129264,
+          "sha256": "ac28575c27b29839009c67ccadb3968c2bf15638dc077bbfe6b042b4e5506a6c"
+        },
+        {
+          "name": "vocab.enar.spm",
+          "compressed": 418930,
+          "bytes": 863591,
+          "sha256": "8d93c54aa5e2044c416ec680b5ff9af0227bd698521666e8b1a1ea1b041fbae8"
+        }
+      ]
+    }
+  },
+  {
+    "code": "vi",
+    "label": "Tiếng Việt",
+    "to_en": {
+      "dir": "models/vi-en/spring-2024_Nc0SHbrgQaiFt4_FmKBXOA/exported",
+      "assets": [
+        {
+          "name": "model.vien.intgemm.alphas.bin",
+          "compressed": 12914609,
+          "bytes": 17141051,
+          "sha256": "de4bf2b9ffb4d910e32720ec3a43655fb6f4062ce5219332f824fc1bdca7a5f4"
+        },
+        {
+          "name": "lex.50.50.vien.s2t.bin",
+          "compressed": 1887658,
+          "bytes": 3910184,
+          "sha256": "3a071ed3d982f6eb6ee116b84067bf70041e4229e43ea65ecb6d7c2796e8851b"
+        },
+        {
+          "name": "vocab.vien.spm",
+          "compressed": 375643,
+          "bytes": 757250,
+          "sha256": "cb152765d1e71ea3cf96fdb339c764b7201be7b9ab32e20cfebcf16a20fc0939"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-vi/test_prompsit_Ep8JhBQ3QRizDT91JVy8KQ/exported",
+      "assets": [
+        {
+          "name": "model.envi.intgemm.alphas.bin",
+          "compressed": 24244705,
+          "bytes": 31561787,
+          "sha256": "04fa6044593a404c2aa02b3096f203880852df6f8f41e5eb966ed9f2b4366737"
+        },
+        {
+          "name": "lex.50.50.envi.s2t.bin",
+          "compressed": 2246027,
+          "bytes": 4597684,
+          "sha256": "18116817fcd3d24dcdfd97cb57e9e60472800dae3b8a007f6f36d61d645f699c"
+        },
+        {
+          "name": "vocab.envi.spm",
+          "compressed": 400183,
+          "bytes": 785200,
+          "sha256": "76daa9a49e393e50c865c889290e4dc36e9453e5e1ec9df7b9f3bc39ea782537"
+        }
+      ]
+    }
+  },
+  {
+    "code": "th",
+    "label": "ไทย",
+    "to_en": {
+      "dir": "models/th-en/new-opuscleaner-en-th_aIiNAAZbRny4ODcYGOMlEA/exported",
+      "assets": [
+        {
+          "name": "model.then.intgemm.alphas.bin",
+          "compressed": 22974117,
+          "bytes": 31561787,
+          "sha256": "f70a501324743668b031bee19cd001a66839e8e5dfc0b4a1c44d5ea99d4e8d66"
+        },
+        {
+          "name": "lex.50.50.then.s2t.bin",
+          "compressed": 2239323,
+          "bytes": 4487056,
+          "sha256": "3a7661a7f5c811c83f05f53008083b042fea0334fc6044ca1fda4982a8d48453"
+        },
+        {
+          "name": "vocab.then.spm",
+          "compressed": 451231,
+          "bytes": 995429,
+          "sha256": "b625d3dcdfa2b4bbec496c9a0a30d169c917464ac5ea75506c0699972fea95f0"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-th/new-opuscleaner-en-th_QgTVSIrdTayM82LkahKJ9Q/exported",
+      "assets": [
+        {
+          "name": "model.enth.intgemm.alphas.bin",
+          "compressed": 23373213,
+          "bytes": 31561787,
+          "sha256": "5d803c73ebf78966783c0b0c767f9d2f005e570987f129040d2ab8cc2c90b51f"
+        },
+        {
+          "name": "lex.50.50.enth.s2t.bin",
+          "compressed": 1589229,
+          "bytes": 2994196,
+          "sha256": "879b383d2ec7fdd3fbe912535db52267fc3b3511fbcaf5dab01c4677433f085f"
+        },
+        {
+          "name": "vocab.enth.spm",
+          "compressed": 450379,
+          "bytes": 993517,
+          "sha256": "5deff7093d558768f8c22406449202e27595f023cc383a2b66beed240ed46443"
+        }
+      ]
+    }
+  },
+  {
+    "code": "id",
+    "label": "Bahasa Indonesia",
+    "to_en": {
+      "dir": "models/id-en/spring-2024_Yl0wXq-iQE6G9PpA3AQfcg/exported",
+      "assets": [
+        {
+          "name": "model.iden.intgemm.alphas.bin",
+          "compressed": 13010657,
+          "bytes": 17141051,
+          "sha256": "eeed3d8c2c78ec7011b31b2419e1d2dfdf2a7cc0ee0dbb1fcd164c934cb5d328"
+        },
+        {
+          "name": "lex.50.50.iden.s2t.bin",
+          "compressed": 1818222,
+          "bytes": 4050348,
+          "sha256": "7a543087d4e9c1fe2f6b6f735b5e31aeadab80235e734c0388278722042ee3a2"
+        },
+        {
+          "name": "vocab.iden.spm",
+          "compressed": 379859,
+          "bytes": 772941,
+          "sha256": "a2dd1462abd17cccbbf3fefc562131f06b293f8ff6a5efad73ebb0176810d835"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-id/spring-2024_bbjDBFoDTNGSUo2if3ET_A/exported",
+      "assets": [
+        {
+          "name": "model.enid.intgemm.alphas.bin",
+          "compressed": 12503257,
+          "bytes": 17141051,
+          "sha256": "f81f13eef703a4e0650ffc3138a0f4bab7b6c8bfd173ef1b7bda68d16b8bc7e8"
+        },
+        {
+          "name": "lex.50.50.enid.s2t.bin",
+          "compressed": 1734565,
+          "bytes": 3515428,
+          "sha256": "d37f72bcab6e7bc52fd223350f95521b5810bb2486a97275f86077988fced3f4"
+        },
+        {
+          "name": "vocab.enid.spm",
+          "compressed": 379806,
+          "bytes": 773211,
+          "sha256": "61bc7db24d3b6de638a02a280580a273fe0c942ecbe8a8204b2f81978211db22"
+        }
+      ]
+    }
+  },
+  {
+    "code": "ms",
+    "label": "Bahasa Melayu",
+    "to_en": {
+      "dir": "models/ms-en/h1-2025_afzwIUAqQRWx5PtvozOHnw/exported",
+      "assets": [
+        {
+          "name": "model.msen.intgemm.alphas.bin",
+          "compressed": 12538542,
+          "bytes": 17141051,
+          "sha256": "db5c9415591f8a35c5c72046227b9c9398acade5df8afb5e6ac9f11f7d6650d5"
+        },
+        {
+          "name": "lex.50.50.msen.s2t.bin",
+          "compressed": 2141259,
+          "bytes": 4371896,
+          "sha256": "1ef575be54a310eeace84c52e609f2a8c292f3c4b170376ee6ee3524c0c30316"
+        },
+        {
+          "name": "vocab.msen.spm",
+          "compressed": 403877,
+          "bytes": 802191,
+          "sha256": "6db8c20803d5f9c9fff2b6c3950f5bda4a9fa14aaef1d92818f8a3d53fd850f9"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-ms/h1-2025_Ba76abX1Qtums6Vbv95tzg/exported",
+      "assets": [
+        {
+          "name": "model.enms.intgemm.alphas.bin",
+          "compressed": 13039668,
+          "bytes": 17141051,
+          "sha256": "3d6961462ffa711413d513624d7e6399b3560c2b0994daa73b0a45699e657af8"
+        },
+        {
+          "name": "lex.50.50.enms.s2t.bin",
+          "compressed": 2044118,
+          "bytes": 3936428,
+          "sha256": "be8fec4866c9ed2cf669adaea2e259c4c22f34838032eb0ee117c10fcb968c4c"
+        },
+        {
+          "name": "vocab.enms.spm",
+          "compressed": 404033,
+          "bytes": 802440,
+          "sha256": "c1f182330fb8c80778da36dd6e5bde59464db2390f623ea62817081cc759695a"
+        }
+      ]
+    }
+  },
+  {
+    "code": "fa",
+    "label": "فارسی",
+    "to_en": {
+      "dir": "models/fa-en/h1-2025_dyvKzoMQToKWHx7bbP-TtQ/exported",
+      "assets": [
+        {
+          "name": "model.faen.intgemm.alphas.bin",
+          "compressed": 13071390,
+          "bytes": 17141051,
+          "sha256": "aa326306c177e11129de5bfeba518abc499c0b6005492766748a9c9ea6f4c712"
+        },
+        {
+          "name": "lex.50.50.faen.s2t.bin",
+          "compressed": 1939291,
+          "bytes": 3896420,
+          "sha256": "4828cb060bd4375f8aabb85fed39c18aca52b738838394546f2ddbf707a6f28e"
+        },
+        {
+          "name": "vocab.faen.spm",
+          "compressed": 416123,
+          "bytes": 843153,
+          "sha256": "bf36943053883d6c0fc98c2985f676a0a37042e796bad0e3df0a813d9d5393f4"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-fa/h1-2025_c_TYU1BOTByxOnnkAunO7g/exported",
+      "assets": [
+        {
+          "name": "model.enfa.intgemm.alphas.bin",
+          "compressed": 13058508,
+          "bytes": 17141051,
+          "sha256": "456ad3952bcc59d208c76baba4dcef340ee4239416bd760d6fec27f9a16228f8"
+        },
+        {
+          "name": "lex.50.50.enfa.s2t.bin",
+          "compressed": 1728367,
+          "bytes": 3631332,
+          "sha256": "8542e7fb2bfa3a11b89f8392b8adb0dbbf863cd34569488b7c4535a91c3ae6b4"
+        },
+        {
+          "name": "vocab.enfa.spm",
+          "compressed": 416223,
+          "bytes": 843133,
+          "sha256": "6435d3d9d766159fe192ab90892540b438ad7adb7ab4ea4049f68d0b4cdea3bd"
+        }
+      ]
+    }
+  },
+  {
+    "code": "hi",
+    "label": "हिन्दी",
+    "to_en": {
+      "dir": "models/hi-en/h1-2025_IcUQD-GbSJWB6WV08oDoEw/exported",
+      "assets": [
+        {
+          "name": "model.hien.intgemm.alphas.bin",
+          "compressed": 12752013,
+          "bytes": 17141051,
+          "sha256": "c82fd6ed3794b79fb9dde0718a22324502a408a9eca73497b5d0a4b8024ec6de"
+        },
+        {
+          "name": "lex.50.50.hien.s2t.bin",
+          "compressed": 2319675,
+          "bytes": 4605984,
+          "sha256": "e789be33dfdb639e98f5cf9eb01aa945ec3c882f68f3c8860389cf846f0112d8"
+        },
+        {
+          "name": "vocab.hien.spm",
+          "compressed": 430096,
+          "bytes": 925436,
+          "sha256": "9cbc02094ac2ebd75211b3bb6789a9d6fa112ce3c08e897f1645f18b21fbab00"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-hi/h1-2025_KoJuCNf_Q42R2Bz6j2jlOQ/exported",
+      "assets": [
+        {
+          "name": "model.enhi.intgemm.alphas.bin",
+          "compressed": 12736263,
+          "bytes": 17141051,
+          "sha256": "18682fa6aa1c1b2f78a6fcbcb354755094d623e65436ef7821720c5213e11a49"
+        },
+        {
+          "name": "lex.50.50.enhi.s2t.bin",
+          "compressed": 1690062,
+          "bytes": 3504820,
+          "sha256": "b473f6fe41cdb7c1dbeeb714fc50314feab77b0af2b2da6f7830ee14492dd847"
+        },
+        {
+          "name": "vocab.enhi.spm",
+          "compressed": 430026,
+          "bytes": 925360,
+          "sha256": "8017cbf812bae400794c424699b89de90db06ac7a4ca67a420013a9f68b270c1"
+        }
+      ]
+    }
+  },
+  {
+    "code": "cs",
+    "label": "Čeština",
+    "to_en": {
+      "dir": "models/cs-en/retrain_hr_EwWhUov8TP6D_oolATvbUA/exported",
+      "assets": [
+        {
+          "name": "model.csen.intgemm.alphas.bin",
+          "compressed": 22830296,
+          "bytes": 31561787,
+          "sha256": "c815273b31074492eaab0ccd78d33d7ac16f94088707ab2492abaedcb9ee0b75"
+        },
+        {
+          "name": "lex.50.50.csen.s2t.bin",
+          "compressed": 2493702,
+          "bytes": 4990588,
+          "sha256": "eba6bd9575251525f1941640ea0b6527a06e72a46421579eafea04d635ee20a8"
+        },
+        {
+          "name": "vocab.csen.spm",
+          "compressed": 412691,
+          "bytes": 815154,
+          "sha256": "ee4b8ce15c8e1237c5f7a2d04741341beb0a5d5c09820f7ec08f13ee2b212755"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-cs/retrain_hr_F_JF0vqvSjSwn3caQQcicA/exported",
+      "assets": [
+        {
+          "name": "model.encs.intgemm.alphas.bin",
+          "compressed": 23192301,
+          "bytes": 31561787,
+          "sha256": "1d7855f91c3e2b8ef79fbea62707d46ceb8a1ad01834ef6dd500f32a7006cc2c"
+        },
+        {
+          "name": "lex.50.50.encs.s2t.bin",
+          "compressed": 1896925,
+          "bytes": 3572436,
+          "sha256": "699b9b59fe3acbcddf831380024b2e139f2cbe225dce96d59ade2b159318f58b"
+        },
+        {
+          "name": "vocab.encs.spm",
+          "compressed": 412691,
+          "bytes": 815154,
+          "sha256": "ee4b8ce15c8e1237c5f7a2d04741341beb0a5d5c09820f7ec08f13ee2b212755"
+        }
+      ]
+    }
+  },
+  {
+    "code": "sv",
+    "label": "Svenska",
+    "to_en": {
+      "dir": "models/sv-en/spring-2024_ObaRXwXeSW6HA_-J5_dE-g/exported",
+      "assets": [
+        {
+          "name": "model.sven.intgemm.alphas.bin",
+          "compressed": 12847259,
+          "bytes": 17141051,
+          "sha256": "92d79e2725718b84aed486473bdfcbe6bba3e7094922d4bead8a121cfa346372"
+        },
+        {
+          "name": "lex.50.50.sven.s2t.bin",
+          "compressed": 2165215,
+          "bytes": 4645680,
+          "sha256": "1c4640765e806d905cdc4f51158f6f869c78709b9e8a43070877965fa13c160e"
+        },
+        {
+          "name": "vocab.sven.spm",
+          "compressed": 397625,
+          "bytes": 793049,
+          "sha256": "93427195fac4125722ed778707478ef78cb77b3fdf1ed5b93bee9fd36e30a8ec"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-sv/spring-2024_bQQme71PS4eZRDl3NM-kgA/exported",
+      "assets": [
+        {
+          "name": "model.ensv.intgemm.alphas.bin",
+          "compressed": 12775086,
+          "bytes": 17141051,
+          "sha256": "65ea0db8e658435846f297384face62dbf1804cfc92de8388b0e368e6ecc25a7"
+        },
+        {
+          "name": "lex.50.50.ensv.s2t.bin",
+          "compressed": 1921270,
+          "bytes": 3948180,
+          "sha256": "5761c39887a0e0cd3dd38d22cadc31cecd2a43b0514c4bba96b426736e7fd72d"
+        },
+        {
+          "name": "vocab.ensv.spm",
+          "compressed": 398384,
+          "bytes": 793868,
+          "sha256": "ff7e366ff4228107e58d76ca348e7dea2eb325452363d68e0047e97fb483e40e"
+        }
+      ]
+    }
+  },
+  {
+    "code": "da",
+    "label": "Dansk",
+    "to_en": {
+      "dir": "models/da-en/spring-2024_U1vVpsWWT-K4L9pRfP1K1g/exported",
+      "assets": [
+        {
+          "name": "model.daen.intgemm.alphas.bin",
+          "compressed": 12525769,
+          "bytes": 17141051,
+          "sha256": "2c1ace24220c905404bbb1de14bfeda8a391ef8d6c56f3b193a9d3e340d99b12"
+        },
+        {
+          "name": "lex.50.50.daen.s2t.bin",
+          "compressed": 2170970,
+          "bytes": 4489412,
+          "sha256": "e5f50fba646e0d3cedf2957575aa84c3bdca6798ce32ccd63c956fc043d774a3"
+        },
+        {
+          "name": "vocab.daen.spm",
+          "compressed": 399344,
+          "bytes": 796018,
+          "sha256": "b9392fcd9c53b802628d33a160f6eb52ca3d25a07ec9e015ab93b6bd5c7e8033"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-da/spring-2024_XUm0Ij8WSfabkKeKA_Xv_g/exported",
+      "assets": [
+        {
+          "name": "model.enda.intgemm.alphas.bin",
+          "compressed": 12723889,
+          "bytes": 17141051,
+          "sha256": "0157ed1162dd5a7a0fc6a3cc86014ec21cb47a8febf77164df24d8921270bb29"
+        },
+        {
+          "name": "lex.50.50.enda.s2t.bin",
+          "compressed": 1582768,
+          "bytes": 3864788,
+          "sha256": "d183786cae59a5df06d5b00c58e3ec2a5791d302240a65540fc6a1da2b66eada"
+        },
+        {
+          "name": "vocab.enda.spm",
+          "compressed": 398818,
+          "bytes": 795349,
+          "sha256": "b06349522bf053e4a6f01efc4d1450e4fe35717a938a82831988c087229c9619"
+        }
+      ]
+    }
+  },
+  {
+    "code": "fi",
+    "label": "Suomi",
+    "to_en": {
+      "dir": "models/fi-en/retrain_hr_C7-zSzS7Tm6zkOfVP7k0Gw/exported",
+      "assets": [
+        {
+          "name": "model.fien.intgemm.alphas.bin",
+          "compressed": 22935246,
+          "bytes": 31561787,
+          "sha256": "e3887341f18bcc7787d9b59eb1229b56eefce18d49b7ebf1e62c55d65a377321"
+        },
+        {
+          "name": "lex.50.50.fien.s2t.bin",
+          "compressed": 2580517,
+          "bytes": 5195132,
+          "sha256": "8bad431e07b062ba47f363b76e4656cc743fd608316d8a4830a4315e44ac9abb"
+        },
+        {
+          "name": "vocab.fien.spm",
+          "compressed": 414280,
+          "bytes": 818770,
+          "sha256": "6a866911427f2916609ae89c7f2f04a78de3fdd8aa183039ecba986635d4f246"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-fi/retrain_hr_b45LsGaNQFyDRhHAvBbKrA/exported",
+      "assets": [
+        {
+          "name": "model.enfi.intgemm.alphas.bin",
+          "compressed": 22580027,
+          "bytes": 31561787,
+          "sha256": "88b0caa4cc6980d632801cb2b1950748f1dc43ad2ac83678917ad86c720b5cdd"
+        },
+        {
+          "name": "lex.50.50.enfi.s2t.bin",
+          "compressed": 1875557,
+          "bytes": 3490092,
+          "sha256": "26e95a87f87e4b0fa9a35524cf9fea691204504453877ba4ac81ccc66af1488c"
+        },
+        {
+          "name": "vocab.enfi.spm",
+          "compressed": 414280,
+          "bytes": 818770,
+          "sha256": "6a866911427f2916609ae89c7f2f04a78de3fdd8aa183039ecba986635d4f246"
+        }
+      ]
+    }
+  },
+  {
+    "code": "no",
+    "label": "Norsk",
+    "to_en": {
+      "dir": "models/no-en/h1-2025_YKogHXi6Q4es3P7fEWEaBw/exported",
+      "assets": [
+        {
+          "name": "model.noen.intgemm.alphas.bin",
+          "compressed": 13193689,
+          "bytes": 17141051,
+          "sha256": "00ab7b969156f6c948be59dad4755e47a24eeb31aa39f02f1de7bce43081cc2a"
+        },
+        {
+          "name": "lex.50.50.noen.s2t.bin",
+          "compressed": 2308582,
+          "bytes": 4517876,
+          "sha256": "cc07976874c905e859918be71d3fe993c9ec8696d986db2418bb1a16ff4ea500"
+        },
+        {
+          "name": "vocab.noen.spm",
+          "compressed": 409135,
+          "bytes": 802367,
+          "sha256": "23eb1743070efac5a447f4f72aafda69b1985af272cece85a2f0bb08e6fcdeef"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-no/h1-2025_A0d8NsivR6Szy2dI4Nz6FQ/exported",
+      "assets": [
+        {
+          "name": "model.enno.intgemm.alphas.bin",
+          "compressed": 12713727,
+          "bytes": 17141051,
+          "sha256": "78429eb7f544361061c9d9ec2f0872adf30b76e4c9ef3dbaab1210a0f2aa19b5"
+        },
+        {
+          "name": "lex.50.50.enno.s2t.bin",
+          "compressed": 2193397,
+          "bytes": 4234572,
+          "sha256": "0780a1659ef460864ba92da6d58ca6f9056fb8ec8be507c189aeb25ce23e429f"
+        },
+        {
+          "name": "vocab.enno.spm",
+          "compressed": 409037,
+          "bytes": 802190,
+          "sha256": "cad75f2c3eccb9545b571ca32f235e6ffaae6d8a77bfa808cf8068948c421f10"
+        }
+      ]
+    }
+  },
+  {
+    "code": "el",
+    "label": "Ελληνικά",
+    "to_en": {
+      "dir": "models/el-en/spring-2024_RJucgx7LRMKB9E4oSSzdtA/exported",
+      "assets": [
+        {
+          "name": "model.elen.intgemm.alphas.bin",
+          "compressed": 12696541,
+          "bytes": 17141051,
+          "sha256": "0a43c3716156061494d995d0c88113e789f8d919e0c88a15bc1ad360e0482a8c"
+        },
+        {
+          "name": "lex.50.50.elen.s2t.bin",
+          "compressed": 1851246,
+          "bytes": 4295860,
+          "sha256": "2c969b069b3d230feddd17db2d74eb658a9b33b960d2d40adbca5496c9784e85"
+        },
+        {
+          "name": "vocab.elen.spm",
+          "compressed": 419174,
+          "bytes": 894960,
+          "sha256": "e1a1298cc2cf3968f3d7cc3b36bc463a4e1bf154272e8fb2f15142b54edc4349"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-el/spring-2024_Y3ThG3XkTxG4ROUQK2LpVg/exported",
+      "assets": [
+        {
+          "name": "model.enel.intgemm.alphas.bin",
+          "compressed": 12808027,
+          "bytes": 17141051,
+          "sha256": "724b358d399c6b23444de36d76e9e2630c7024c29d9e617323b820a11631535a"
+        },
+        {
+          "name": "lex.50.50.enel.s2t.bin",
+          "compressed": 1352643,
+          "bytes": 2856724,
+          "sha256": "c2acd9241eb8a1e5b13a43efa5723628839d6e3b3dc7b93e2f20990a6ab81e24"
+        },
+        {
+          "name": "vocab.enel.spm",
+          "compressed": 419275,
+          "bytes": 896168,
+          "sha256": "0ffc5569d7f400f03539c5fc3e28ff35f1d0381eba0ec866c44aef0c26f3ce5e"
+        }
+      ]
+    }
+  },
+  {
+    "code": "he",
+    "label": "עברית",
+    "to_en": {
+      "dir": "models/he-en/h1-2025_IZKPrf3xQaKu56F3zmH0cw/exported",
+      "assets": [
+        {
+          "name": "model.heen.intgemm.alphas.bin",
+          "compressed": 12999905,
+          "bytes": 17141051,
+          "sha256": "7291cab3ec483b8cf524da96201fe947dca8c550132be21a06badeb946b5c079"
+        },
+        {
+          "name": "lex.50.50.heen.s2t.bin",
+          "compressed": 2232949,
+          "bytes": 4636028,
+          "sha256": "427c88732cb93b28d2a947cace79f62aabceb7d6f4438516e85994b14a73b68e"
+        },
+        {
+          "name": "vocab.heen.spm",
+          "compressed": 411769,
+          "bytes": 845177,
+          "sha256": "45f5d413b9208c5f24340ab0e20a63604a572784d289baa2d788deea946f79a2"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-he/h1-2025_QtanzRiDRISacRVw4WzWYQ/exported",
+      "assets": [
+        {
+          "name": "model.enhe.intgemm.alphas.bin",
+          "compressed": 12979964,
+          "bytes": 17141051,
+          "sha256": "e37ac6e6f131704c85deb94a657aa20afbb44db2879f44aec9c33a34f4467587"
+        },
+        {
+          "name": "lex.50.50.enhe.s2t.bin",
+          "compressed": 1567190,
+          "bytes": 3066048,
+          "sha256": "8795f4c5e19b4a196c9ed394c275a28a09e5ddbbf47ae16faa4446bf2b8bc7d9"
+        },
+        {
+          "name": "vocab.enhe.spm",
+          "compressed": 411686,
+          "bytes": 845017,
+          "sha256": "672b334afa84011200fdaee02c2fc7810910c35ae9ea7619be073c851703ce9e"
+        }
+      ]
+    }
+  },
+  {
+    "code": "hu",
+    "label": "Magyar",
+    "to_en": {
+      "dir": "models/hu-en/andre_xxxxxxxxRxSxxxxxxxxxxA/exported",
+      "assets": [
+        {
+          "name": "model.huen.intgemm.alphas.bin",
+          "compressed": 13181613,
+          "bytes": 17140899,
+          "sha256": "518356dbb0c071739318601963a87580fb41732652f52bd3635246330c186d9e"
+        },
+        {
+          "name": "lex.50.50.huen.s2t.bin",
+          "compressed": 2778202,
+          "bytes": 5162428,
+          "sha256": "fff56b2501258ec4c46a8fc715caee7aeb15d853f859cdfacd3ef9903ed2fff1"
+        },
+        {
+          "name": "vocab.huen.spm",
+          "compressed": 419908,
+          "bytes": 820746,
+          "sha256": "0db772702235b02d1f29abafb7a49ed77e54c60245b3a46e90716e74263aedd6"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-hu/retrain_hr_fix_names_PSV5Wi7vRpaDM0sCqetdIw/exported",
+      "assets": [
+        {
+          "name": "model.enhu.intgemm.alphas.bin",
+          "compressed": 23685650,
+          "bytes": 31561787,
+          "sha256": "4490d6b37ab6f2180f424ffbd57e9b9cbc9cb5051235708c5ef5690b7b87b3c6"
+        },
+        {
+          "name": "lex.50.50.enhu.s2t.bin",
+          "compressed": 1790382,
+          "bytes": 3470480,
+          "sha256": "dc4ecede20849c0e7c0775cb0cbf9c041bc962336df4f7ccc3146ee212c16def"
+        },
+        {
+          "name": "vocab.enhu.spm",
+          "compressed": 405720,
+          "bytes": 806121,
+          "sha256": "2eee837cfdcc45c091d025f585d3fcdb293db7794e316b38a0aeff8c47a659e0"
+        }
+      ]
+    }
+  },
+  {
+    "code": "ro",
+    "label": "Română",
+    "to_en": {
+      "dir": "models/ro-en/spring-2024_RwH0W_MDRK2BmZA6VzAmBg/exported",
+      "assets": [
+        {
+          "name": "model.roen.intgemm.alphas.bin",
+          "compressed": 12722200,
+          "bytes": 17141051,
+          "sha256": "e7542557fc6dbafacddae7b48e67fcdb07bd67b3fb55a76139edf366eca5dbdb"
+        },
+        {
+          "name": "lex.50.50.roen.s2t.bin",
+          "compressed": 2159556,
+          "bytes": 4691708,
+          "sha256": "d242745eadff6f345784fccf1d58046061501b28c8190ba5912a9da5f056cd2f"
+        },
+        {
+          "name": "vocab.roen.spm",
+          "compressed": 396717,
+          "bytes": 800832,
+          "sha256": "2a690fbcd1b79bc9b99c43d582252720e0900245c82ecc813c8eb05cf063fd0c"
+        }
+      ]
+    },
+    "from_en": {
+      "dir": "models/en-ro/spring-2024_Ov3G4D_DRJa-4qTlILkPhg/exported",
+      "assets": [
+        {
+          "name": "model.enro.intgemm.alphas.bin",
+          "compressed": 12207487,
+          "bytes": 17141051,
+          "sha256": "aa98c415e5beb1c5ee2f7d2508a3bbba949be223d7d9e5e1788ad0ae8598dda5"
+        },
+        {
+          "name": "lex.50.50.enro.s2t.bin",
+          "compressed": 1846074,
+          "bytes": 3739880,
+          "sha256": "508bce64a8bc906a99043ad2f4855b4662e06f8827c1c6a75ab83181b4f17f81"
+        },
+        {
+          "name": "vocab.enro.spm",
+          "compressed": 397137,
+          "bytes": 801522,
+          "sha256": "d89eedf6cbbcb30d7ed4b0b092189196ac2b010ec0c3ede33a6676b17ea1c95e"
+        }
+      ]
+    }
+  }
+]

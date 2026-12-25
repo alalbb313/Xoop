@@ -24,6 +24,26 @@ struct Feed {
     cancelled: bool,
 }
 
+impl Feed {
+    fn samples(&mut self, cfg: &Config, mut input: Input) -> Vec<Input> {
+        let mut samples = self.events.take();
+        input.keys.clone_from(&self.latest.keys);
+        input.middle = self.latest.middle;
+        input.trigger = self.latest.trigger;
+        input.detached = self.latest.detached;
+        input.target_id = self.latest.target_id;
+        input.preview_only = self.latest.preview_only;
+        if input.trigger
+            && cfg.trigger.split('+').any(|k| k.ends_with("-shift"))
+            && (input.middle || !cfg.side_dependent)
+        {
+            input.shift = self.latest.shift;
+        }
+        samples.push(input);
+        samples
+    }
+}
+
 pub struct Monitor {
     cfg: Config,
     feed: Arc<Mutex<Feed>>,
@@ -99,31 +119,50 @@ impl Monitor {
             self.close()?;
             *self = Self::new(cfg, self.wake.clone())?;
         }
-        let mut input = poll(&cfg.trigger, &[])?;
+        let input = poll(&cfg.trigger, &[])?;
         let mut feed = self
             .feed
             .lock()
             .map_err(|_| anyhow::anyhow!("X11 输入监听异常"))?;
-        let mut samples = feed.events.take();
-        input.keys.clone_from(&feed.latest.keys);
-        input.middle = feed.latest.middle;
-        input.trigger = feed.latest.trigger;
-        input.detached = feed.latest.detached;
-        input.target_id = feed.latest.target_id;
-        if input.trigger
-            && cfg.trigger.split('+').any(|k| k.ends_with("-shift"))
-            && (input.middle || !cfg.side_dependent)
-        {
-            input.shift = feed.latest.shift;
-        }
-        samples.push(input);
-        Ok(samples)
+        Ok(feed.samples(cfg, input))
     }
 }
 
 impl Drop for Monitor {
     fn drop(&mut self) {
         let _ = self.close();
+    }
+}
+
+impl PressMode {
+    fn trigger(self) -> Input {
+        Input {
+            trigger: true,
+            target_id: self.target_id(),
+            preview_only: self == Self::Preview,
+            ..Input::default()
+        }
+    }
+
+    fn at_press(
+        cfg: &Config,
+        owner: Window,
+        detached: bool,
+        hit: impl FnOnce() -> Option<Window>,
+        classify: impl Fn(Window) -> Option<Self>,
+    ) -> Option<Self> {
+        // Check both applications for exclusions. Settings may own focus
+        // while the window selected under the pointer is an external app.
+        let win = if cfg.under_pointer && !detached {
+            let win = hit()?;
+            if win != owner {
+                classify(owner)?;
+            }
+            win
+        } else {
+            owner
+        };
+        classify(win)?.for_trigger(cfg, detached)
     }
 }
 
@@ -550,13 +589,20 @@ impl<'a> Router<'a> {
         }
     }
 
-    fn allowed(&self, win: Window) -> bool {
-        self.allowed_id(win).is_some()
-    }
-
-    fn allowed_id(&self, win: Window) -> Option<u64> {
-        let target = self.x.target(win).ok()?;
-        if self.cfg.excluded(&target.app)
+    fn window_mode(&self, win: Window) -> Option<PressMode> {
+        let (mode, app) = if win != 0 && win as usize == settings_window() {
+            // _NET_WM_PID is optional. Reject a recycled XID owned by a
+            // different process, and never turn this client into a Target.
+            let pid = self.x.first(win, self.x.atoms._NET_WM_PID).ok()?;
+            if pid.is_some_and(|pid| pid != std::process::id()) || !self.x.viewable(win).ok()? {
+                return None;
+            }
+            (PressMode::Preview, self.x.app_name(win, pid).ok()?)
+        } else {
+            let target = self.x.target(win).ok()?;
+            (PressMode::Control(target.id), target.app)
+        };
+        if self.cfg.excluded(&app)
             || (self.cfg.ignore_fullscreen
                 && self
                     .x
@@ -566,7 +612,17 @@ impl<'a> Router<'a> {
         {
             return None;
         }
-        Some(target.id)
+        Some(mode)
+    }
+
+    fn allowed_id(&self, win: Window) -> Option<u64> {
+        self.window_mode(win)?.target_id()
+    }
+
+    fn can_follow_focus(&self, foreground: Option<Window>) -> bool {
+        !self.input.preview_only
+            && self.chord.follow_focus
+            && foreground.is_some_and(|id| self.allowed_id(id).is_some())
     }
 
     fn foreground(&self) -> Option<Window> {
@@ -592,17 +648,13 @@ impl<'a> Router<'a> {
         let p = self.x.conn.query_pointer(self.x.root)?.reply()?;
         let (x, y) = (p.root_x as f32, p.root_y as f32);
         let detached = self.chord.independent != 0;
-        let target = if self.cfg.under_pointer && !detached {
-            // Check exclusions on both the keyboard owner and pointer target.
-            let hit = self.x.window_at(x, y).ok();
-            if hit != Some(win) && !self.allowed(win) {
-                return Ok(false);
-            }
-            hit
-        } else {
-            Some(win)
-        };
-        let Some(id) = target.and_then(|id| self.allowed_id(id)) else {
+        let Some(mode) = PressMode::at_press(
+            self.cfg,
+            win,
+            detached,
+            || self.x.window_at(x, y).ok(),
+            |id| self.window_mode(id),
+        ) else {
             return Ok(false);
         };
         self.end_scroll(Phase::Cancel);
@@ -610,13 +662,11 @@ impl<'a> Router<'a> {
             x,
             y,
             detached,
-            target_id: Some(id),
-            trigger: true,
             middle,
             left: p.mask.contains(KeyButMask::BUTTON1),
             shift: p.mask.contains(KeyButMask::SHIFT)
                 && (middle || !self.cfg.trigger.split('+').any(|k| k.ends_with("-shift"))),
-            ..Default::default()
+            ..mode.trigger()
         };
         if middle {
             self.bind_keys(0, false)?;
@@ -634,9 +684,7 @@ impl<'a> Router<'a> {
         self.input.x = p.root_x as f32;
         self.input.y = p.root_y as f32;
         let foreground = self.foreground();
-        if foreground != Some(win)
-            && !(self.chord.follow_focus && foreground.is_some_and(|id| self.allowed(id)))
-        {
+        if foreground != Some(win) && !self.can_follow_focus(foreground) {
             self.input.keys = vec!["escape".into()];
         }
         self.emit(None);
@@ -645,6 +693,7 @@ impl<'a> Router<'a> {
         }
         self.input.trigger = false;
         self.input.target_id = None;
+        self.input.preview_only = false;
         self.input.detached = false;
         self.chord.reset();
         self.input.middle = false;
@@ -712,7 +761,7 @@ impl<'a> Router<'a> {
         if active {
             let foreground = self.foreground();
             if self.active != foreground {
-                if !self.chord.follow_focus || !foreground.is_some_and(|id| self.allowed(id)) {
+                if !self.can_follow_focus(foreground) {
                     return Ok(repeat);
                 }
                 self.active = foreground;
@@ -766,12 +815,14 @@ impl<'a> Router<'a> {
             };
             self.chord.independent = all;
             self.input.detached = true;
+            self.input.preview_only = false;
             self.input.target_id = Some(id);
         }
         let wait = shortcuts::wait(self.cfg, self.input.middle, self.began, time);
         if let Ok(mut feed) = self.feed.lock() {
             self.chord.dispatched(self.cfg, hit);
             feed.latest.detached = self.input.detached;
+            feed.latest.preview_only = self.input.preview_only;
             feed.latest.target_id = self.input.target_id;
             feed.events
                 .dispatch(self.input.clone(), self.cfg, hit, wait);
@@ -953,6 +1004,77 @@ fn fixed(v: xi::Fp1616) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_preview_and_external_target_are_chosen_at_press() {
+        let mut cfg = Config {
+            under_pointer: true,
+            radial: true,
+            ..Config::default()
+        };
+        let press = |cfg: &Config, owner, pointer, detached| {
+            PressMode::at_press(
+                cfg,
+                owner,
+                detached,
+                || pointer,
+                |win| match win {
+                    1 => Some(PressMode::Preview),
+                    2 => Some(PressMode::Control(22)),
+                    _ => None,
+                },
+            )
+        };
+        let external = Some(PressMode::Control(22));
+        let preview = Some(PressMode::Preview);
+        assert_eq!(press(&cfg, 1, Some(1), false), preview);
+        assert_eq!(press(&cfg, 2, Some(1), false), preview);
+        assert_eq!(press(&cfg, 1, Some(2), false), external);
+        assert_eq!(press(&cfg, 2, None, false), None);
+        assert_eq!(press(&cfg, 2, Some(3), false), None);
+        assert_eq!(press(&cfg, 3, Some(1), false), None);
+        // Detached shortcuts operate on the foreground app only.
+        assert_eq!(press(&cfg, 1, Some(2), true), None);
+        assert_eq!(press(&cfg, 2, Some(1), true), external);
+        cfg.radial = false;
+        assert_eq!(press(&cfg, 2, Some(1), false), None);
+        assert_eq!(press(&cfg, 1, Some(2), false), external);
+        cfg.under_pointer = false;
+        cfg.radial = true;
+        assert_eq!(press(&cfg, 1, Some(2), false), preview);
+        assert_eq!(press(&cfg, 2, Some(1), false), external);
+    }
+
+    #[test]
+    fn moving_off_settings_keeps_polled_samples_targetless_until_release() {
+        let cfg = Config::default();
+        let (wake, _rx) = async_channel::bounded(1);
+        let mut feed = Feed {
+            latest: Input {
+                x: 25.,
+                ..PressMode::Preview.trigger()
+            },
+            events: shortcuts::Events::new(wake),
+            cancelled: false,
+        };
+        feed.events.push(feed.latest.clone());
+        let moved = Input {
+            x: 900.,
+            ..Input::default()
+        };
+        for expected in [2, 1] {
+            let samples = feed.samples(&cfg, moved.clone());
+            assert_eq!(samples.len(), expected);
+            assert_eq!(samples.last().unwrap().x, moved.x);
+            assert!(samples.iter().all(|sample| {
+                sample.trigger && sample.preview_only && sample.target_id.is_none()
+            }));
+        }
+        feed.latest = Input::default();
+        let samples = feed.samples(&cfg, moved);
+        assert!(!samples[0].trigger && !samples[0].preview_only);
+    }
+
     #[test]
     fn default_shift_super_requires_both_left_keys_in_either_order() {
         let mut symbols = [0; 256];

@@ -131,6 +131,11 @@ impl Settings {
                         tr("这将重置所有环形菜单操作为默认配置。"),
                         tr("重置"),
                     ),
+                    RestoreScope::Capture => (
+                        tr("重置所有截图设置？"),
+                        tr("截图的通用设置、快捷键、工具栏、剪切板和晾衣架将恢复默认值。"),
+                        tr("重置"),
+                    ),
                     RestoreScope::All => (
                         tr("恢复默认设置？"),
                         tr(
@@ -281,8 +286,12 @@ impl Settings {
                 self.choice.pointer(Some(0), false, false, &self.cfg);
                 self.ui.cycle_step = 0;
             }
-            RestoreScope::All => {
-                let defaults = self.cfg.restored_defaults();
+            RestoreScope::Capture | RestoreScope::All => {
+                let defaults = if scope == RestoreScope::Capture {
+                    self.cfg.restored_capture_defaults()
+                } else {
+                    self.cfg.restored_defaults()
+                };
                 // Commit first so a read-only settings directory cannot leave
                 // the live shortcuts or appearance out of sync with the file.
                 if !self.demo
@@ -292,12 +301,20 @@ impl Settings {
                     return;
                 }
                 let resize = !self.cfg.inspector && defaults.inspector;
+                self.cfg = defaults;
+                self.error = None;
+                #[cfg(unix)]
+                if !self.demo {
+                    self.sync_tray_tools();
+                }
+                if scope == RestoreScope::Capture {
+                    self.ui.tools = Default::default();
+                    return;
+                }
                 self.monitor = None;
                 self.engine.suspend();
                 self.held.clear();
-                self.cfg = defaults;
                 self.sync_language(cx);
-                self.error = None;
                 self.ui = Ui {
                     expanded: self.ui.expanded,
                     ..Ui::default()

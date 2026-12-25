@@ -132,7 +132,7 @@ impl Monitor {
         let handler = block2::RcBlock::new(move |raw: NonNull<NSEvent>| {
             // SAFETY: AppKit retains the original event for the callback.
             let event = unsafe { raw.as_ref() };
-            if settings_target(None).is_none() {
+            if settings_hit(None).is_none() {
                 return raw.as_ptr();
             }
             let Some(cg) = event.CGEvent() else {
@@ -910,32 +910,37 @@ impl HeldKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Destination {
-    Preview,
-    Control(Option<u64>),
+enum Hit {
+    Settings(SettingsHit),
+    External(u64),
 }
 
 fn destination(
     cfg: &Config,
     settings_active: bool,
     detached: bool,
-    hit_test: impl FnOnce(bool) -> Result<u64>,
-) -> Option<Destination> {
+    hit_test: impl FnOnce(bool) -> Result<Hit>,
+) -> Option<PressMode> {
     let pointer = cfg.under_pointer && !detached;
     if !pointer && !settings_active && !cfg.ignore_fullscreen {
-        return Some(Destination::Control(None));
+        return Some(PressMode::Deferred);
     }
     match hit_test(pointer) {
-        Ok(id) => Some(Destination::Control(Some(id))),
+        Ok(Hit::Settings(hit)) => {
+            if cfg.excluded("app.loop.gpui") || (cfg.ignore_fullscreen && hit.fullscreen) {
+                return None;
+            }
+            PressMode::Preview.for_trigger(cfg, detached)
+        }
+        Ok(Hit::External(id)) => Some(PressMode::Control(id)),
         // A busy AX client can miss the tap's short deadline. Let the engine
         // retry at the original point outside the tap, never at the foreground.
-        Err(e) if pointer && e.is::<AxUnresponsive>() => (cfg.excluded_apps.is_empty()
-            && !cfg.ignore_fullscreen)
-            .then_some(Destination::Control(None)),
+        Err(e) if pointer && e.is::<AxUnresponsive>() => {
+            (cfg.excluded_apps.is_empty() && !cfg.ignore_fullscreen).then_some(PressMode::Deferred)
+        }
         // A missing target can be previewed. Excluded windows pass through.
-        Err(e) if !detached && (pointer || settings_active) && e.is::<NoWindow>() && cfg.radial => {
-            Some(Destination::Preview)
+        Err(e) if (pointer || settings_active) && e.is::<NoWindow>() => {
+            PressMode::Preview.for_trigger(cfg, detached)
         }
         Err(_) => None,
     }
@@ -947,7 +952,7 @@ struct State {
     chord: Chord,
     settings_active: bool,
     local_only: bool,
-    destination: Destination,
+    destination: PressMode,
     trigger_count: u64,
     filter: touch::Filter,
     cfg: Config,
@@ -984,7 +989,7 @@ impl State {
             chord: Chord::default(),
             settings_active: false,
             local_only: false,
-            destination: Destination::Control(None),
+            destination: PressMode::Deferred,
             trigger_count: 0,
             filter: touch::Filter::default(),
             cfg: cfg.clone(),
@@ -1019,13 +1024,9 @@ impl State {
     }
 
     fn snapshot(&self, p: CGPoint) -> Input {
-        let (preview_only, target_id) = match self.destination {
-            Destination::Control(id) => (false, id),
-            Destination::Preview => (true, None),
-        };
         Input {
-            preview_only,
-            target_id,
+            preview_only: self.destination == PressMode::Preview,
+            target_id: self.destination.target_id(),
             detached: self.independent.is_some(),
             binding_index: None,
             x: p.x as f32,
@@ -1095,7 +1096,7 @@ impl State {
         self.pending = None;
         self.repeat = None;
         self.independent = None;
-        self.destination = Destination::Control(None);
+        self.destination = PressMode::Deferred;
         self.owner = 0;
         self.follow_focus = None;
         self.armed = false;
@@ -1229,21 +1230,17 @@ impl State {
         }
         if self.active
             && pid != self.owner
-            && self
-                .follow_focus
-                .take()
-                .is_none_or(|until| Instant::now() > until)
+            && (self.destination == PressMode::Preview
+                || self
+                    .follow_focus
+                    .take()
+                    .is_none_or(|until| Instant::now() > until))
         {
             return false;
         }
         let target = destination(cfg, self.settings_active, detached, |pointer| {
-            if let Some(target) = settings_target(pointer.then_some(p)) {
-                ensure!(!cfg.excluded(&target.app), "此窗口已排除");
-                ensure!(
-                    !cfg.ignore_fullscreen || !is_fullscreen(&target),
-                    "已忽略全屏窗口"
-                );
-                return Ok(target.id);
+            if let Some(hit) = settings_hit(pointer.then_some(p)) {
+                return Ok(Hit::Settings(hit));
             }
             if self.local_only || (!pointer && self.settings_active) {
                 return Err(NoWindow.into());
@@ -1263,7 +1260,7 @@ impl State {
             {
                 bail!("已忽略全屏窗口");
             }
-            Ok(target_id(owner, &window))
+            Ok(Hit::External(target_id(owner, &window)))
         });
         let Some(target) = target else {
             return false;
@@ -1586,7 +1583,7 @@ mod tests {
         s.settings_active = true;
         s.destination = destination(&cfg, s.settings_active, false, |pointer| {
             assert!(pointer);
-            Ok(1234)
+            Ok(Hit::External(1234))
         })
         .unwrap();
         let now = Instant::now();
@@ -1605,45 +1602,85 @@ mod tests {
     }
 
     #[test]
-    fn settings_can_be_controlled_while_desktop_remains_preview_only() {
+    fn settings_are_preview_only_in_pointer_and_foreground_modes() {
         let mut cfg = Config::default();
-        let no_probe = |_| -> Result<u64> { panic!("unexpected AX lookup") };
-        for settings in [false, true] {
+        let no_probe = |_| -> Result<Hit> { panic!("unexpected AX lookup") };
+        let settings = |_| Ok(Hit::Settings(SettingsHit { fullscreen: false }));
+        for active in [false, true] {
             assert_eq!(
-                destination(&cfg, settings, false, |_| Err(NoWindow.into())),
-                Some(Destination::Preview)
+                destination(&cfg, active, false, |pointer| {
+                    assert!(pointer);
+                    settings(pointer)
+                }),
+                Some(PressMode::Preview)
             );
             assert_eq!(
-                destination(&cfg, settings, false, |_| bail!("excluded")),
+                destination(&cfg, active, false, |_| Err(NoWindow.into())),
+                Some(PressMode::Preview)
+            );
+            assert_eq!(
+                destination(&cfg, active, false, |_| bail!("excluded")),
                 None
             );
         }
-        let main = |pointer: bool| {
-            assert!(!pointer);
-            Ok(1234)
-        };
-        let missing = |_| Err(NoWindow.into());
+        assert_eq!(destination(&cfg, true, true, settings), None);
         assert_eq!(
-            destination(&cfg, true, true, main),
-            Some(Destination::Control(Some(1234)))
+            destination(&cfg, true, true, |_| Err(NoWindow.into())),
+            None
         );
-        assert_eq!(destination(&cfg, true, true, missing), None);
         assert_eq!(
             destination(&cfg, false, true, no_probe),
-            Some(Destination::Control(None))
+            Some(PressMode::Deferred)
         );
         cfg.under_pointer = false;
         assert_eq!(
-            destination(&cfg, true, false, main),
-            Some(Destination::Control(Some(1234)))
-        );
-        assert_eq!(
-            destination(&cfg, true, false, missing),
-            Some(Destination::Preview)
+            destination(&cfg, true, false, |pointer| {
+                assert!(!pointer);
+                settings(pointer)
+            }),
+            Some(PressMode::Preview)
         );
         assert_eq!(
             destination(&cfg, false, false, no_probe),
-            Some(Destination::Control(None))
+            Some(PressMode::Deferred)
+        );
+        cfg.ignore_fullscreen = true;
+        assert_eq!(
+            destination(&cfg, true, false, |_| Ok(Hit::Settings(SettingsHit {
+                fullscreen: true
+            }))),
+            None
+        );
+        cfg.excluded_apps.push("app.loop.gpui".into());
+        assert_eq!(destination(&cfg, true, false, settings), None);
+        cfg.excluded_apps.clear();
+        cfg.radial = false;
+        assert_eq!(destination(&cfg, true, false, settings), None);
+    }
+
+    #[test]
+    fn delayed_settings_press_stays_preview_only_through_release() {
+        let cfg = Config {
+            delay: 200,
+            preview: false,
+            ..Config::default()
+        };
+        let mut s = State::new(&cfg, Duration::from_millis(300));
+        s.settings_active = true;
+        s.destination = destination(&cfg, true, false, |_| {
+            Ok(Hit::Settings(SettingsHit { fullscreen: false }))
+        })
+        .unwrap();
+        let now = Instant::now();
+        s.start(false, CGPoint::new(700., 300.), now);
+        assert!(s.queue.is_empty());
+        s.release(CGPoint::new(-200., 100.), now + Duration::from_millis(250));
+        assert_eq!(s.queue.len(), 3);
+        assert!(s.queue[0].trigger && s.queue[1].trigger && !s.queue[2].trigger);
+        assert!(
+            s.queue
+                .iter()
+                .all(|i| i.preview_only && i.target_id.is_none())
         );
     }
 
@@ -1652,11 +1689,11 @@ mod tests {
         let mut cfg = Config::default();
         let timeout = |_| {
             ax_check(AXError::CannotComplete, "hit test").context(NoWindow)?;
-            Ok(1)
+            Ok(Hit::External(1))
         };
         assert_eq!(
             destination(&cfg, true, false, timeout),
-            Some(Destination::Control(None))
+            Some(PressMode::Deferred)
         );
         cfg.excluded_apps.push("example".into());
         assert_eq!(destination(&cfg, false, false, timeout), None);

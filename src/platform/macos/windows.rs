@@ -59,26 +59,15 @@ pub fn apps() -> Result<Vec<String>> {
 }
 
 pub fn current_frame(t: &Target) -> Result<Rect> {
-    match &t.window {
-        TargetWindow::External(window) => read_frame(window),
-        TargetWindow::Settings(window) => window.frame(),
-    }
+    read_frame(&t.window)
 }
 
 pub fn is_fullscreen(t: &Target) -> bool {
-    match &t.window {
-        TargetWindow::External(window) => {
-            attribute::<CFBoolean>(window, "AXFullScreen").is_ok_and(|value| value.as_bool())
-        }
-        TargetWindow::Settings(window) => window.is_fullscreen(),
-    }
+    attribute::<CFBoolean>(&t.window, "AXFullScreen").is_ok_and(|value| value.as_bool())
 }
 
 pub fn focus(t: &Target) -> Result<()> {
-    let window = match &t.window {
-        TargetWindow::External(window) => window,
-        TargetWindow::Settings(window) => return window.focus(),
-    };
+    let window = &t.window;
     let app = running_app(window_pid(window)?)?;
     if app.isHidden() {
         app.unhide();
@@ -233,9 +222,7 @@ pub fn try_system_resize(target: &Target, action: Action, screen: Rect) -> bool 
     let Some(command) = tile_command(action) else {
         return false;
     };
-    let Ok(window) = target.ax_window() else {
-        return false;
-    };
+    let window = &target.window;
     let Ok(pid) = window_pid(window) else {
         return false;
     };
@@ -269,10 +256,7 @@ pub fn try_system_resize(target: &Target, action: Action, screen: Rect) -> bool 
 }
 
 pub fn hide(t: &Target) -> Result<()> {
-    let window = match &t.window {
-        TargetWindow::External(window) => window,
-        TargetWindow::Settings(window) => return window.hide(),
-    };
+    let window = &t.window;
     ensure!(running_app(window_pid(window)?)?.hide(), "无法隐藏当前应用");
     Ok(())
 }
@@ -292,10 +276,7 @@ pub fn move_pointer(x: f32, y: f32) {
 
 impl Target {
     pub fn window_id(&self) -> Result<u32> {
-        let window = match &self.window {
-            TargetWindow::External(window) => window,
-            TargetWindow::Settings(window) => return window.number(),
-        };
+        let window = &self.window;
         // Resolve the AX-to-Quartz bridge lazily. Its absence must not prevent
         // regular resizing on a different version of macOS.
         type GetWindow = unsafe extern "C" fn(&AXUIElement, *mut u32) -> AXError;

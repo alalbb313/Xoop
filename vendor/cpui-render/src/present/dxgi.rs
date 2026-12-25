@@ -71,17 +71,32 @@ pub(crate) struct Dxgi {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     swap_chain: IDXGISwapChain1,
-    /// The texture each frame is uploaded into before it is copied to the back buffer.
-    texture: ID3D11Texture2D,
+    /// Dropped while hidden. The swap chain still owns its displayed frame.
+    upload: Option<Upload>,
     /// Frame-latency waitable object bounding queued frames to 1, closed on drop.
     waitable: Option<HANDLE>,
-    /// `width * height` `0xAARRGGBB` pixels, top row first.
-    pixels: Vec<u32>,
     width: u32,
     height: u32,
+    busy_since: Option<Instant>,
+}
+
+/// The two copies used to update the swap chain always have the same age and size.
+struct Upload {
+    texture: ID3D11Texture2D,
+    /// `width * height` `0xAARRGGBB` pixels, top row first.
+    pixels: Vec<u32>,
     /// Whether `pixels` holds the last frame presented, for partial painting.
     drawn: bool,
-    busy_since: Option<Instant>,
+}
+
+impl Upload {
+    fn new(device: &ID3D11Device, width: u32, height: u32) -> Option<Self> {
+        Some(Self {
+            texture: create_texture(device, width, height)?,
+            pixels: vec![0; width as usize * height as usize],
+            drawn: false,
+        })
+    }
 }
 
 impl Dxgi {
@@ -133,7 +148,7 @@ impl Dxgi {
             let adapter = dxgi.GetAdapter().ok()?;
             adapter.GetParent().ok()?
         };
-        let texture = create_texture(&device, width, height)?;
+        let upload = Upload::new(&device, width, height)?;
         let (swap_chain, composition) = if acrylic {
             let (chain, target) = Composition::new(&factory, &device, hwnd, width, height)?;
             (chain, Some(target))
@@ -165,14 +180,17 @@ impl Dxgi {
             device,
             context,
             swap_chain,
-            texture,
+            upload: Some(upload),
             waitable,
-            pixels: vec![0; width as usize * height as usize],
             width,
             height,
-            drawn: false,
             busy_since: None,
         })
+    }
+
+    pub(crate) fn discard_frame(&mut self) {
+        self.upload = None;
+        self.busy_since = None;
     }
 
     /// Sizes the swap chain and its texture anew; returns whether they took the new size.
@@ -197,14 +215,16 @@ impl Dxgi {
         if !resized {
             return false;
         }
-        let Some(texture) = create_texture(&self.device, width, height) else {
-            return false;
-        };
-        self.texture = texture;
-        self.pixels = vec![0; width as usize * height as usize];
+        // A DPI change can resize a hidden window. Keep its upload buffers
+        // released until the first frame at the new size.
+        if self.upload.is_some() {
+            self.upload = Upload::new(&self.device, width, height);
+            if self.upload.is_none() {
+                return false;
+            }
+        }
         self.width = width;
         self.height = height;
-        self.drawn = false;
         self.busy_since = None;
         true
     }
@@ -227,11 +247,17 @@ impl Dxgi {
                 _ => return Frame::Failed,
             }
         }
+        if self.upload.is_none() {
+            self.upload = Upload::new(&self.device, self.width, self.height);
+        }
+        let Some(upload) = &mut self.upload else {
+            return Frame::Failed;
+        };
         let (width, height) = (self.width as usize, self.height as usize);
-        let age = self.drawn.then_some(1);
-        let painted = paint(Canvas::new(&mut self.pixels[..], width, height, width), age);
+        let age = upload.drawn.then_some(1);
+        let painted = paint(Canvas::new(&mut upload.pixels[..], width, height, width), age);
         let mut dirty = [RECT::default(); region::MAX];
-        let rects = if self.drawn {
+        let rects = if upload.drawn {
             damage(painted, (self.width, self.height), &mut dirty)
         } else {
             None
@@ -257,10 +283,10 @@ impl Dxgi {
                             back: 1,
                         };
                         self.context.UpdateSubresource(
-                            &self.texture,
+                            &upload.texture,
                             0,
                             Some(&dst),
-                            self.pixels[offset..].as_ptr().cast(),
+                            upload.pixels[offset..].as_ptr().cast(),
                             row_pitch,
                             0,
                         );
@@ -268,10 +294,10 @@ impl Dxgi {
                 }
                 None => {
                     self.context.UpdateSubresource(
-                        &self.texture,
+                        &upload.texture,
                         0,
                         None,
-                        self.pixels.as_ptr().cast(),
+                        upload.pixels.as_ptr().cast(),
                         row_pitch,
                         0,
                     );
@@ -280,7 +306,7 @@ impl Dxgi {
             let Ok(back) = self.swap_chain.GetBuffer::<ID3D11Texture2D>(0) else {
                 return Frame::Failed;
             };
-            self.context.CopyResource(&back, &self.texture);
+            self.context.CopyResource(&back, &upload.texture);
             match rects {
                 Some(rects) if !rects.is_empty() => {
                     let params = DXGI_PRESENT_PARAMETERS {
@@ -296,7 +322,7 @@ impl Dxgi {
         };
         let frame = outcome(result);
         // Dirty rectangles from an unpresented image cannot be reused.
-        self.drawn = frame == Frame::Presented;
+        upload.drawn = frame == Frame::Presented;
         if frame == Frame::Busy {
             return busy(&mut self.busy_since, Instant::now());
         }
@@ -451,7 +477,9 @@ mod tests {
             let mut dxgi = Dxgi::create(hwnd, w, h, true).expect("Acrylic unavailable");
             assert!(dxgi.is_acrylic());
             check_style();
-            let draw = |canvas: Canvas<'_>, _: Option<u32>| {
+            let draw = |canvas: Canvas<'_>, age: Option<u32>| {
+                // Every frame in this test follows creation, a resize or a purge.
+                assert_eq!(age, None);
                 canvas.px.fill(0x8080_0000);
                 None
             };
@@ -467,16 +495,27 @@ mod tests {
                 panic!("frame never reached the display");
             };
             present(&mut dxgi);
+            dxgi.discard_frame();
+            assert!(dxgi.upload.is_none());
+            assert!(dxgi.is_acrylic());
+            check_style();
+            present(&mut dxgi);
+            dxgi.discard_frame();
             SetWindowPos(hwnd, None, 0, 0, 720, 480, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
                 .unwrap();
             let (w, h) = size();
             assert!(dxgi.resize(w, h));
+            assert!(dxgi.upload.is_none());
             present(&mut dxgi);
+            assert_eq!(dxgi.upload.as_ref().unwrap().pixels.len(), w as usize * h as usize);
             check_style();
             drop(dxgi);
             check_style();
             let mut fallback = Dxgi::create(hwnd, w, h, false).unwrap();
             assert!(!fallback.is_acrylic());
+            present(&mut fallback);
+            fallback.discard_frame();
+            assert!(fallback.upload.is_none());
             present(&mut fallback);
             drop(fallback);
             DestroyWindow(hwnd).unwrap();

@@ -2,10 +2,11 @@ name: Build and release Xoop
 
 on:
   pull_request:
+    branches: [main]
   workflow_dispatch:
   push:
     tags: ['v*']
-    branches: [main, 'release/v*']
+    branches: [main]
 
 permissions:
   contents: read
@@ -23,8 +24,13 @@ jobs:
             os: ${{ github.event_name == 'push' && 'macos-26-intel' || 'macos-15' }}
             arch: ARM64
           - { platform: macos-x86_64,  os: macos-26-intel, arch: X64 }
-          - { platform: windows-x64,   os: windows-2025,   arch: X64 }
-          - { platform: linux-x86_64,  os: ubuntu-22.04,   arch: X64 }
+          # MSVC on the x64 image contains all three target toolchains.
+          - { platform: windows-x64,   os: windows-2025, arch: X64, target: x86_64-pc-windows-msvc,  suffix: x86_64 }
+          - { platform: windows-x86,   os: windows-2025, arch: X64, target: i686-pc-windows-msvc,    suffix: x86 }
+          - { platform: windows-arm64, os: windows-2025, arch: X64, target: aarch64-pc-windows-msvc, suffix: arm64 }
+          - { platform: linux-x86_64, os: ubuntu-22.04,     arch: X64,   suffix: x86_64, multiarch: x86_64-linux-gnu }
+          - { platform: linux-arm64,  os: ubuntu-22.04-arm, arch: ARM64, suffix: arm64,  multiarch: aarch64-linux-gnu }
+          - { platform: linux-x86,    os: ubuntu-22.04,     arch: X64,   suffix: x86,    multiarch: i386-linux-gnu, target: i686-unknown-linux-gnu }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -36,26 +42,15 @@ jobs:
       CLANG_MODULE_CACHE_PATH: ${{ github.workspace }}/.local/cache/clang
       MACOSX_DEPLOYMENT_TARGET: "13.0"
       EXPECT_ARCH: ${{ matrix.arch }}
+      BUILD_TARGET: ${{ matrix.target }}
+      ASSET_ARCH: ${{ matrix.suffix }}
+      DEB_MULTIARCH: ${{ matrix.multiarch }}
     defaults:
       run:
         shell: bash
     steps:
-      # A release branch can retry an existing tag without moving the tag.
-      # Always check out that immutable source, never the retry branch's tree.
-      - name: Select release source
-        id: source
-        run: |
-          ref="$GITHUB_SHA"
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" != refs/heads/main ]]; then
-            tag="${GITHUB_REF_NAME#release/}"
-            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            ref="refs/tags/$tag"
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.source.outputs.ref }}
           persist-credentials: false
 
       - name: Check platform and release version
@@ -67,17 +62,29 @@ jobs:
           fi
           mkdir -p .local/tmp .local/cache dist
           version=$(awk -F '"' '/^version = /{print $2; exit}' Cargo.toml)
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" != refs/heads/main ]]; then
-            test "${GITHUB_REF_NAME#release/}" = "v$version"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            test "$GITHUB_REF_NAME" = "v$version"
           fi
           echo "XOOP_VERSION=$version" >> "$GITHUB_ENV"
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           rustc -vV
+          if [[ -n "$BUILD_TARGET" ]]; then
+            rustup target add "$BUILD_TARGET" --toolchain "$RUSTUP_TOOLCHAIN"
+          fi
 
       - name: Prepare Linux X11 and font libraries
         if: runner.os == 'Linux'
         run: |
           export TMPDIR="$PWD/.local/tmp"
+          if [[ "$ASSET_ARCH" == x86 ]]; then
+            sudo dpkg --add-architecture i386
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends gcc-multilib g++-multilib \
+              libxcb1-dev:i386 libxcb-xkb1:i386 libxkbcommon-dev:i386 \
+              libxkbcommon-x11-dev:i386 libfontconfig-dev:i386 libfreetype-dev:i386
+            exit 0
+          fi
           mkdir -p .local/apt/{lists/partial,cache}
           cd .local/apt
           apt=(apt-get -o Dir::State::lists="$PWD/lists" -o Dir::Cache="$PWD/cache")
@@ -94,7 +101,13 @@ jobs:
           TEMP: ${{ github.workspace }}/.local/tmp
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            lib="$PWD/.local/apt/deps/usr/lib/x86_64-linux-gnu"
+            lib="$PWD/.local/apt/deps/usr/lib/$DEB_MULTIARCH"
+            if [[ "$ASSET_ARCH" == x86 ]]; then
+              lib="/usr/lib/$DEB_MULTIARCH"
+              export CARGO_BUILD_TARGET="$BUILD_TARGET" PKG_CONFIG_ALLOW_CROSS=1
+              export PKG_CONFIG_LIBDIR="$lib/pkgconfig:/usr/share/pkgconfig"
+              export CC_i686_unknown_linux_gnu=gcc CFLAGS_i686_unknown_linux_gnu=-m32
+            fi
             export RUST_FONTCONFIG_DLOPEN=1
             export PKG_CONFIG_PATH="$lib/pkgconfig"
             export LD_LIBRARY_PATH="$lib"
@@ -104,9 +117,18 @@ jobs:
           elif [[ "$RUNNER_OS" == Windows ]]; then
             # Native focus and hit-testing checks share the runner's desktop.
             export RUST_TEST_THREADS=1
+            system32="$(cygpath -u "$SYSTEMROOT")/System32"
+            if [[ -f "$system32/mfplat.dll" && -f "$system32/mfreadwrite.dll" && -f "$system32/msmpeg2venc.dll" ]]; then
+              echo "XOOP_HAS_ENCODER=true" >> "$GITHUB_ENV"
+            fi
             # Keep the downloadable EXE independent of the VC++ redistributable.
-            export CARGO_BUILD_TARGET=x86_64-pc-windows-msvc
-            export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
+            export CARGO_BUILD_TARGET="$BUILD_TARGET"
+            # Use the same compiler for the portable OCR kernels and their
+            # per-function SIMD attributes on all three MSVC targets.
+            target_var="${BUILD_TARGET//-/_}"
+            export "CC_${target_var}=clang-cl"
+            export "CFLAGS_${target_var}=--target=$BUILD_TARGET"
+            source scripts/windows-flags.sh
           fi
           if [[ "${CROSS_MAC_ARM64:-}" == true ]]; then
             export CARGO_TARGET_DIR="$PWD/target/macos-arm64"
@@ -120,13 +142,19 @@ jobs:
             test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$XOOP_VERSION"
             exit 0
           fi
-          # Keep the failing test name and source location visible in the
-          # check summary even when the runner log requires authentication.
+          # The x64 host cannot run ARM64 Windows tests.
+          test_args=()
+          if [[ "$BUILD_TARGET" == aarch64-pc-windows-msvc ]]; then
+            test_args+=(--no-run)
+          fi
           set -o pipefail
-          if ! cargo test --locked --release 2>&1 | tee .local/tests.log; then
+          if ! cargo test --locked --release "${test_args[@]}" 2>&1 | tee .local/tests.log; then
+            if ! grep -E -A 4 '^error|^test .* FAILED|panicked at |fatal error|error (C|LNK)[0-9]+|^ *Caused by:' .local/tests.log > .local/diagnostics; then
+              tail -10 .local/tests.log > .local/diagnostics
+            fi
             while IFS= read -r line; do
-              echo "::error title=Failed test::$line"
-            done < <(grep -E '^test .* FAILED$|panicked at (src|tests)[/\\]' .local/tests.log | head -10)
+              printf '::error title=Build or test failure::%s\n' "$line"
+            done < <(tr -d '\r' < .local/diagnostics | head -10)
             exit 1
           fi
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -137,7 +165,9 @@ jobs:
           case "$RUNNER_OS" in
             Windows)
               exe="target/$CARGO_BUILD_TARGET/release/xoop.exe"
-              cp "$exe" dist/xoop-windows-x86_64.exe
+              python scripts/verify-target.py "$exe" windows "$ASSET_ARCH"
+              cp "$exe" "dist/xoop-windows-$ASSET_ARCH.exe"
+              if [[ "$ASSET_ARCH" == arm64 ]]; then exit 0; fi
               ;;
             macOS)
               exe=target/release/xoop
@@ -148,10 +178,11 @@ jobs:
               test "$(lipo -archs "$exe")" = "$(uname -m)"
               ;;
             Linux)
-              exe=target/release/xoop
-              cp "$exe" dist/xoop-linux-x86_64
-              # Pass optional release notes from the same checkout as the binaries.
-              if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" != refs/heads/main && -f "docs/releases/$XOOP_VERSION.md" ]]; then
+              exe="target/${BUILD_TARGET:+$BUILD_TARGET/}release/xoop"
+              python3 scripts/verify-target.py "$exe" linux "$ASSET_ARCH"
+              cp "$exe" "dist/xoop-linux-$ASSET_ARCH"
+              # Only one artifact should carry the release notes.
+              if [[ "$ASSET_ARCH" == x86_64 && "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* && -f "docs/releases/$XOOP_VERSION.md" ]]; then
                 cp "docs/releases/$XOOP_VERSION.md" dist/changes.md
               fi
               prefix=.local/linux
@@ -162,12 +193,30 @@ jobs:
                 if [[ "$size" == 256 ]]; then icon=assets/icons/Classic.png; fi
                 install -Dm644 "$icon" "$prefix/share/icons/hicolor/${size}x${size}/apps/app.xoop.gpui.png"
               done
-              tar -C "$prefix" -czf dist/xoop-linux-x86_64.tar.gz bin share
+              tar -C "$prefix" -czf "dist/xoop-linux-$ASSET_ARCH.tar.gz" bin share
               ;;
           esac
           test "$("$exe" --version | tr -d '\r')" = "Xoop $XOOP_VERSION"
           "$exe" --standalone list actions > .local/actions.txt
           test -s .local/actions.txt
+
+      - name: Test native Windows H.264 encoding with synthetic frames
+        if: matrix.platform == 'windows-x64' && env.XOOP_HAS_ENCODER == 'true'
+        env:
+          CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+          TMPDIR: ${{ github.workspace }}/.local/tmp
+          TMP: ${{ github.workspace }}/.local/tmp
+          TEMP: ${{ github.workspace }}/.local/tmp
+        run: |
+          set -o pipefail
+          source scripts/windows-flags.sh
+          if ! cargo test --locked --release --bin xoop mp4_synthetic_native_encoder -- --ignored --test-threads=1 2>&1 | tee .local/encoder.log; then
+            grep -E '^Error:|HRESULT|panicked at' .local/encoder.log | head -6 | while IFS= read -r line; do
+              echo "::error title=MP4 encoder::$line"
+            done
+            exit 1
+          fi
+          grep -q '1 passed' .local/encoder.log
 
       - name: Upload tested packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -180,7 +229,7 @@ jobs:
   publish:
     name: Publish stable release
     needs: build
-    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release/v'))
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -196,11 +245,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          assets=(Xoop-macos-arm64.zip Xoop-macos-x86_64.zip xoop-windows-x86_64.exe xoop-linux-x86_64 xoop-linux-x86_64.tar.gz)
+          assets=(Xoop-macos-arm64.zip Xoop-macos-x86_64.zip)
+          for arch in arm64 x86 x86_64; do
+            assets+=("xoop-windows-$arch.exe" "xoop-linux-$arch" "xoop-linux-$arch.tar.gz")
+          done
           for asset in "${assets[@]}"; do test -s "$asset"; done
           sha256sum "${assets[@]}" > SHA256SUMS
           sha256sum --check SHA256SUMS
-          tag="${GITHUB_REF_NAME#release/}"
+          tag="$GITHUB_REF_NAME"
           cat > notes.md <<'NOTES'
           Xoop 是使用 Rust 和 CPUI 构建的跨平台窗口管理工具，移植自 [Loop](https://github.com/mrkai77/Loop)。
 
@@ -215,7 +267,11 @@ jobs:
           | macOS 13+ · Apple Silicon | `Xoop-macos-arm64.zip` |
           | macOS 13+ · Intel | `Xoop-macos-x86_64.zip` |
           | Windows x64 | `xoop-windows-x86_64.exe` |
+          | Windows ARM64 | `xoop-windows-arm64.exe` |
+          | Windows x86 | `xoop-windows-x86.exe` |
           | Linux x86-64 · X11 | `xoop-linux-x86_64.tar.gz` 或单独的 `xoop-linux-x86_64` |
+          | Linux ARM64 · X11 | `xoop-linux-arm64.tar.gz` 或单独的 `xoop-linux-arm64` |
+          | Linux x86 · X11 | `xoop-linux-x86.tar.gz` 或单独的 `xoop-linux-x86` |
 
           macOS 包采用临时签名，未公证。请在系统设置中为 Xoop 授予辅助功能权限。Linux 单文件下载后需添加执行权限。可使用 SHA256SUMS 核对各安装包。后续正式版可在应用内检查和安装。
           NOTES

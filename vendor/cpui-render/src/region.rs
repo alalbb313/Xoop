@@ -1,12 +1,11 @@
-//! The damaged region: up to three rectangles in physical pixels, without allocating.
-//!
-//! Overlapping rectangles merge, and extra ones join where area grows least. Nothing is lost, but
-//! the region may exceed the true union.
+//! Bounded, disjoint damage in physical pixels. Preserve narrow crossing
+//! strips when their bounding box would repaint a large unchanged interior.
 
 use crate::draw::canvas::IRect;
 
-/// Most rectangles a region holds.
-pub(crate) const MAX: usize = 3;
+/// Room for the outline, magnifier, size label and toolbar as well as
+/// damage carried over from a previous presentation surface.
+pub(crate) const MAX: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Region {
@@ -29,11 +28,22 @@ impl Region {
         if rect.is_empty() {
             return;
         }
-        // Merge until disjoint, so no pixel is drawn twice, and until no two share a full edge:
-        // touching rectangles cost a slot and a damage call each while their union costs one.
+        // Keep damage disjoint. Coalesce neighbors that share a whole edge
+        // where possible to avoid a second draw call.
         let mut merged = rect;
         while let Some(i) = (0..self.count).find(|&i| joins(self.rects[i], merged)) {
-            merged = self.rects[i].union(merged);
+            let previous = self.rects[i];
+            let bounds = previous.union(merged);
+            if bounds == previous {
+                return;
+            }
+            // Small overlaps still benefit from a single paint callback.
+            // A corner of a wide outline can otherwise cost a full 4K frame.
+            let extra = area(bounds) - area(previous) - area(merged);
+            if extra > 8192 && self.count < MAX && self.add_uncovered(merged) {
+                return;
+            }
+            merged = bounds;
             self.remove(i);
         }
         if self.count < MAX {
@@ -46,6 +56,42 @@ impl Region {
         let combined = self.rects[best].union(merged);
         self.remove(best);
         self.add(combined);
+    }
+
+    // Append just the new pixels. Build in scratch space so capacity
+    // exhaustion can fall back to a conservative union without losing ink.
+    fn add_uncovered(&mut self, rect: IRect) -> bool {
+        let mut pieces = Self::EMPTY;
+        pieces.rects[0] = rect;
+        pieces.count = 1;
+        for &covered in self.iter() {
+            for j in (0..pieces.count).rev() {
+                let r = pieces.rects[j];
+                let cut = covered.intersect(r);
+                if cut.is_empty() {
+                    continue;
+                }
+                pieces.remove(j);
+                for part in [
+                    IRect { y1: cut.y0, ..r },
+                    IRect { y0: cut.y1, ..r },
+                    IRect { x0: r.x0, x1: cut.x0, ..cut },
+                    IRect { x0: cut.x1, x1: r.x1, ..cut },
+                ] {
+                    if !part.is_empty() {
+                        if self.count + pieces.count >= MAX {
+                            return false;
+                        }
+                        pieces.rects[pieces.count] = part;
+                        pieces.count += 1;
+                    }
+                }
+            }
+        }
+        let end = self.count + pieces.count;
+        self.rects[self.count..end].copy_from_slice(&pieces.rects[..pieces.count]);
+        self.count = end;
+        true
     }
 
     pub(crate) fn merge(&mut self, other: &Region) {

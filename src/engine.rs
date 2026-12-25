@@ -93,13 +93,11 @@ impl Tween {
 
 /// A preview must not acquire a different application after a press on
 /// the desktop or on Xoop itself. There is intentionally no Target here.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 struct RingOnly {
     gesture: Gesture,
     screen: Rect,
     started: Instant,
 }
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl RingOnly {
     fn new(input: &Input) -> Result<Self> {
         let screens = platform::screens()?;
@@ -162,7 +160,6 @@ impl CommitSource {
 
 #[derive(Default)]
 pub struct Engine {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     ring_only: Option<RingOnly>,
     session: Option<Session>,
     history: HashMap<u64, History>,
@@ -319,13 +316,6 @@ impl Session {
             Some(a) if a.adjusts() => self.resolved,
             Some(act) => Some(act.frame(work, self.target.frame, cfg.padding(), cfg.step as f32)),
         };
-        // Preview the same minimum-size correction the native settings
-        // window will apply on commit. Restore and stash use saved frames.
-        #[cfg(not(target_os = "windows"))]
-        let frame = match choice.action {
-            Some(Undo | Initial | Fullscreen | Stash | Unstash) => frame,
-            _ => frame.map(|r| self.target.fit_frame(r, work)),
-        };
         let screen = frame
             .and_then(|r| display_at(&self.screens, r.center()))
             .filter(|_| choice.action != Some(Stash))
@@ -410,10 +400,7 @@ impl Engine {
         let _ = self.animate(true);
     }
     pub fn cancel(&mut self) {
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        {
-            self.ring_only = None;
-        }
+        self.ring_only = None;
         self.blocked = true;
         self.pressed = None;
         self.drag = None;
@@ -446,7 +433,6 @@ impl Engine {
             }
             return Ok(None);
         }
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if !input.trigger && self.ring_only.take().is_some() {
             self.pressed = None;
             return Ok(None);
@@ -509,33 +495,26 @@ impl Engine {
             if time.elapsed() < Duration::from_millis(delay.into()) {
                 return Ok(None);
             }
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            {
-                if self.ring_only.is_none() {
-                    if start.preview_only || input.preview_only {
-                        self.ring_only = Some(RingOnly::new(start)?);
-                    } else {
-                        match Session::start(cfg, start, false) {
-                            Ok(session) => self.session = Some(session),
-                            #[cfg(target_os = "macos")]
-                            Err(e) if e.is::<platform::NoWindow>() => {
-                                self.ring_only = Some(RingOnly::new(start)?)
-                            }
-                            Err(e) => return Err(e),
+            if self.ring_only.is_none() {
+                if start.preview_only || input.preview_only {
+                    self.ring_only = Some(RingOnly::new(start)?);
+                } else {
+                    match Session::start(cfg, start, false) {
+                        Ok(session) => self.session = Some(session),
+                        #[cfg(target_os = "macos")]
+                        Err(e) if !start.detached && cfg.radial && e.is::<platform::NoWindow>() => {
+                            self.ring_only = Some(RingOnly::new(start)?)
                         }
+                        Err(e) => return Err(e),
                     }
-                }
-                if let Some(ring) = self.ring_only.as_mut() {
-                    let visual = ring.update(cfg, input);
-                    if visual.is_none() {
-                        self.cancel();
-                    }
-                    return Ok(visual);
                 }
             }
-            #[cfg(target_os = "linux")]
-            {
-                self.session = Some(Session::start(cfg, start, false)?);
+            if let Some(ring) = self.ring_only.as_mut() {
+                let visual = ring.update(cfg, input);
+                if visual.is_none() {
+                    self.cancel();
+                }
+                return Ok(visual);
             }
         }
         let mut s = self.session.take().unwrap();
@@ -1047,33 +1026,50 @@ mod tests {
         assert_eq!(command_choice(Left, None, Some(first), false), first);
     }
     #[test]
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn windowless_preview_never_retargets_or_records_a_resize() {
-        let start = Input {
-            x: 300.,
-            y: 250.,
-            trigger: true,
-            preview_only: true,
-            ..Input::default()
-        };
-        let mut engine = Engine::default();
-        engine.ring_only = Some(RingOnly {
-            gesture: Gesture::new(&start),
-            screen: Rect::new(0., 0., 1200., 900.),
-            started: Instant::now(),
-        });
-        let cfg = Config::default();
-        let v = engine.tick(&cfg, start.clone()).unwrap().unwrap();
-        assert!(v.ring && v.frame.is_none());
-        let v = engine
-            .tick(&cfg, Input { x: 200., ..start })
-            .unwrap()
-            .unwrap();
-        assert_eq!(v.choice.action, Some(Left));
-        assert!(v.frame.is_none());
-        assert!(engine.tick(&cfg, Input::default()).unwrap().is_none());
-        assert!(!engine.busy() && engine.history.is_empty() && engine.ring_only.is_none());
-        assert_eq!(engine.completed, 0);
+        for preview in [true, false] {
+            for escape in [true, false] {
+                let cfg = Config {
+                    preview,
+                    delay: 0,
+                    ..Config::default()
+                };
+                let start = Input {
+                    x: 300.,
+                    y: 250.,
+                    trigger: true,
+                    preview_only: true,
+                    ..Input::default()
+                };
+                let mut engine = Engine::default();
+                engine.ring_only = Some(RingOnly {
+                    gesture: Gesture::new(&start),
+                    screen: Rect::new(0., 0., 1200., 900.),
+                    started: Instant::now(),
+                });
+                let v = engine.tick(&cfg, start.clone()).unwrap().unwrap();
+                assert!(v.ring && v.frame.is_none());
+                let moved = Input {
+                    x: 200.,
+                    preview_only: false,
+                    target_id: Some(999),
+                    ..start
+                };
+                let v = engine.tick(&cfg, moved.clone()).unwrap().unwrap();
+                assert_eq!(v.choice.action, Some(Left));
+                assert!(v.ring && v.frame.is_none());
+                if escape {
+                    let cancelled = Input {
+                        keys: vec!["escape".into()],
+                        ..moved
+                    };
+                    assert!(engine.tick(&cfg, cancelled).unwrap().is_none());
+                }
+                assert!(engine.tick(&cfg, Input::default()).unwrap().is_none());
+                assert!(!engine.busy() && engine.history.is_empty() && engine.ring_only.is_none());
+                assert_eq!(engine.completed, 0);
+            }
+        }
     }
     #[test]
     fn cancel_latches_until_release() {

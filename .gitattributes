@@ -3,3 +3,6 @@
 *.icns binary
 *.png binary
 *.jpg binary
+*.lwm binary
+assets/windows/ppocr-tiny/ppocr_keys.txt -text
+skin/liquid_crystal_skin/net.ini text eol=crlf

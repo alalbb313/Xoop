@@ -571,3 +571,38 @@ fn shadows_blend_their_flat_parts_as_each_pixel_would() {
         assert!(got == want, "{case}");
     }
 }
+
+#[test]
+fn native_scale_matches_sampling_across_clipped_transparent_rows() {
+    let area = IRect::new(-7, -2, 132, 11);
+    let clip = IRect::new(4, 1, 84, 5);
+    for alpha in [false, true] {
+        for opacity in [0, 112, 255] {
+            let mut source = vec![255; 132 * 11 * 4];
+            for (i, p) in source.chunks_exact_mut(4).enumerate() {
+                p[0] = (i >> 2) as u8;
+                p[1] = (i >> 4) as u8;
+                p[2] = i as u8;
+                if i / 132 == 4 {
+                    p[3] = i as u8;
+                }
+            }
+            let mut fast = vec![0x80322101; 100 * 8];
+            let mut original = fast.clone();
+            let limit = IRect::new(12, 0, 64, 8);
+            let mut a = canvas(&mut fast, 100, 8);
+            a.alpha = alpha;
+            a.region = limit;
+            a.rgba_scaled(area, (132, 11), &source, opacity, clip);
+            let mut b = canvas(&mut original, 100, 8);
+            b.alpha = alpha;
+            b.region = limit;
+            if alpha {
+                b.rgba_scaled_as::<true>(area, (132, 11), &source, opacity, clip);
+            } else {
+                b.rgba_scaled_as::<false>(area, (132, 11), &source, opacity, clip);
+            }
+            assert_eq!(fast, original);
+        }
+    }
+}

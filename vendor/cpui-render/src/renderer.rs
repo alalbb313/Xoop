@@ -222,6 +222,46 @@ impl FontSystem {
         self.0.borrow().metrics(font.kind, font.size)
     }
 
+    /// Bounds of a shaped line's visible glyphs relative to its baseline,
+    /// in logical pixels. Measure font outlines before hinting or rounding
+    /// so that a small probe can be scaled to the original capture.
+    pub fn ink_bounds(&self, font: Font, text: &str) -> Option<Rect> {
+        let (kind, style, size) = font.parts();
+        let mut cache = self.0.borrow_mut();
+        let line = cache.line(kind, style, size, text, None);
+        let mut left = f32::INFINITY;
+        let mut top = f32::INFINITY;
+        let mut right = f32::NEG_INFINITY;
+        let mut bottom = f32::NEG_INFINITY;
+        for g in &line.glyphs {
+            let optical = cache.optical(g.slot, size);
+            let Some(face) = cache.fonts.face(g.slot) else {
+                continue;
+            };
+            let Some(ink) = face.at(optical).glyph_metrics().extents(g.id.into()) else {
+                continue;
+            };
+            if ink.width == 0.0 || ink.height == 0.0 {
+                continue;
+            }
+            let scale = size / face.units_per_em();
+            let extra = if cache.fonts.is_derived_slot(g.slot) || cache.fonts.is_emoji_slot(g.slot)
+            {
+                0.0
+            } else {
+                crate::text::glyphs::widening(style.step.max(0) as u8)
+            };
+            let pad = (face.embolden + extra) * size * 0.5;
+            let x = g.x + ink.x_bearing * scale;
+            let y = -g.y - ink.y_bearing * scale;
+            left = left.min(x - pad);
+            top = top.min(y - pad);
+            right = right.max(x + ink.width.abs() * scale + pad);
+            bottom = bottom.max(y + ink.height.abs() * scale + pad);
+        }
+        (right > left && bottom > top).then(|| Rect::new(left, top, right - left, bottom - top))
+    }
+
     /// Returns a number that changes whenever the fonts change, through
     /// [`Renderer::set_fonts`]. Font systems not shared never have the same one. A cache of
     /// measurements is valid while it stays the same.

@@ -1,0 +1,24 @@
+[package]
+name = "xoop-taskbar"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Later windows-rs versions omit the Windows.UI.Xaml diagnostics projection.
+# Keep this small, Windows-only ABI boundary isolated from the main application.
+windows = { version = "=0.37.0", features = [
+  "implement", "Foundation", "Foundation_Numerics", "Graphics_Effects",
+  "UI_Composition", "UI_Xaml", "UI_Xaml_Shapes", "UI_Xaml_Media", "UI_Xaml_Hosting",
+  "Win32_Foundation", "Win32_UI_Xaml_Diagnostics", "Win32_System_Com",
+  "Win32_System_Ole", "Win32_System_WinRT_Xaml", "Win32_System_WinRT_Graphics_Direct2D",
+  "Win32_Graphics_Direct2D",
+] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+strip = true
+codegen-units = 1

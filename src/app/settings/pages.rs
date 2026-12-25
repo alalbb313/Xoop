@@ -241,14 +241,23 @@ impl Settings {
         .into_any_element()
     }
 
+    pub(super) fn shortcut_list_row(&self, id: (&'static str, usize), selected: bool) -> Div {
+        let hover = self.selection();
+        self.row()
+            .id(id)
+            .h(px(49.))
+            .pl(px(10.))
+            .pr(px(11.))
+            .gap(px(5.))
+            .cursor_pointer()
+            .when(self.ui.picker.is_none(), |d| d.hover(move |d| d.bg(hover)))
+            .when(selected, |d| d.bg(self.accent().alpha(0.15)))
+    }
+
     pub(super) fn keycap(&self, name: &str, recording: bool, left_command: bool, cx: &Cx) -> Div {
-        let plate = center()
-            .size(px(27.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(self.line())
-            .bg(self.fill())
-            .text_size(px(12.))
+        let plate = self
+            .key_plate()
+            .w(px(27.))
             .when(recording, |d| d.border_color(self.accent()))
             .when(!recording && name.is_empty(), |d| d.opacity(0.5));
         if name == "cmd" && left_command && !recording {
@@ -267,6 +276,12 @@ impl Settings {
             // Loop uses the keyboard's display character for normal keys.
             // SF Symbols' "space" and "return" have different shapes and baselines.
             let caption = recorder::key_caption(name, cx);
+            #[cfg(target_os = "windows")]
+            let plate = if matches!(name, "printscreen" | "scrolllock" | "pause") {
+                plate.w(px(44.)).text_size(px(11.))
+            } else {
+                plate
+            };
             plate.child(caption)
         } else {
             let ink = if self.cfg.dark { 0xf2f2f4 } else { 0x202026 };
@@ -618,21 +633,10 @@ impl Settings {
             let cycle = b.cycle.is_some() || b.action == Cycle;
             let name = Self::binding_label(b).to_owned();
             has_cycle |= cycle;
-            let hover = self.selection();
             let action = self.action_title(Target::Binding(i), b.action, name, cycle, cx);
             let combination = self.combination(i, &bound_keys, cx);
             let item = self
-                .row()
-                .id(("item", i))
-                .h(px(49.))
-                .pl(px(10.))
-                .pr(px(11.))
-                .gap(px(5.))
-                .cursor_pointer()
-                .when(self.ui.picker.is_none(), |d| d.hover(move |d| d.bg(hover)))
-                .when(self.ui.key_selection.contains(&i), |d| {
-                    d.bg(self.accent().alpha(0.15))
-                })
+                .shortcut_list_row(("item", i), self.ui.key_selection.contains(&i))
                 .child(action)
                 .child(combination)
                 .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
@@ -1065,6 +1069,21 @@ impl Settings {
             .child(self.section(tr("权限"), self.group().child(permission)))
     }
 
+    pub(super) fn restore_defaults_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        scope: RestoreScope,
+        cx: &mut Cx,
+    ) -> Div {
+        self.group().child(
+            action_row().child(
+                self.panel_button(id, label, cx, move |s, _| s.open(Sheet::Restore(scope)))
+                    .bg(self.tone(0xff3b30, 0xff514b).alpha(0.16)),
+            ),
+        )
+    }
+
     pub(super) fn extra_page(&self, cx: &mut Cx) -> Div {
         let c = &self.cfg;
         let cli = Sheet::Message(
@@ -1098,19 +1117,12 @@ impl Settings {
                         .child(self.open_row(tr("xoop 命令"), tr("查看…"), cli, cx)),
                 ),
             )
-            .child(
-                self.group().child(
-                    action_row().child(
-                        self.panel_button(
-                            "restore-defaults",
-                            tr("恢复默认设置…"),
-                            cx,
-                            |s, _| s.open(Sheet::Restore(RestoreScope::All)),
-                        )
-                        .bg(self.tone(0xff3b30, 0xff514b).alpha(0.16)),
-                    ),
-                ),
-            )
+            .child(self.restore_defaults_row(
+                "restore-defaults",
+                tr("恢复默认设置…"),
+                RestoreScope::All,
+                cx,
+            ))
     }
 
     pub(super) fn about_page(&self, cx: &mut Cx) -> Div {

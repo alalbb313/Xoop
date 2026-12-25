@@ -39,3 +39,63 @@ fn a_whole_or_empty_paint_presents_everything() {
         assert_eq!(presented(painted), None);
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn hidden_windows_release_frames_once_and_quick_reopens_cancel() {
+    use winit::event_loop::EventLoop;
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    let events = EventLoop::builder().with_any_thread(true).build().unwrap();
+    let attrs = Window::default_attributes()
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_visible(false);
+    // This test uses one hidden HWND without running the event loop.
+    #[allow(deprecated)]
+    let window = Arc::new(events.create_window(attrs).unwrap());
+    let mut presenter = Presenter::new(&window).unwrap();
+    assert!(presenter.surface.is_none());
+    assert!(presenter.purgeable_at().is_none());
+    let draw = |canvas: Canvas<'_>, age: Option<u32>| {
+        assert_eq!(age, None);
+        canvas.px.fill(0xff00_ff00);
+        None
+    };
+
+    // A layered window has no opaque present timestamp.
+    assert!(presenter.set_transparent(true));
+    presenter.frame(draw);
+    assert!(presenter.retains(true));
+    assert!(presenter.purgeable_at().is_none());
+    presenter.set_occluded(true);
+    let deadline = presenter.purgeable_at().unwrap();
+    presenter.set_occluded(true);
+    assert_eq!(presenter.purgeable_at(), Some(deadline));
+    presenter.set_occluded(false);
+    assert!(presenter.purgeable_at().is_none());
+    assert!(presenter.retains(true));
+    presenter.set_occluded(true);
+    presenter.release_hidden_at = Some(Instant::now());
+    presenter.make_idle_purgeable();
+    assert!(presenter.purgeable_at().is_none());
+    assert!(!presenter.retains(true));
+    presenter.set_occluded(false);
+    presenter.frame(draw);
+    assert!(presenter.retains(true));
+
+    // Force the software fallback. Its DIB should exist only while needed.
+    assert!(!presenter.set_transparent(false));
+    presenter.dxgi_failed = true;
+    assert!(presenter.surface.is_none());
+    presenter.frame(draw);
+    assert!(presenter.surface.is_some());
+    presenter.set_occluded(true);
+    presenter.release_hidden_at = Some(Instant::now());
+    presenter.make_idle_purgeable();
+    assert!(presenter.surface.is_none());
+    assert!(presenter.purgeable_at().is_none());
+    presenter.set_occluded(false);
+    presenter.frame(draw);
+    assert!(presenter.surface.is_some());
+}

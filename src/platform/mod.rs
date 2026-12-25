@@ -3,6 +3,8 @@ use crate::layout::Rect;
 use anyhow::Result;
 
 pub(crate) mod status;
+mod virtual_key;
+pub(crate) use virtual_key::virtual_key;
 
 #[derive(Clone, Debug)]
 pub struct Screen {
@@ -10,8 +12,7 @@ pub struct Screen {
     pub work: Rect,
 }
 
-// Share only the primary CPUI window ID with the hook worker. Windows
-// uses this ID for focus and preview. Linux also allows placement.
+// The hook worker uses the primary CPUI window ID for focus and preview only.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod settings_registry {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -31,7 +32,7 @@ mod settings_registry {
     }
 
     pub(super) fn allowed_owner(win: usize, pid: Option<u32>) -> bool {
-        super::matches_owner(win, pid, settings_window())
+        super::can_control_window(win, pid, settings_window())
     }
 }
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -40,105 +41,62 @@ pub use settings_registry::unregister_settings_window;
 use settings_registry::{allowed_owner, set_settings_window, settings_window};
 
 #[cfg(any(test, target_os = "linux", target_os = "windows"))]
-fn matches_owner(win: usize, pid: Option<u32>, settings: usize) -> bool {
-    // A recycled handle must not silently become another app's target.
-    if pid == Some(std::process::id()) {
-        win != 0 && win == settings
-    } else {
-        win != 0 && win != settings
-    }
+fn can_control_window(win: usize, pid: Option<u32>, settings: usize) -> bool {
+    // X11 may not supply a PID. Never accept the settings handle, even if
+    // ownership is missing or the handle was recycled.
+    win != 0 && win != settings && pid != Some(std::process::id())
 }
 
 #[test]
-fn only_the_registered_settings_window_matches_our_pid() {
+fn settings_and_other_xoop_windows_are_never_control_targets() {
     let own = Some(std::process::id());
     let other = Some(std::process::id().wrapping_add(1));
-    assert!(matches_owner(7, own, 7));
-    assert!(!matches_owner(8, own, 7));
-    assert!(!matches_owner(7, own, 0));
-    assert!(!matches_owner(0, own, 0));
-    assert!(!matches_owner(7, other, 7));
-    assert!(!matches_owner(7, None, 7));
-    assert!(matches_owner(8, other, 7));
-    assert!(matches_owner(8, None, 7));
+    assert!(!can_control_window(7, own, 7));
+    assert!(!can_control_window(8, own, 7));
+    assert!(!can_control_window(7, own, 0));
+    assert!(!can_control_window(0, other, 0));
+    assert!(!can_control_window(7, other, 7));
+    assert!(!can_control_window(7, None, 7));
+    assert!(can_control_window(8, other, 7));
+    assert!(can_control_window(8, None, 7));
 }
 
-#[cfg(target_os = "linux")]
-impl Target {
-    pub fn fit_frame(&self, frame: Rect, work: Rect) -> Rect {
-        match self.minimum {
-            Some((w, h)) => fit_minimum(frame, work, w, h),
-            None => frame,
-        }
-    }
-
-    fn fit_for_placement(&self, frame: Rect) -> Rect {
-        // Normally the preview already applied the minimum. Only look up
-        // the work area on a direct placement smaller than the minimum.
-        if self
-            .minimum
-            .is_some_and(|(w, h)| frame.w < w || frame.h < h)
-        {
-            let (x, y) = frame.center();
-            if let Ok(displays) = screens()
-                && let Some(s) = displays.iter().find(|s| s.bounds.contains(x, y))
-            {
-                return self.fit_frame(frame, s.work);
-            }
-        }
-        frame
-    }
+/// Decide at press time. The settings window can only yield Preview,
+/// which has no window ID and cannot be used by a detached shortcut.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PressMode {
+    Control(u64),
+    Preview,
+    // Resolve a foreground window or retry a slow AX hit outside the tap.
+    #[cfg(target_os = "macos")]
+    Deferred,
 }
 
-// Keep a small tile anchored to the requested edge instead of letting
-// the window manager extend the settings window past the display.
-#[cfg(any(test, not(target_os = "windows")))]
-fn fit_minimum(frame: Rect, work: Rect, min_width: f32, min_height: f32) -> Rect {
-    fn axis(pos: f32, size: f32, start: f32, span: f32, min: f32) -> (f32, f32) {
-        if size >= min {
-            return (pos, size);
-        }
-        let before = pos - start;
-        let after = start + span - pos - size;
-        let offset = if (before - after).abs() <= 1. {
-            (min - size) / 2.
-        } else if before > after {
-            min - size
-        } else {
-            0.
-        };
-        (
-            (pos - offset).clamp(start, start + (span - min).max(0.)),
-            min,
-        )
+impl PressMode {
+    fn for_trigger(self, cfg: &crate::config::Config, detached: bool) -> Option<Self> {
+        (self != Self::Preview || (cfg.radial && !detached)).then_some(self)
     }
-    let (x, w) = axis(frame.x, frame.w, work.x, work.w, min_width);
-    let (y, h) = axis(frame.y, frame.h, work.y, work.h, min_height);
-    Rect::new(x, y, w, h)
+
+    fn target_id(self) -> Option<u64> {
+        match self {
+            Self::Control(id) => Some(id),
+            Self::Preview => None,
+            #[cfg(target_os = "macos")]
+            Self::Deferred => None,
+        }
+    }
 }
 
 #[test]
-fn minimum_size_keeps_the_requested_edge_or_center_on_each_monitor() {
-    let work = Rect::new(-1200., 40., 1200., 800.);
-    let fit = |frame| fit_minimum(frame, work, 632., 546.);
-    assert_eq!(fit(work), work);
-    assert_eq!(
-        fit(Rect::new(-600., 440., 600., 400.)),
-        Rect::new(-632., 294., 632., 546.)
-    );
-    assert_eq!(
-        fit(Rect::new(-1200., 40., 600., 400.)),
-        Rect::new(-1200., 40., 632., 546.)
-    );
-    assert_eq!(
-        fit(Rect::new(-800., 240., 400., 400.)),
-        Rect::new(-916., 167., 632., 546.)
-    );
-    let tiny = Rect::new(0., 20., 500., 360.);
-    assert_eq!(
-        fit_minimum(tiny, tiny, 632., 546.),
-        Rect::new(0., 20., 632., 546.)
-    );
+fn settings_allow_only_a_radial_trigger_without_a_control_target() {
+    use PressMode::{Control, Preview};
+    let mut cfg = crate::config::Config::default();
+    assert_eq!(Preview.for_trigger(&cfg, false), Some(Preview));
+    assert_eq!(Preview.target_id(), None);
+    assert_eq!(Preview.for_trigger(&cfg, true), None);
+    cfg.radial = false;
+    assert_eq!(Preview.for_trigger(&cfg, false), None);
+    assert_eq!(Control(42).for_trigger(&cfg, true), Some(Control(42)));
 }
 
 #[derive(Clone, Debug, Default)]
@@ -174,6 +132,53 @@ pub use macos::*;
 mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::*;
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+fn native_codes_cover_non_modifier_bindings_without_collisions() {
+    #[cfg(target_os = "linux")]
+    use linux::keysym as code_for;
+    #[cfg(target_os = "windows")]
+    use windows::key_code as code_for;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut names: Vec<_> = (b'!'..=b'~')
+        .map(|v| char::from(v).to_string())
+        .filter(|s| crate::config::valid_key(s))
+        .collect();
+    names.extend((1..=20).map(|i| format!("f{i}")));
+    names.extend((0..=9).map(|i| format!("numpad-{i}")));
+    names.extend(
+        [
+            "home",
+            "end",
+            "pageup",
+            "pagedown",
+            "insert",
+            "delete",
+            "up",
+            "down",
+            "left",
+            "right",
+            "space",
+            "enter",
+            "backspace",
+            "tab",
+            "numpad-add",
+            "numpad-subtract",
+            "numpad-divide",
+            "numpad-multiply",
+            "numpad-decimal",
+            "numpad-clear",
+            "numpad-equal",
+        ]
+        .map(str::to_string),
+    );
+    for name in names {
+        let code = code_for(&name).unwrap_or_else(|| panic!("missing {name}"));
+        assert!(seen.insert(code), "duplicate: {name}");
+    }
+}
 
 /// Logical deltas since the previous contact frame. Positive y is downward,
 /// positive zoom means spreading the fingers apart.
