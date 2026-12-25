@@ -408,7 +408,7 @@ impl Board {
                 } else {
                     0.8 * geo.main.h / geo.page.scale.1
                 };
-                s.inspect.top = (s.inspect.top - f32::from(delta) / 120. * step).clamp(0., geo.max);
+                s.inspect.top = (s.inspect.top + Wheel::pan_steps(delta) * step).clamp(0., geo.max);
             }
             handled = true;
         } else if self.drag.is_none() {

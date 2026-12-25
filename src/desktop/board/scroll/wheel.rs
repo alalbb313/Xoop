@@ -52,6 +52,14 @@ pub(in crate::desktop) struct Wheel {
 }
 
 impl Wheel {
+    // The editor and side preview pan in steps. Only convert at that
+    // boundary: CoreGraphics needs the original signed pixels to scroll the
+    // source application, while Windows and X11 use 120 units per notch.
+    pub(super) fn pan_steps(delta: i16) -> f32 {
+        let units_per_step = if cfg!(target_os = "macos") { 60. } else { 120. };
+        -f32::from(delta) / units_per_step
+    }
+
     pub(in crate::desktop) fn frame(&mut self, cpui: f32) {
         // Drain every frame, including selection, dragging and toolbar use.
         #[cfg(not(target_os = "macos"))]
@@ -185,6 +193,17 @@ mod tests {
         assert_eq!(pixel_scroll(-2.25, &mut remainder), Some(2));
         assert_eq!(pixel_scroll(f32::NAN, &mut remainder), None);
         assert_eq!(remainder, 0.);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn preview_panning_does_not_rescale_forwarded_trackpad_pixels() {
+        let mut wheel = Wheel::default();
+        for (distance, pixels, steps) in [(15., -15, 0.25), (-30., 30, -0.5), (60., -60, 1.)] {
+            wheel.frame(distance);
+            assert_eq!(wheel.delta, Some(pixels));
+            assert_eq!(Wheel::pan_steps(pixels), steps);
+        }
     }
 
     #[test]
