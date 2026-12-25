@@ -381,9 +381,11 @@ impl Toolbar {
 
     pub(super) fn new(board: &Board, size @ (w, h): Point) -> Self {
         use Tool::*;
-        let Some(_) = board.selected else {
+        // A whiteboard always has a full-canvas anchor, even without a crop.
+        // Capture and region recording still wait for a selection.
+        if !board.demo && board.selected.is_none() {
             return Self::default();
-        };
+        }
         let location = board.toolbar.map_or_else(
             || board.toolbar_anchor(size, 0.),
             |(x, y)| Rect::new(x, y, board.appearance.slot() * 16., board.appearance.slot()),

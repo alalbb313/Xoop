@@ -1,12 +1,16 @@
 use super::*;
 fn demo() -> Board {
+    board_for(Action::Demo)
+}
+
+fn board_for(action: Action) -> Board {
     Board::new(
         Shot {
             x: 0,
             y: 0,
             rgba: RgbaImage::from_pixel(1040, 580, Rgba([80, 90, 120, 255])),
         },
-        Action::Demo,
+        action,
         false,
     )
     .unwrap()
@@ -261,12 +265,26 @@ fn recorded_demo_toolbar_uses_the_whole_canvas_and_respects_the_hidden_strip() {
     let size = (1040., 580.);
     let original = RgbaImage::from_pixel(1040, 580, Rgba([70, 80, 90, 255]));
     let mut scene = original.clone();
+    assert!(!Toolbar::new(&b, size).buttons.is_empty());
     b.overlay_video_toolbar(size, false, &mut scene);
-    assert_ne!(scene, original);
+    assert!(scene != original, "the demo toolbar was not composited");
+    assert!(b.selected.is_none());
     b.dock.hidden = true;
     scene.clone_from(&original);
     b.overlay_video_toolbar(size, false, &mut scene);
-    assert_eq!(scene, original);
+    assert!(
+        scene == original,
+        "the hidden toolbar changed the recording"
+    );
+}
+
+#[test]
+fn region_tools_stay_hidden_before_a_selection() {
+    for action in [Action::Capture, Action::Video] {
+        let b = board_for(action);
+        assert!(b.selected.is_none());
+        assert!(Toolbar::new(&b, (1040., 580.)).buttons.is_empty());
+    }
 }
 
 #[test]
