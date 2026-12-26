@@ -48,9 +48,10 @@ Name: "{userdesktop}\Xoop"; Filename: "{app}\Xoop.exe"; WorkingDir: "{app}"; Tas
 Filename: "{app}\Xoop.exe"; Description: "{cm:LaunchProgram,Xoop}"; Flags: nowait postinstall skipifsilent
 
 [Code]
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   LoginCommand: String;
 begin
