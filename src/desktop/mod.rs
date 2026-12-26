@@ -17,9 +17,8 @@ pub(crate) use rack::RackConfig;
 mod capture;
 pub(crate) mod presenter;
 mod qr;
-#[cfg(unix)]
 pub(crate) mod runtime;
-pub(crate) use capture::{OCR_ENGINES, normalized_ocr_preference};
+pub(crate) use capture::{OCR_ENGINES, ocr_engine_index};
 mod speed;
 pub(crate) use capture::mp4::hevc_warning;
 pub(crate) use speed::{DEFAULT_PING_HOST, normalize_ping_host};

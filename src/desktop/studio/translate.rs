@@ -178,11 +178,13 @@ impl Panel {
     }
 
     pub(super) fn recognition_options(&self) -> capture::OcrOptions {
-        let options = capture::OcrOptions::default();
+        self.source_options(capture::OcrOptions::default())
+    }
+
+    fn source_options(&self, options: capture::OcrOptions) -> capture::OcrOptions {
         // The source is independent of the UI language and the selected
         // target. Tesseract already includes English alongside each locale.
-        #[cfg(unix)]
-        if !matches!(options.preference, 2 | 3)
+        if (options.preference == 4 || (cfg!(unix) && matches!(options.preference, 0 | 1)))
             && let Some(Route(from, _)) = self.preferred
             && let Some(lang) = LANGUAGES.get(from)
         {
@@ -968,24 +970,25 @@ mod tests {
         assert_eq!(panel.preference(), None);
     }
 
-    #[cfg(unix)]
     #[test]
     fn screenshot_ocr_follows_the_source_and_preserves_a_manual_model() {
         let mut panel = Panel::default();
-        panel.apply_preference(Some((5, 1)));
-        let options = panel.recognition_options();
-        assert_eq!(options.preference, capture::ocr_preference());
-        if matches!(options.preference, 2 | 3) {
-            assert_eq!(options.locale, crate::i18n::active_code());
-        } else {
-            assert_eq!(options.locale, "ja");
+        for &(preference, name) in capture::OCR_ENGINES {
+            let options = capture::OcrOptions {
+                preference,
+                locale: "fr",
+            };
+            let follows_source =
+                name == "Tesseract" || name == "Apple Vision" || (cfg!(unix) && preference == 0);
+            for (pair, code) in [((5, 1), "ja"), ((0, 5), "en")] {
+                panel.apply_preference(Some(pair));
+                let result = panel.source_options(options);
+                assert_eq!(result.preference, preference);
+                assert_eq!(result.locale, if follows_source { code } else { "fr" });
+            }
+            panel.apply_preference(None);
+            assert_eq!(panel.source_options(options), options);
         }
-        panel.apply_preference(Some((0, 5)));
-        if !matches!(options.preference, 2 | 3) {
-            assert_eq!(panel.recognition_options().locale, "en");
-        }
-        panel.apply_preference(None);
-        assert_eq!(panel.recognition_options(), capture::OcrOptions::default());
     }
 
     #[test]

@@ -147,10 +147,11 @@ impl OptionRow {
                 names(&["原位覆盖", "文本重排"]),
             ),
             OcrEngine => (
-                usize::from(crate::desktop::normalized_ocr_preference(
-                    cfg.ocr_preference,
-                )),
-                names(crate::desktop::OCR_ENGINES),
+                crate::desktop::ocr_engine_index(cfg.ocr_preference),
+                crate::desktop::OCR_ENGINES
+                    .iter()
+                    .map(|&(_, label)| tr(label).to_owned())
+                    .collect(),
             ),
             TranslateProvider => (
                 crate::desktop::provider_index(cfg.translation_provider),
@@ -303,7 +304,7 @@ impl OptionRow {
         match self {
             Finish => cfg.on_finish = super::Finish::ALL[i],
             OcrLayout => cfg.ocr_reflow = i == 1,
-            OcrEngine => cfg.ocr_preference = i as u8,
+            OcrEngine => cfg.ocr_preference = crate::desktop::OCR_ENGINES[i].0,
             TranslateProvider => cfg.translation_provider = i as u8,
             Still => cfg.still = StillFormat::ALL[i],
             PinWheel => cfg.pin_wheel_action = i as u8,

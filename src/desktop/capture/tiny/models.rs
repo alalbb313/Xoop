@@ -2,8 +2,6 @@
 //! verified weights and the matching dictionary, never code from the ZIP.
 use crate::desktop::artifact::{locked, verify};
 use anyhow::{Context, Result, ensure};
-#[cfg(windows)]
-use std::process::Stdio;
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -130,20 +128,7 @@ impl Package {
         DOWNLOADING.store(self.preference, Ordering::Relaxed);
         let _busy = Download;
         fs::create_dir_all(dir)?;
-        #[cfg(unix)]
         let temp = crate::desktop::runtime::download(dir, self.url, self.bytes)?;
-        #[cfg(windows)]
-        let temp = {
-            let temp = tempfile::tempfile_in(dir)?;
-            let status = crate::update::curl()
-                .args(["--fail", "--max-time", "180", "--max-filesize"])
-                .arg(self.bytes.to_string())
-                .arg(self.url)
-                .stdout(Stdio::from(temp.try_clone()?))
-                .status()?;
-            ensure!(status.success());
-            temp
-        };
         let model = self.unpack(temp, dir)?;
         crate::desktop::capture::ocr_assets_updated();
         Ok(model)

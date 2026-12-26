@@ -4,9 +4,6 @@
 use super::*;
 use std::time::Instant;
 
-#[cfg(windows)]
-mod windows;
-
 const URL: &str =
     "https://registry.npmjs.org/@browsermt/bergamot-translator/-/bergamot-translator-0.4.9.tgz";
 const HASH: &str = "9011be93222d839d7448ffdf00549d53ce8f541fd782ffc79779d1756397c41f";
@@ -43,16 +40,13 @@ pub(super) fn missing(dir: &Path) -> u64 {
             bytes
         }
     };
-    #[cfg(unix)]
     let runtime = crate::desktop::runtime::node_missing_bytes();
-    #[cfg(windows)]
-    let runtime = needed(windows::NODE.file, windows::NODE.bytes);
     needed(FILE, BYTES) + runtime
 }
 
 pub(super) fn prepare(dir: &Path, install: bool, stop: &AtomicBool) -> Result<File> {
     #[cfg(all(target_os = "linux", target_arch = "x86"))]
-    crate::desktop::runtime::node(install).map_err(|_| NeedsNode)?;
+    crate::desktop::runtime::node(install, Some(stop)).map_err(|_| NeedsNode)?;
     asset(&dir.join(FILE), BYTES, HASH, install, |out| {
         io::copy(&mut download(dir, URL, BYTES, stop)?, out)?;
         Ok(())
@@ -89,11 +83,8 @@ pub(super) fn run(
     let mut blob = Vec::with_capacity(BYTES as usize);
     package.read_to_end(&mut blob)?;
     ensure!(blob.len() == BYTES as usize && hex::encode(Sha256::digest(&blob)) == HASH);
-    #[cfg(unix)]
-    let mut node = crate::desktop::runtime::node(install)
+    let (mut node, _verified_executable) = crate::desktop::runtime::node(install, Some(stop))
         .map_err(|error| if install { error } else { NeedsRepair.into() })?;
-    #[cfg(windows)]
-    let (mut node, _verified_executable) = windows::node(dir, install, stop)?;
     ensure!(!stop.load(Ordering::Relaxed));
     let mut child = node
         .args(["-e", include_str!("compat.cjs")])

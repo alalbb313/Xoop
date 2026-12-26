@@ -189,11 +189,13 @@ F3 后按 Ctrl+O 可选择一份与 PowerPoint 或 WPS 关联的本地演示文�
 
 复制快捷键直接写入剪切板。按 Enter 或点击对勾确认译文图片时才执行「截图完成后」的保存或复制文件设置。翻译失败时会按「识别排版」显示原文，保留剪切板原内容。
 
-「文字识别引擎」在三个平台均可选自动、PP-OCRv6 轻量或标准。Windows 另有 Windows OCR，macOS 另有 Apple Vision 和 Tesseract，Linux 另有 Tesseract。指定这些引擎时不会下载 PP-OCRv6。
+三个平台的「文字识别引擎」均可选自动、PP-OCRv6 轻量、PP-OCRv6 标准和 Tesseract。Windows 另有 Windows OCR，macOS 另有 Apple Vision。手动选择 Tesseract 或系统引擎时，已有的 PP-OCRv6 模型不会影响识别，也不会下载新的 PP-OCRv6 模型。
+
+Windows 版默认仍为「自动」。手动选择 Tesseract 后，Xoop 优先使用安装在 Program Files 标准目录的 Tesseract。首次主动识别或翻译截图时按需下载缺少的语言包，源语言未指定时跟随界面语言。本地引擎不可用时，Xoop 按需获取便携版 Tesseract 和运行组件，缓存在 `.loop-data/runtime`。剪贴板监控和贴图自动识别只使用已安装或已缓存的组件。
 
 首次主动识别或翻译截图时，按需要下载 [PP-OCRv6](https://github.com/lxw112190/lw.PPOCR.C/releases/tag/v1.3.0) 模型。轻量档 Tiny 约 7.24 MB，保存在程序旁的 `.loop-data/ocr-models/ppocr-v6-tiny`。标准档 Small 约 32.08 MB，沿用 `.loop-data/ocr-models/ppocr-v6`。Xoop 校验压缩包和四个文件的大小及 SHA-256，安装后可离线复用。剪贴板监控和贴图自动识别不会触发下载。
 
-自动模式一般优先轻量档，识别日语、韩语等语言时优先使用平台的默认识别引擎。macOS 会核对当前系统的 Vision 语言支持，自动模式下遇到不支持的语言时尝试 Tesseract。默认引擎在 macOS 上为 Apple Vision，在 Linux 上为 Tesseract，在 Windows 上为 Windows OCR。自动模式下轻量包下载失败时会尝试平台默认引擎。手动指定轻量或标准档时，下载失败会提示重试。Tiny 的逐行文字框可用于斜排选字、编辑、译文折行和导出。缺少 AVX2 或 FMA 的 Windows x64 电脑使用 Windows OCR。
+自动模式一般优先轻量档，识别日语、韩语等语言时优先使用平台的默认识别引擎。macOS 会核对当前系统的 Vision 语言支持，自动模式下遇到不支持的语言时尝试 Tesseract。默认引擎在 macOS 上为 Apple Vision，在 Linux 上为 Tesseract，在 Windows 上为 Windows OCR。自动模式下轻量包下载失败时会尝试平台默认引擎。手动指定轻量或标准档时，下载失败会提示重试。Tiny 的逐行文字框可用于斜排选字、编辑、译文折行和导出。缺少 AVX2 或 FMA 的 Windows x64 电脑在自动模式下使用 Windows OCR，也可手动选择 Tesseract。
 
 OCR 与 Alt+C 的翻译功能共用语言和服务设置。快捷翻译默认尺寸为 360 × 520，和剪切板共用 Xoop 当前图标与呼出位置。弹出后可直接键入文字，按 Enter 发送，按 Shift+Enter 换行。可固定窗口，历史卡片会在右侧或左侧展开，单独计算宽度。非固定状态下窗口失焦后自动收起。
 

@@ -7,9 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(any(unix, xoop_ppocr))]
 pub(super) fn directory(name: &str) -> Result<PathBuf> {
-    #[cfg(all(unix, test))]
+    #[cfg(test)]
     if let Some(dir) = std::env::var_os("XOOP_TEST_DEPENDENCY_ROOT") {
         let dir = PathBuf::from(dir);
         ensure!(dir.is_absolute());

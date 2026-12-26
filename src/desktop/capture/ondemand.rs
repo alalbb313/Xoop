@@ -2,9 +2,13 @@
 //! XOOP_TEST_DEPENDENCY_ROOT. Repeat with XOOP_TEST_NO_FETCH=1 to require
 //! offline use of exactly that cache. All inputs are synthetic or fixtures.
 use super::*;
-use crate::desktop::{artifact, runtime::ffmpeg};
+use crate::desktop::artifact;
+#[cfg(unix)]
+use crate::desktop::runtime::ffmpeg;
 use anyhow::Context;
-use std::{fs, path::PathBuf, time::Instant};
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::{fs, time::Instant};
 
 fn sandbox() -> Result<PathBuf> {
     let root = PathBuf::from(
@@ -23,7 +27,7 @@ fn source() -> RgbaImage {
     image::imageops::crop_imm(&image, 216, 145, 530, 205).to_image()
 }
 
-const TESSERACT: u8 = if cfg!(target_os = "macos") { 4 } else { 1 };
+const TESSERACT: u8 = if cfg!(target_os = "linux") { 1 } else { 4 };
 
 #[test]
 #[ignore = "Requires an isolated empty test cache"]
@@ -33,11 +37,20 @@ fn passive() -> Result<()> {
     let image = source();
     for pref in [2, 3, TESSERACT] {
         set_ocr_preference(pref);
-        let _ = clipboard_ocr(&image);
-        let _ = mapped_ocr(&image, true);
+        let clipboard = clipboard_ocr(&image);
+        let pin = mapped_ocr(&image, true);
+        if pref == TESSERACT {
+            ensure!(
+                clipboard.is_err() && pin.is_err(),
+                "unexpected engine fallback"
+            );
+        }
     }
-    assert!(ffmpeg::command().is_err());
-    assert!(ffmpeg::supports_hevc());
+    #[cfg(unix)]
+    {
+        assert!(ffmpeg::command().is_err());
+        assert!(ffmpeg::supports_hevc());
+    }
     ensure!(!root.join("runtime").exists() && !root.join("ocr-models").exists());
     Ok(())
 }
@@ -47,7 +60,10 @@ fn passive() -> Result<()> {
 fn recognition() -> Result<()> {
     sandbox()?;
     let image = source();
-    for pref in [2, 3, TESSERACT] {
+    for pref in [TESSERACT, 2, 3] {
+        if pref != TESSERACT && !tiny::supported() {
+            continue;
+        }
         set_ocr_preference(pref);
         let (text, regions) = ocr_regions(
             &image,
@@ -60,7 +76,7 @@ fn recognition() -> Result<()> {
         let count = regions.iter().flatten().count();
         println!(
             "{}: {count} boxes, {text:?}",
-            OCR_ENGINES[usize::from(pref)]
+            OCR_ENGINES[ocr_engine_index(pref)].1
         );
         ensure!(compact.contains("originalcapture") && compact.contains("选择文字") && count >= 2);
         ensure!(regions.iter().flatten().all(|r| {
@@ -71,6 +87,7 @@ fn recognition() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "Downloads FFmpeg and encodes synthetic video into the test cache"]
 fn recording() -> Result<()> {

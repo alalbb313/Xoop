@@ -98,37 +98,20 @@ pub(super) fn system_read(
         mode == orientation::Mode::Capture,
         options.locale,
     );
-    let (text, mapped) = orientation::read_mapped(image, 6144, mode, |gray, projection| {
-        let mut lines = Vec::new();
-        let mut boxes = Vec::new();
-        #[cfg(target_os = "macos")]
-        let recognized = if options.preference == 4 {
-            tesseract(gray)?
+    #[cfg(target_os = "macos")]
+    let read = |gray: &image::GrayImage| {
+        if options.preference == 4 {
+            tesseract(gray)
         } else if options.preference == 0 && !native::supports_language(options.locale) {
             // Only Auto may select another engine. Passive reads never fetch.
-            tesseract(gray).or_else(|_| native::recognize(gray, options.locale))?
+            tesseract(gray).or_else(|_| native::recognize(gray, options.locale))
         } else {
-            native::recognize(gray, options.locale)?
-        };
-        #[cfg(target_os = "linux")]
-        let recognized = tesseract(gray)?;
-        for (text, rect) in recognized {
-            let part = text.trim();
-            if part.is_empty() {
-                continue;
-            }
-            lines.push(orientation::tidy(part));
-            if regions.is_some() {
-                let quad = projection.map(rect, gray.dimensions(), None, image.dimensions());
-                boxes.push(OcrRegion::from_quad(quad, image.dimensions()));
-            }
+            native::recognize(gray, options.locale)
         }
-        Ok((lines.join("\n"), None, boxes))
-    })?;
-    if let Some(bounds) = regions {
-        *bounds = mapped;
-    }
-    Ok(text)
+    };
+    #[cfg(target_os = "linux")]
+    let read = tesseract;
+    super::read_local_lines(image, mode, regions, read)
 }
 
 #[cfg(test)]

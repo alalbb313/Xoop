@@ -1,21 +1,34 @@
 //! Optional local tools. Only an explicit operation may fetch a pinned package.
 //! Settings, startup and passive clipboard/pin reads never populate this cache.
+#[cfg(unix)]
 pub(crate) mod ffmpeg;
 mod node;
 pub(crate) mod tesseract;
+#[cfg(any(unix, all(windows, not(target_arch = "x86_64"))))]
 pub(crate) use node::missing_bytes as node_missing_bytes;
 pub(crate) use node::node;
 
 use super::artifact::{locked, verify};
 use anyhow::{Context, Result, ensure};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(windows)]
+use std::os::windows::{
+    fs::{MetadataExt, OpenOptionsExt},
+    process::CommandExt,
+};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::AtomicBool,
 };
 use tempfile::NamedTempFile;
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+};
 
 fn installed(name: &str) -> Option<PathBuf> {
     // Exercise the clean-machine route even on developers' workstations.
@@ -25,13 +38,42 @@ fn installed(name: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    super::unix::installed(name)
+    #[cfg(unix)]
+    {
+        super::unix::installed(name)
+    }
+    #[cfg(windows)]
+    {
+        // Never search the current directory or run a command through the shell.
+        let relative = match name {
+            "tesseract" => "Tesseract-OCR/tesseract.exe",
+            "node" => "nodejs/node.exe",
+            _ => return None,
+        };
+        ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(PathBuf::from)
+            .filter(|root| root.is_absolute())
+            .map(|root| root.join(relative))
+            .find(|path| path.is_file())
+    }
+}
+
+fn tool_command(path: &Path) -> Command {
+    let mut command = Command::new(path);
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    command.stdin(Stdio::null());
+    command
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Source {
     Raw,
+    #[cfg(unix)]
     Zip(&'static str),
+    #[cfg(unix)]
     TarGz(&'static str),
 }
 
@@ -47,6 +89,7 @@ pub(crate) struct Asset {
     pub executable: bool,
 }
 
+#[cfg(unix)]
 fn private_dir(dir: &Path) -> Result<()> {
     fs::DirBuilder::new()
         .mode(0o700)
@@ -55,6 +98,17 @@ fn private_dir(dir: &Path) -> Result<()> {
     let m = fs::symlink_metadata(dir)?;
     ensure!(
         m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o022 == 0,
+        "unsafe tool cache"
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+fn private_dir(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let metadata = fs::symlink_metadata(dir)?;
+    ensure!(
+        metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
         "unsafe tool cache"
     );
     Ok(())
@@ -69,7 +123,7 @@ pub(super) fn download_with_cancel(
     dir: &Path,
     url: &str,
     bytes: u64,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<File> {
     let cancelled = || cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
     ensure!(!cancelled(), "cancelled");
@@ -83,6 +137,15 @@ pub(super) fn download_with_cancel(
         );
     }
     let mut file = tempfile::tempfile_in(dir)?;
+    #[cfg(windows)]
+    let mut command = {
+        let mut cmd = crate::update::curl();
+        cmd.args(["--fail", "--globoff", "--max-time", "300", "--max-filesize"])
+            .arg(bytes.to_string())
+            .arg("--url");
+        cmd
+    };
+    #[cfg(unix)]
     let mut command = if let Some(path) = installed("curl") {
         let mut cmd = Command::new(path);
         cmd.args([
@@ -156,6 +219,7 @@ pub(super) fn download_with_cancel(
 
 // Only regular files with short literal names are needed from the pinned
 // Node tarballs. No archive paths, links or modes reach the filesystem.
+#[cfg(unix)]
 fn tar_member(archive: File, name: &str, size: u64, out: &mut File) -> Result<()> {
     let mut input = flate2::read::GzDecoder::new(archive).take(512 * 1024 * 1024);
     let mut header = [0u8; 512];
@@ -196,6 +260,8 @@ impl Asset {
     }
 
     fn destination(&self) -> Result<PathBuf> {
+        #[cfg(windows)]
+        ensure!(!self.executable || self.name.ends_with(".exe"));
         ensure!(
             Path::new(self.name).file_name() == Some(std::ffi::OsStr::new(self.name))
                 && self.output_sha256.len() == 64
@@ -206,13 +272,16 @@ impl Asset {
             .join(self.name))
     }
 
-    fn cached(&self, path: &Path) -> Result<()> {
+    fn cached(&self, path: &Path) -> Result<File> {
         let file = locked(path)?;
         let m = file.metadata()?;
+        #[cfg(unix)]
         ensure!(m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o022 == 0);
+        #[cfg(unix)]
         ensure!(!self.executable || m.mode() & 0o100 != 0);
-        verify(file, self.output_bytes, self.output_sha256)?;
-        Ok(())
+        #[cfg(windows)]
+        ensure!(m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0);
+        verify(file, self.output_bytes, self.output_sha256)
     }
 
     fn extract(&self, archive: File, output: &mut File) -> Result<()> {
@@ -221,56 +290,92 @@ impl Asset {
             Source::Raw => {
                 io::copy(&mut archive.take(self.output_bytes + 1), output)?;
             }
+            #[cfg(unix)]
             Source::Zip(name) => {
                 let mut zip = zip::ZipArchive::new(archive)?;
                 let entry = zip.by_name(name)?;
                 ensure!(entry.is_file() && entry.size() == self.output_bytes);
                 io::copy(&mut entry.take(self.output_bytes + 1), output)?;
             }
+            #[cfg(unix)]
             Source::TarGz(name) => tar_member(archive, name, self.output_bytes, output)?,
         }
         Ok(())
     }
 
     pub fn obtain(&self, allow_download: bool) -> Result<PathBuf> {
+        self.obtain_locked(allow_download, None)
+            .map(|(path, _)| path)
+    }
+
+    // On Windows a verified read handle denies replacement while a child
+    // opens the executable or the local OCR module.
+    fn obtain_locked(
+        &self,
+        allow_download: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(PathBuf, File)> {
         let path = self.destination()?;
-        self.ensure_at(&path, allow_download, |dir| {
-            download(dir, self.url, self.bytes)
+        let held = self.ensure_at(&path, allow_download, cancel, |dir| {
+            download_with_cancel(dir, self.url, self.bytes, cancel)
         })?;
-        Ok(path)
+        Ok((path, held))
     }
 
     fn ensure_at(
         &self,
         path: &Path,
         allow_download: bool,
+        cancel: Option<&AtomicBool>,
         fetch: impl FnOnce(&Path) -> Result<File>,
-    ) -> Result<()> {
-        if self.cached(path).is_ok() {
-            return Ok(());
+    ) -> Result<File> {
+        if let Ok(file) = self.cached(path) {
+            return Ok(file);
         }
         ensure!(allow_download, "dependency not cached");
         let dir = path.parent().context("missing tool directory")?;
         private_dir(dir)?;
         // Serialize only identical payloads. Competing callers recheck after
         // the first worker publishes the file. The OS releases locks on exit.
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options
             .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(dir.join(".install.lock"))?;
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        #[cfg(windows)]
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        let lock = options.open(dir.join(".install.lock"))?;
         ensure!(lock.metadata()?.is_file());
-        lock.lock()?;
-        if self.cached(path).is_ok() {
-            return Ok(());
+        #[cfg(windows)]
+        ensure!(lock.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0);
+        if let Some(cancel) = cancel {
+            // An OCR download can own the shared Node lock when the user
+            // closes a translation window. Do not block the next translation.
+            loop {
+                ensure!(
+                    !cancel.load(std::sync::atomic::Ordering::Relaxed),
+                    "cancelled"
+                );
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(fs::TryLockError::WouldBlock) => {
+                        std::thread::sleep(std::time::Duration::from_millis(50))
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            }
+        } else {
+            lock.lock()?;
+        }
+        if let Ok(file) = self.cached(path) {
+            return Ok(file);
         }
         let mut staged = NamedTempFile::new_in(dir)?;
         let archive = verify(fetch(dir)?, self.bytes, self.sha256)?;
         self.extract(archive, staged.as_file_mut())?;
         verify(staged.reopen()?, self.output_bytes, self.output_sha256)?;
+        #[cfg(unix)]
         staged
             .as_file()
             .set_permissions(fs::Permissions::from_mode(if self.executable {
@@ -279,8 +384,8 @@ impl Asset {
                 0o600
             }))?;
         staged.as_file().sync_all()?;
-        staged.persist(path)?;
-        Ok(())
+        drop(staged.persist(path)?);
+        self.cached(path)
     }
 }
 

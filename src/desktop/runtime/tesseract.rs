@@ -1,6 +1,6 @@
 //! Prefer a local Tesseract installation. Only interactive OCR may fetch
 //! missing models or the portable LSTM engine. Images stay on a local pipe.
-use super::{Asset, installed, node};
+use super::{Asset, installed, node, tool_command};
 use anyhow::{Context, Result, ensure};
 use image::GrayImage;
 use std::{
@@ -41,9 +41,8 @@ fn resolve<T>(allow_download: bool, get: impl Fn(bool) -> Result<T>) -> Result<T
 }
 
 fn language_list(executable: &Path) -> String {
-    Command::new(executable)
+    tool_command(executable)
         .arg("--list-langs")
-        .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()
@@ -74,7 +73,7 @@ fn native(
     psm: &str,
     data: Option<&Path>,
 ) -> Result<Lines> {
-    let mut cmd = Command::new(executable);
+    let mut cmd = tool_command(executable);
     cmd.args(["stdin", "stdout"]);
     if let Some(dir) = data {
         cmd.arg("--tessdata-dir").arg(dir);
@@ -122,8 +121,8 @@ fn portable(
         "9d7c43fb206dc9f48475228b46bf35f888fa9e6259da2e67d5a75c77049f2dc7",
         false,
     );
-    let (mut cmd, path) = resolve(allow_download, |fetch| {
-        Ok((node(fetch)?, core.obtain(fetch)?))
+    let ((mut cmd, _node_file), (path, _core_file)) = resolve(allow_download, |fetch| {
+        Ok((node(fetch, None)?, core.obtain_locked(fetch, None)?))
     })?;
     ensure!(path.is_absolute(), "无效的 OCR 引擎路径");
     cmd.args(["-e", include_str!("tesseract/read.cjs"), "--"])

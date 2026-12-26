@@ -18,7 +18,7 @@ pub(super) mod ink;
 #[cfg_attr(unix, path = "capture/ffmpeg.rs")]
 pub(super) mod mp4;
 mod ocr_geometry;
-#[cfg(all(test, unix, xoop_ppocr))]
+#[cfg(all(test, xoop_ppocr))]
 mod ondemand;
 pub(super) use ocr_geometry::{OcrRegion, Quad};
 mod picker;
@@ -789,70 +789,74 @@ pub(super) fn ocr_revision() -> usize {
     OCR_REVISION.load(std::sync::atomic::Ordering::Acquire)
 }
 
-#[cfg(any(unix, xoop_ppocr))]
 pub(super) fn ocr_assets_updated() {
     OCR_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
 }
 
-// These indices are persisted in existing portable settings. Keep the
-// platform default at 1 and both PP models at the same indices as Windows.
-pub(crate) const OCR_ENGINES: &[&str] = &[
-    "自动",
+// Saved IDs must not shift when the build omits the PP models.
+pub(crate) const OCR_ENGINES: &[(u8, &str)] = &[
+    (0, "自动"),
     #[cfg(windows)]
-    "Windows OCR",
+    (1, "Windows OCR"),
     #[cfg(target_os = "macos")]
-    "Apple Vision",
+    (1, "Apple Vision"),
     #[cfg(target_os = "linux")]
-    "Tesseract",
+    (1, "Tesseract"),
     #[cfg(xoop_ppocr)]
-    "PP-OCRv6 轻量（首次下载）",
+    (2, "PP-OCRv6 轻量（首次下载）"),
     #[cfg(xoop_ppocr)]
-    "PP-OCRv6 标准（首次下载）",
-    #[cfg(all(target_os = "macos", xoop_ppocr))]
-    "Tesseract",
+    (3, "PP-OCRv6 标准（首次下载）"),
+    #[cfg(any(windows, target_os = "macos"))]
+    (4, "Tesseract"),
 ];
 
-pub(crate) fn normalized_ocr_preference(value: u8) -> u8 {
-    // Reuse a Tesseract selection imported from macOS.
+pub(crate) fn ocr_engine_index(value: u8) -> usize {
+    // On Linux Tesseract is already the platform engine.
     #[cfg(target_os = "linux")]
-    if value == 4 {
-        return 1;
-    }
-    if usize::from(value) < OCR_ENGINES.len() {
-        value
-    } else {
-        0
-    }
+    let value = if value == 4 { 1 } else { value };
+    OCR_ENGINES
+        .iter()
+        .position(|&(id, _)| id == value)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
 #[test]
 fn ocr_menu_matches_the_saved_engine_ids() {
-    for index in 0..OCR_ENGINES.len() {
-        assert_eq!(normalized_ocr_preference(index as u8), index as u8);
+    for (index, &(id, _)) in OCR_ENGINES.iter().enumerate() {
+        assert_eq!(ocr_engine_index(id), index);
     }
-    assert_eq!(normalized_ocr_preference(255), 0);
+    assert_eq!(ocr_engine_index(255), 0);
+    assert_eq!(OCR_ENGINES[ocr_engine_index(4)].1, "Tesseract");
+    assert_eq!(
+        OCR_ENGINES
+            .iter()
+            .filter(|&&(_, name)| name == "Tesseract")
+            .count(),
+        1
+    );
+    #[cfg(windows)]
+    assert_eq!(OCR_ENGINES[1], (1, "Windows OCR"));
+    #[cfg(target_os = "macos")]
+    assert_eq!(OCR_ENGINES[1], (1, "Apple Vision"));
+    #[cfg(target_os = "linux")]
+    assert_eq!(ocr_engine_index(4), 1);
     #[cfg(xoop_ppocr)]
     assert_eq!(
         &OCR_ENGINES[2..4],
-        &["PP-OCRv6 轻量（首次下载）", "PP-OCRv6 标准（首次下载）"]
+        &[
+            (2, "PP-OCRv6 轻量（首次下载）"),
+            (3, "PP-OCRv6 标准（首次下载）")
+        ]
     );
-    #[cfg(all(target_os = "macos", xoop_ppocr))]
-    assert_eq!(
-        (OCR_ENGINES[1], OCR_ENGINES[4]),
-        ("Apple Vision", "Tesseract")
-    );
-    #[cfg(target_os = "linux")]
-    assert_eq!(
-        OCR_ENGINES[usize::from(normalized_ocr_preference(4))],
-        "Tesseract"
-    );
+    #[cfg(not(xoop_ppocr))]
+    assert_eq!((ocr_engine_index(2), ocr_engine_index(3)), (0, 0));
 }
 
 pub(super) fn set_ocr_preference(value: u8) {
     // Unknown values follow the same automatic selection shown in settings.
     OCR_PREFERENCE.store(
-        normalized_ocr_preference(value),
+        OCR_ENGINES[ocr_engine_index(value)].0,
         std::sync::atomic::Ordering::Relaxed,
     );
 }
@@ -862,8 +866,9 @@ pub(super) fn ocr_preference() -> u8 {
 }
 
 pub(super) fn downloading_ocr(preference: u8) -> Option<&'static str> {
-    #[cfg(unix)]
-    if matches!(preference, 0 | 1 | 4) && crate::desktop::runtime::tesseract::downloading() {
+    if (preference == 4 || (cfg!(unix) && matches!(preference, 0 | 1)))
+        && crate::desktop::runtime::tesseract::downloading()
+    {
         return Some("下载中…");
     }
     #[cfg(xoop_ppocr)]
@@ -872,7 +877,6 @@ pub(super) fn downloading_ocr(preference: u8) -> Option<&'static str> {
     }
     #[cfg(not(xoop_ppocr))]
     {
-        let _ = preference;
         None
     }
 }
@@ -1033,6 +1037,36 @@ fn recognize(
     Ok(text)
 }
 
+// Local engines report pixel rectangles in the rotated or scaled input.
+// Map them back through the same projection on all three platforms.
+fn read_local_lines(
+    image: &RgbaImage,
+    mode: orientation::Mode,
+    regions: Option<&mut Vec<Option<OcrRegion>>>,
+    read: impl Fn(&image::GrayImage) -> Result<Vec<(String, [f32; 4])>>,
+) -> Result<String> {
+    let (text, mapped) = orientation::read_mapped(image, 6144, mode, |gray, projection| {
+        let mut lines = Vec::new();
+        let mut boxes = Vec::new();
+        for (text, rect) in read(gray)? {
+            let part = text.trim();
+            if part.is_empty() {
+                continue;
+            }
+            lines.push(orientation::tidy(part));
+            if regions.is_some() {
+                let quad = projection.map(rect, gray.dimensions(), None, image.dimensions());
+                boxes.push(OcrRegion::from_quad(quad, image.dimensions()));
+            }
+        }
+        Ok((lines.join("\n"), None, boxes))
+    })?;
+    if let Some(bounds) = regions {
+        *bounds = mapped;
+    }
+    Ok(text)
+}
+
 // Match SystemOcr::tryCreateEngine. Each installed language can
 // fail to instantiate independently. Always try the Windows profile last.
 #[cfg(windows)]
@@ -1055,8 +1089,15 @@ fn system_read(
     image: &RgbaImage,
     mode: orientation::Mode,
     regions: Option<&mut Vec<Option<OcrRegion>>>,
-    _options: OcrOptions,
+    options: OcrOptions,
 ) -> Result<String> {
+    if options.preference == 4 {
+        let read = crate::desktop::runtime::tesseract::reader(
+            mode == orientation::Mode::Capture,
+            options.locale,
+        );
+        return read_local_lines(image, mode, regions, read);
+    }
     // All WinRT objects are destroyed before the matching RoUninitialize.
     // Recognition uses the user's installed language packs, never a service.
     struct Apartment;
