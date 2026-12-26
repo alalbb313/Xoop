@@ -59,6 +59,10 @@ else
     cp "$bin" "$exe"
 fi
 version=$(awk -F '"' '/^version = /{print $2;exit}' Cargo.toml)
+test -n "$version"
+test "$version" = "${XOOP_VERSION:-$version}"
+# Keep the increasing integer used by existing bundles (0.0.12 = 12).
+build_number=$(printf '%s\n' "$version" | awk -F. '{print $1 * 10000 + $2 * 100 + $3}')
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -93,7 +97,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleIconName</key><string>AppIcon-White</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
-<key>CFBundleVersion</key><string>11</string>
+<key>CFBundleVersion</key><string>$build_number</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSMicrophoneUsageDescription</key><string>Include microphone audio when recording a video with the microphone enabled.</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -117,10 +121,16 @@ if [ "${1:-}" = --stage-only ]; then
     exit 0
 fi
 if [ "${1:-}" = --archive-only ] || { [ "$arch" != "$host_arch" ] && [ "$arch" != universal ]; }; then
+    trap 'rm -rf "$work"' EXIT
     # Archive the signed bundle before Finder adds the local user's custom icon.
     archive="Xoop-macos-$arch.zip"
     ditto -c -k --norsrc --keepParent "$app" "$work/$archive"
+    # Keep the original ZIP layout for existing in-app updaters.
+    installer="Xoop-macos-$arch.pkg"
+    sh scripts/package-macos-installer.sh "$work" "$arch" "$version"
+    mv "$work/$installer" "$PWD/dist/$installer"
     mv "$work/$archive" "$PWD/dist/$archive"
+    echo "$PWD/dist/$installer"
     echo "$PWD/dist/$archive"
     exit 0
 fi

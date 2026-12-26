@@ -214,6 +214,12 @@ fn installed() -> Result<PathBuf> {
     Ok(app.to_owned())
 }
 
+pub(super) fn system_package() -> Result<bool> {
+    let app = installed()?;
+    // Keep the team-matching updater for developer-signed copies.
+    Ok(app.metadata()?.uid() == 0 && signature(&app, false)?.team == "not set")
+}
+
 fn directory(app: &Path, name: &str) -> Result<PathBuf> {
     let suffix = name
         .strip_prefix(".xoop-update-")

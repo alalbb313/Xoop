@@ -204,7 +204,7 @@ jobs:
                 if [[ "$size" == 256 ]]; then icon=assets/icons/Classic.png; fi
                 install -Dm644 "$icon" "$prefix/share/icons/hicolor/${size}x${size}/apps/app.xoop.gpui.png"
               done
-              tar -C "$prefix" -czf "dist/xoop-linux-$ASSET_ARCH.tar.gz" bin share
+              bash scripts/package-linux.sh "$ASSET_ARCH" "$XOOP_VERSION"
               ;;
           esac
           test "$("$exe" --version | tr -d '\r')" = "Xoop $XOOP_VERSION"
@@ -228,6 +228,16 @@ jobs:
             exit 1
           fi
           grep -q '1 passed' .local/encoder.log
+
+      - name: Build and verify Windows installer and portable ZIP
+        if: runner.os == 'Windows'
+        env:
+          XOOP_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          TMPDIR: ${{ github.workspace }}/.local/tmp
+          TMP: ${{ github.workspace }}/.local/tmp
+          TEMP: ${{ github.workspace }}/.local/tmp
+        run: |
+          pwsh -NoProfile -File scripts/package-windows.ps1 -Arch "$ASSET_ARCH" -Version "$XOOP_VERSION"
 
       - name: Upload tested packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -256,39 +266,43 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          assets=(Xoop-macos-arm64.zip Xoop-macos-x86_64.zip)
+          # Preserve legacy payload names for clients that already use in-app updates.
+          assets=()
+          for arch in arm64 x86_64; do
+            assets+=("Xoop-macos-$arch.pkg" "Xoop-macos-$arch.zip")
+          done
           for arch in arm64 x86 x86_64; do
-            assets+=("xoop-windows-$arch.exe" "xoop-linux-$arch" "xoop-linux-$arch.tar.gz")
+            assets+=("xoop-windows-$arch-setup.exe" "xoop-windows-$arch-portable.zip" "xoop-windows-$arch.exe")
+            assets+=("xoop-linux-$arch.deb" "xoop-linux-$arch")
           done
           for asset in "${assets[@]}"; do test -s "$asset"; done
           sha256sum "${assets[@]}" > SHA256SUMS
           sha256sum --check SHA256SUMS
           tag="$GITHUB_REF_NAME"
-          cat > notes.md <<'NOTES'
-          Xoop is a cross-platform port of [Loop](https://github.com/mrkai77/Loop) built with Rust and CPUI.
+          test -s changes.md
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag"
+          cat changes.md > notes.md
+          cat >> notes.md <<NOTES
 
-          NOTES
-          if [[ -s changes.md ]]; then
-            cat changes.md >> notes.md
-            echo >> notes.md
-          fi
-          cat >> notes.md <<'NOTES'
-          | Platform | Download |
-          | --- | --- |
-          | macOS 13+ · Apple Silicon | `Xoop-macos-arm64.zip` |
-          | macOS 13+ · Intel | `Xoop-macos-x86_64.zip` |
-          | Windows x64 | `xoop-windows-x86_64.exe` |
-          | Windows ARM64 | `xoop-windows-arm64.exe` |
-          | Windows x86 | `xoop-windows-x86.exe` |
-          | Linux x86-64 · X11 | `xoop-linux-x86_64.tar.gz` or the standalone binary `xoop-linux-x86_64` |
-          | Linux ARM64 · X11 | `xoop-linux-arm64.tar.gz` or the standalone binary `xoop-linux-arm64` |
-          | Linux x86 · X11 | `xoop-linux-x86.tar.gz` or the standalone binary `xoop-linux-x86` |
+          ### Downloads
+
+          | Platform | Installer | Portable |
+          | --- | --- | --- |
+          | macOS 13+ · Apple Silicon | [PKG]($base/Xoop-macos-arm64.pkg) | |
+          | macOS 13+ · Intel | [PKG]($base/Xoop-macos-x86_64.pkg) | |
+          | Windows x64 | [Setup]($base/xoop-windows-x86_64-setup.exe) | [ZIP]($base/xoop-windows-x86_64-portable.zip) |
+          | Windows ARM64 | [Setup]($base/xoop-windows-arm64-setup.exe) | [ZIP]($base/xoop-windows-arm64-portable.zip) |
+          | Windows x86 | [Setup]($base/xoop-windows-x86-setup.exe) | [ZIP]($base/xoop-windows-x86-portable.zip) |
+          | Linux x64 · X11 | [DEB]($base/xoop-linux-x86_64.deb) | |
+          | Linux ARM64 · X11 | [DEB]($base/xoop-linux-arm64.deb) | |
+          | Linux x86 · X11 | [DEB]($base/xoop-linux-x86.deb) | |
 
           ### Installation and updates
 
-          - **macOS** — The app is ad hoc signed and has not been notarized. Grant Xoop access in **System Settings → Privacy & Security → Accessibility**.
-          - **Linux** — If you download the standalone binary, make it executable before running it.
-          - **All platforms** — Use `SHA256SUMS` to verify your download. You can check for and install future stable releases from Xoop.
+          - **macOS** — The installer places Xoop in Applications. The package is unsigned and the app is ad hoc signed without Apple notarization. Grant Accessibility access in System Settings.
+          - **Windows** — Run Setup for a per-user installation or extract the portable ZIP to a writable folder and run Xoop.exe.
+          - **Linux** — Install the DEB with your package manager on Debian or Ubuntu with X11 and glibc 2.35 or later.
+          - **Existing users** — Use Check for Updates to keep your current profile. Additional assets support updates from older installations. [Verify downloads with SHA256SUMS]($base/SHA256SUMS).
           NOTES
           gh release create "$tag" "${assets[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest \

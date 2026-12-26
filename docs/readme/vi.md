@@ -11,11 +11,11 @@
 
 Đưa con trỏ lên cửa sổ và giữ phím kích hoạt. Trỏ vào một bố cục trên vòng tròn rồi thả phím để đặt cửa sổ vào vị trí đã chọn.
 
-| Nền tảng | Tải xuống · [v0.0.11](https://github.com/alalbb313/Xoop/releases/latest) | Phím kích hoạt mặc định |
+| Nền tảng | Tải xuống · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | Phím kích hoạt mặc định |
 | --- | --- | --- |
-| **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Shift bên trái</kbd> + <kbd>⌘ bên trái</kbd> |
-| **Windows** | Bản chạy trực tiếp EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Shift bên trái</kbd> + <kbd>Win bên trái</kbd> |
-| **Linux** | Gói ứng dụng máy tính　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>Bản chạy trực tiếp　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Shift bên trái</kbd> + <kbd>Super bên trái</kbd> |
+| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Shift bên trái</kbd> + <kbd>⌘ bên trái</kbd> |
+| **Windows** | Bộ cài đặt　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Bản di động ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Shift bên trái</kbd> + <kbd>Win bên trái</kbd> |
+| **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>Shift bên trái</kbd> + <kbd>Super bên trái</kbd> |
 
 **Trong khi giữ phím kích hoạt**
 
@@ -30,7 +30,7 @@ Giao diện dùng ngôn ngữ của hệ thống. Bạn có thể chọn một t
 
 Trên macOS, hãy cấp quyền Trợ năng cho Xoop. Ứng dụng được ký ad hoc và chưa được Apple công chứng.
 
-Linux cần có X11. Với bản chạy trực tiếp, hãy chạy `chmod +x xoop-linux-x86_64`.
+Linux cần có X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 
 </details>
 

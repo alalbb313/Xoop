@@ -1,0 +1,91 @@
+# Package the exact executable that passed the Windows architecture check.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('x86_64', 'x86', 'arm64')][string]$Arch,
+    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$base = Join-Path $root "dist\xoop-windows-$Arch"
+$exe = "$base.exe"
+$setup = "$base-setup.exe"
+$portable = "$base-portable.zip"
+$sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion -ne $Version) {
+    throw "Unexpected application version in $exe"
+}
+
+# Add exactly one file, with a stable name that survives portable upgrades.
+if (Test-Path -LiteralPath $portable) { Remove-Item -LiteralPath $portable }
+$zip = [IO.Compression.ZipFile]::Open($portable, [IO.Compression.ZipArchiveMode]::Create)
+try {
+    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $exe, 'Xoop.exe')
+} finally {
+    $zip.Dispose()
+}
+$zip = [IO.Compression.ZipFile]::OpenRead($portable)
+try {
+    if ($zip.Entries.Count -ne 1 -or $zip.Entries[0].FullName -cne 'Xoop.exe') {
+        throw 'Invalid portable archive contents'
+    }
+    $stream = $zip.Entries[0].Open()
+    try {
+        if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne $sha) {
+            throw 'The portable executable differs from the verified application'
+        }
+    } finally {
+        $stream.Dispose()
+    }
+} finally {
+    $zip.Dispose()
+}
+
+# The windows-2025 image includes Inno Setup 6, sometimes outside PATH.
+$compiler = @(
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+    "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+    (Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue).Source
+) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+if (-not $compiler) { throw 'Inno Setup 6.3 or newer is required to build the installer.' }
+
+$options = @('/Qp', "/DXoopVersion=$Version", "/DXoopArch=$Arch")
+if ($env:CARGO_TARGET_DIR -and $env:BUILD_TARGET) {
+    $build = Join-Path $env:CARGO_TARGET_DIR "$env:BUILD_TARGET\release\build"
+    $icon = Get-ChildItem -LiteralPath $build -Recurse -Filter xoop.ico -File | Select-Object -First 1
+    if ($icon) { $options += "/DXoopIcon=$($icon.FullName)" }
+}
+& $compiler @options (Join-Path $PSScriptRoot 'xoop-windows.iss')
+if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+if ([Diagnostics.FileVersionInfo]::GetVersionInfo($setup).ProductVersion -ne $Version) {
+    throw "Unexpected installer version in $setup"
+}
+
+# Only disposable GitHub-hosted runners may exercise Start menu and uninstall registration.
+# The x64 host cannot install an ARM64-only package.
+if ($env:GITHUB_ACTIONS -eq 'true' -and $env:XOOP_RUNNER_ENVIRONMENT -eq 'github-hosted' -and $Arch -ne 'arm64') {
+    $testDir = Join-Path $root ".local\installer check $Arch"
+    if (Test-Path -LiteralPath $testDir) { throw "Test directory already exists: $testDir" }
+    $silent = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+    $installed = Join-Path $testDir 'Xoop.exe'
+    $probe = Join-Path $testDir '.loop-data\keep.txt'
+    foreach ($pass in 1, 2) {
+        $arguments = $silent + @('/SP-', '/NOCLOSEAPPLICATIONS', "/DIR=`"$testDir`"")
+        $process = Start-Process -FilePath $setup -ArgumentList $arguments -PassThru -Wait
+        if ($process.ExitCode -ne 0 -or (Get-FileHash -LiteralPath $installed).Hash -ne $sha) {
+            throw "Installer verification failed on pass $pass"
+        }
+        if ($pass -eq 1) {
+            [void](New-Item -ItemType Directory -Path (Split-Path -Parent $probe))
+            Set-Content -LiteralPath $probe -Value 'preserve'
+        }
+    }
+    $uninstaller = Join-Path $testDir 'unins000.exe'
+    $process = Start-Process -FilePath $uninstaller -ArgumentList $silent -PassThru -Wait
+    if ($process.ExitCode -ne 0 -or (Test-Path -LiteralPath $installed) -or
+        (Get-Content -LiteralPath $probe) -ne 'preserve') {
+        throw 'Uninstall failed or removed user data'
+    }
+    Write-Host "Verified installation, upgrade and removal for $Arch"
+}
+Write-Host "Verified Windows $Arch installer and portable ZIP for Xoop $Version"

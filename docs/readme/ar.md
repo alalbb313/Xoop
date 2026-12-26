@@ -11,11 +11,11 @@
 
 ضع المؤشر فوق نافذة واضغط مطولًا على مفتاح التنشيط. أشر إلى تخطيط في القائمة الدائرية ثم حرّر المفتاح لتستقر النافذة في مكانها.
 
-| المنصة | تنزيل · [v0.0.11](https://github.com/alalbb313/Xoop/releases/latest) | مفتاح التنشيط الافتراضي |
+| المنصة | تنزيل · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | مفتاح التنشيط الافتراضي |
 | --- | --- | --- |
-| **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح ⌘ الأيسر</kbd> |
-| **Windows** | نسخة محمولة EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح Win الأيسر</kbd> |
-| **Linux** | حزمة سطح المكتب　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>نسخة محمولة　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح Super الأيسر</kbd> |
+| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح ⌘ الأيسر</kbd> |
+| **Windows** | المثبّت　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>محمول ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح Win الأيسر</kbd> |
+| **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح Super الأيسر</kbd> |
 
 **أثناء الضغط على مفتاح التنشيط**
 
@@ -30,7 +30,7 @@
 
 على macOS، امنح Xoop إذن تسهيلات الاستخدام. يحمل التطبيق توقيعًا محليًا (ad hoc) ولم يحصل على توثيق Apple.
 
-يتطلب Linux توفر X11. للنسخة المحمولة، شغّل الأمر `chmod +x xoop-linux-x86_64`.
+يتطلب Linux توفر X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 
 </details>
 

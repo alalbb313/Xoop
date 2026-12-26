@@ -11,11 +11,11 @@
 
 ウインドウにポインタを合わせて、トリガーキーを押したままにします。リング上のレイアウトを指してキーを放すと、選んだ位置にウインドウが収まります。
 
-| プラットフォーム | ダウンロード · [v0.0.11](https://github.com/alalbb313/Xoop/releases/latest) | デフォルトのトリガーキー |
+| プラットフォーム | ダウンロード · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | デフォルトのトリガーキー |
 | --- | --- | --- |
-| **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>左の Shift</kbd> + <kbd>左の ⌘</kbd> |
-| **Windows** | ポータブル版 EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>左の Shift</kbd> + <kbd>左の Win</kbd> |
-| **Linux** | デスクトップ版パッケージ　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>ポータブル版　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>左の Shift</kbd> + <kbd>左の Super</kbd> |
+| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>左の Shift</kbd> + <kbd>左の ⌘</kbd> |
+| **Windows** | インストーラー　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>ポータブル版 ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>左の Shift</kbd> + <kbd>左の Win</kbd> |
+| **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>左の Shift</kbd> + <kbd>左の Super</kbd> |
 
 **トリガーキーを押しながら**
 
@@ -30,7 +30,7 @@
 
 macOS では、Xoop にアクセシビリティへのアクセスを許可してください。アプリはアドホック署名済みで、Apple の公証は受けていません。
 
-Linux では X11 が必要です。ポータブル版を使う場合は `chmod +x xoop-linux-x86_64` を実行してください。
+Linux では X11 が必要です。　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 
 </details>
 

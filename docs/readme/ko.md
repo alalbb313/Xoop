@@ -11,11 +11,11 @@
 
 창 위에 포인터를 놓고 트리거 키를 길게 누르세요. 원형 메뉴에서 원하는 배치를 가리킨 후 키를 놓으면 창이 그 자리에 맞춰집니다.
 
-| 플랫폼 | 다운로드 · [v0.0.11](https://github.com/alalbb313/Xoop/releases/latest) | 기본 트리거 키 |
+| 플랫폼 | 다운로드 · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | 기본 트리거 키 |
 | --- | --- | --- |
-| **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>왼쪽 Shift</kbd> + <kbd>왼쪽 ⌘</kbd> |
-| **Windows** | 무설치 버전 EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>왼쪽 Shift</kbd> + <kbd>왼쪽 Win</kbd> |
-| **Linux** | 데스크톱 패키지　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>무설치 버전　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>왼쪽 Shift</kbd> + <kbd>왼쪽 Super</kbd> |
+| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>왼쪽 Shift</kbd> + <kbd>왼쪽 ⌘</kbd> |
+| **Windows** | 설치 파일　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>포터블 ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>왼쪽 Shift</kbd> + <kbd>왼쪽 Win</kbd> |
+| **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>왼쪽 Shift</kbd> + <kbd>왼쪽 Super</kbd> |
 
 **트리거 키를 누른 상태에서**
 
@@ -30,7 +30,7 @@
 
 macOS에서는 Xoop에 손쉬운 사용 권한을 허용하세요. 이 앱은 애드혹 서명되었으며 Apple의 공증을 받지 않았습니다.
 
-Linux에서는 X11이 필요합니다. 무설치 버전은 `chmod +x xoop-linux-x86_64` 명령을 실행하세요.
+Linux에서는 X11이 필요합니다.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 
 </details>
 

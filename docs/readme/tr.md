@@ -11,11 +11,11 @@
 
 İmleci bir pencerenin üzerine getirin ve tetikleme tuşunu basılı tutun. Halkadaki bir yerleşimi işaretleyip tuşu bırakın. Pencere seçtiğiniz konuma yerleşir.
 
-| Platform | İndir · [v0.0.11](https://github.com/alalbb313/Xoop/releases/latest) | Varsayılan tetikleme tuşu |
+| Platform | İndir · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | Varsayılan tetikleme tuşu |
 | --- | --- | --- |
-| **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Sol Shift</kbd> + <kbd>Sol ⌘</kbd> |
-| **Windows** | Taşınabilir sürüm EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Sol Shift</kbd> + <kbd>Sol Win</kbd> |
-| **Linux** | Masaüstü paketi　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>Taşınabilir sürüm　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Sol Shift</kbd> + <kbd>Sol Super</kbd> |
+| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Sol Shift</kbd> + <kbd>Sol ⌘</kbd> |
+| **Windows** | Kurulum　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Taşınabilir ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Sol Shift</kbd> + <kbd>Sol Win</kbd> |
+| **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>Sol Shift</kbd> + <kbd>Sol Super</kbd> |
 
 **Tetikleme tuşunu basılı tutarken**
 
@@ -30,7 +30,7 @@ Arayüz sistem dilinizi kullanır. <strong>Davranış → Genel → Dil</strong>
 
 macOS’te Erişilebilirlik bölümünden Xoop’a izin verin. Uygulama ad hoc imzalıdır ve noter onayı yoktur.
 
-Linux’ta X11 gerekir. Taşınabilir dosya için `chmod +x xoop-linux-x86_64` komutunu çalıştırın.
+Linux’ta X11 gerekir.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 
 </details>
 

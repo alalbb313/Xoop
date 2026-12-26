@@ -75,6 +75,33 @@ fn asset_name() -> Result<&'static str> {
     }
 }
 
+// Keep the single-file/ZIP updater for portable copies. Only the system
+// installer may update files owned by the package manager.
+#[cfg(unix)]
+fn installer_name(payload: &'static str) -> Result<&'static str> {
+    match payload {
+        "Xoop-macos-arm64.zip" => Ok("Xoop-macos-arm64.pkg"),
+        "Xoop-macos-x86_64.zip" => Ok("Xoop-macos-x86_64.pkg"),
+        "xoop-linux-arm64" => Ok("xoop-linux-arm64.deb"),
+        "xoop-linux-x86" => Ok("xoop-linux-x86.deb"),
+        "xoop-linux-x86_64" => Ok("xoop-linux-x86_64.deb"),
+        _ => bail!("此系统架构暂不支持应用内更新。"),
+    }
+}
+
+fn update_asset() -> Result<&'static str> {
+    let name = asset_name()?;
+    #[cfg(unix)]
+    if crate::config::system_location(&std::env::current_exe()?) {
+        #[cfg(target_os = "macos")]
+        if !macos::system_package()? {
+            return Ok(name);
+        }
+        return installer_name(name);
+    }
+    Ok(name)
+}
+
 fn select(bytes: &[u8], current: &str, name: &'static str) -> Result<Check> {
     let release: Release = serde_json::from_slice(bytes).context("无法读取 GitHub 的版本信息。")?;
     if release.draft || release.prerelease {
@@ -178,7 +205,7 @@ pub(crate) fn check() -> Result<Check> {
         .split_last_chunk::<3>()
         .context("GitHub 响应无效。")?;
     match status {
-        b"200" => select(body, env!("CARGO_PKG_VERSION"), asset_name()?),
+        b"200" => select(body, env!("CARGO_PKG_VERSION"), update_asset()?),
         b"404" => Ok(Check::NoRelease),
         b"403" | b"429" => bail!("GitHub 暂时限制了请求，请稍后重试。"),
         _ => bail!(
@@ -195,6 +222,10 @@ pub(crate) struct Package {
 }
 
 impl Update {
+    pub(crate) fn system_package(&self) -> bool {
+        self.name.ends_with(".pkg") || self.name.ends_with(".deb")
+    }
+
     fn receive(
         &self,
         mut source: impl Read,
@@ -235,7 +266,13 @@ impl Update {
             .context("请从 Xoop.app 启动后再安装更新。")?;
         #[cfg(not(target_os = "macos"))]
         let base = exe.as_path();
-        let root = base.parent().context("无法定位 Xoop 目录。")?;
+        let root = if self.system_package() {
+            let updates = crate::config::Config::path()?.with_file_name("updates");
+            std::fs::create_dir_all(&updates)?;
+            updates
+        } else {
+            base.parent().context("无法定位 Xoop 目录。")?.to_owned()
+        };
         let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
         {
@@ -282,6 +319,27 @@ impl Update {
 
 impl Package {
     pub(crate) fn install(self) -> Result<()> {
+        #[cfg(unix)]
+        if self.file.file_name() == Some(std::ffi::OsStr::new(installer_name(asset_name()?)?)) {
+            // The desktop installer reads the package after Xoop exits. Keep
+            // one verified download per architecture in the user's profile.
+            let name = update_asset()?;
+            ensure!(
+                name == installer_name(asset_name()?)?,
+                "安装包地址与 Xoop 正式版不符。"
+            );
+            let path = crate::config::Config::path()?
+                .with_file_name("updates")
+                .join(name);
+            std::fs::rename(&self.file, &path)?;
+            #[cfg(target_os = "macos")]
+            let mut open = Command::new("/usr/bin/open");
+            #[cfg(target_os = "linux")]
+            let mut open = Command::new("/usr/bin/xdg-open");
+            let status = open.arg(&path).status().context("无法打开安装包。")?;
+            ensure!(status.success(), "无法打开安装包。");
+            return Ok(());
+        }
         #[cfg(target_os = "macos")]
         macos::install(&self.file, &self.version)?;
         #[cfg(target_os = "linux")]
@@ -341,6 +399,23 @@ mod tests {
 
     const NAME: &str = "Xoop-macos-arm64.zip";
     const SAMPLE: &[u8] = b"abc";
+
+    #[cfg(unix)]
+    #[test]
+    fn system_installers_match_the_portable_architecture() {
+        for arch in ["xoop-linux-arm64", "xoop-linux-x86", "xoop-linux-x86_64"] {
+            assert_eq!(installer_name(arch).unwrap(), format!("{arch}.deb"));
+        }
+        assert_eq!(
+            installer_name("Xoop-macos-arm64.zip").unwrap(),
+            "Xoop-macos-arm64.pkg"
+        );
+        assert_eq!(
+            installer_name("Xoop-macos-x86_64.zip").unwrap(),
+            "Xoop-macos-x86_64.pkg"
+        );
+        assert!(installer_name("unknown").is_err());
+    }
     fn release(tag: &str) -> Value {
         json!({
             "tag_name": tag, "prerelease": false, "draft": false,

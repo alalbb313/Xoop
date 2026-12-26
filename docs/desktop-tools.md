@@ -4,17 +4,19 @@
 
 从 [GitHub Releases](https://github.com/alalbb313/Xoop/releases/latest) 下载对应系统和架构的版本。若要单独测试，请退出当前实例，把对应程序复制到单独的可写目录，避免与原有配置共用 `.loop-data`。
 
-| 平台 | 启动文件 | 使用条件 |
+| 平台 | 下载 | 使用条件 |
 | --- | --- | --- |
-| Windows | `xoop-windows-arm64.exe`、`xoop-windows-x86_64.exe`、`xoop-windows-x86.exe` | 直接启动对应架构的单文件。透明任务栏仅在 Windows 提供，32 位 x86 版只支持经典任务栏。 |
-| macOS 13 及以上 | `Xoop.app` | Apple 芯片下载 `Xoop-macos-arm64.zip`，Intel 下载 `Xoop-macos-x86_64.zip`。窗口控制需要「辅助功能」，截图和录屏需要「屏幕与系统音频录制」权限，录制麦克风时另需麦克风权限。 |
-| Linux | `xoop-linux-arm64`、`xoop-linux-x86_64`、`xoop-linux-x86` | 使用 X11 桌面和 glibc 2.35 及以上。保留文件执行权限，或解压对应的 `.tar.gz` 后运行 `bin/xoop`。透明画布需要桌面合成器，原生 Wayland 会话暂不支持。 |
+| Windows | 对应架构的 `-setup.exe` 或 `-portable.zip` | 运行安装程序或解压后打开 `Xoop.exe`。透明任务栏仅在 Windows 提供，32 位 x86 版只支持经典任务栏。 |
+| macOS 13 及以上 | Apple 芯片用 `Xoop-macos-arm64.pkg`，Intel 用 `Xoop-macos-x86_64.pkg` | 窗口控制需要「辅助功能」，截图和录屏需要「屏幕与系统音频录制」，录制麦克风时另需麦克风权限。 |
+| Linux | 对应架构的 `.deb` | Debian 或 Ubuntu，X11 桌面和 glibc 2.35 及以上。透明画布需要桌面合成器，原生 Wayland 会话暂不支持。 |
+
+[各版本的数据目录与迁移说明](guide.md#布局与存储)
 
 ### macOS 和 Linux 的运行依赖
 
 两平台的「桌面工具」包含「截图」和「显示网速」。开启截图后，可在 macOS 菜单栏或 Linux 系统托盘的「桌面工具」子菜单中启动各项操作。部分 Mac 键盘需要同时按住 Fn 才会发出 F1、F2、F3。Linux 的托盘需要桌面环境支持 StatusNotifierItem。
 
-首次主动使用相关功能时，Xoop 优先复用已安装的工具和校验通过的缓存。缺少组件时，Xoop 使用 HTTPS 下载并核对文件长度与 SHA-256。请保持程序旁的 `.loop-data` 目录可写。下载失败后可以再次发起操作。开启设置页、浏览剪贴板、生成视频缩略图或自动识别贴图不会触发这些下载。
+首次主动使用相关功能时，Xoop 优先复用已安装的工具和校验通过的缓存。缺少组件时，Xoop 使用 HTTPS 下载并核对文件长度与 SHA-256。请保持当前用户的 `.loop-data` 目录可写。下载失败后可以再次发起操作。开启设置页、浏览剪贴板、生成视频缩略图或自动识别贴图不会触发这些下载。
 
 **Linux 32 位 x86 例外**。此架构没有内置的 FFmpeg 和 Node.js 下载包。MP4 录制需系统提供 FFmpeg，便携 Tesseract 和离线翻译需系统提供 Node.js 18 或以上版本。
 

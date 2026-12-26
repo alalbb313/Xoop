@@ -21,12 +21,14 @@ enum State {
         bytes: Arc<AtomicU64>,
         size: u64,
     },
-    Installing,
+    Installing {
+        system: bool,
+    },
 }
 
 impl Updater {
     pub(super) fn installing(&self) -> bool {
-        matches!(self.state, State::Installing)
+        matches!(self.state, State::Installing { .. })
     }
 }
 
@@ -39,7 +41,7 @@ impl Settings {
         if self.ui.sheet == Some(Sheet::Update)
             && matches!(
                 self.ui.updater.state,
-                State::Checking | State::Downloading { .. } | State::Installing
+                State::Checking | State::Downloading { .. } | State::Installing { .. }
             )
         {
             return;
@@ -68,6 +70,7 @@ impl Settings {
             return;
         }
         let release = release.clone();
+        let system = release.system_package();
         let bytes = Arc::new(AtomicU64::new(0));
         let progress = Arc::downgrade(&bytes);
         self.ui.updater.state = State::Downloading {
@@ -80,7 +83,7 @@ impl Settings {
                 Ok(package) => {
                     if view
                         .update(cx, |s, cx| {
-                            s.ui.updater.state = State::Installing;
+                            s.ui.updater.state = State::Installing { system };
                             cx.notify();
                         })
                         .is_err()
@@ -140,6 +143,12 @@ impl Settings {
                 tr("发现新版本 {}").replace("{}", &r.version.to_string()),
                 if self.demo {
                     tr("请正常启动 Xoop 后安装更新。").into()
+                } else if r.system_package() {
+                    format!(
+                        "{:.1} MB · {}",
+                        r.size as f64 / 1048576.,
+                        tr("请在系统安装器中完成更新，然后重新打开 Xoop。")
+                    )
                 } else {
                     tr("下载 {} MB，安装后将自动重启 Xoop。你的设置会保留。")
                         .replace("{}", &format!("{:.1}", r.size as f64 / 1048576.))
@@ -157,9 +166,14 @@ impl Settings {
                     ),
                 )
             }
-            Installing => (
+            Installing { system } => (
                 tr("正在验证并安装…").into(),
-                tr("完成后 Xoop 将自动重新启动。").into(),
+                if *system {
+                    tr("请在系统安装器中完成更新，然后重新打开 Xoop。")
+                } else {
+                    tr("完成后 Xoop 将自动重新启动。")
+                }
+                .into(),
             ),
         };
         let mut content = column()
@@ -208,11 +222,19 @@ impl Settings {
                 .bg(self.fill())
         };
         buttons = match state {
-            Installing => return content,
+            Installing { .. } => return content,
             Checking | Downloading { .. } => buttons.child(cancel(cx, tr("取消"))),
-            Result(Check::Available(_)) if !self.demo => buttons
-                .child(cancel(cx, tr("稍后")))
-                .child(primary(cx, tr("更新并重新启动"), Self::install_update)),
+            Result(Check::Available(release)) if !self.demo => {
+                buttons.child(cancel(cx, tr("稍后"))).child(primary(
+                    cx,
+                    if release.system_package() {
+                        tr("打开安装包")
+                    } else {
+                        tr("更新并重新启动")
+                    },
+                    Self::install_update,
+                ))
+            }
             Failed(_) => buttons.child(cancel(cx, tr("关闭"))).child(primary(
                 cx,
                 tr("重试"),

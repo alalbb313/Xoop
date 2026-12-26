@@ -80,7 +80,8 @@ pub fn request(input: &[u8]) -> Result<Option<Vec<u8>>> {
 fn bind(path: &Path) -> Result<UnixListener> {
     let dir = path.parent().context("缺少配置目录")?;
     if !owned(dir, true)? {
-        DirBuilder::new().mode(0o700).create(dir)?;
+        DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        ensure!(owned(dir, true)?, "缺少配置目录");
     }
     // Serialize stale-socket cleanup and bind across simultaneous launches.
     let lock = fs::File::open(dir)?;

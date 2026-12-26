@@ -11,11 +11,11 @@
 
 將游標移到視窗上並按住觸發鍵。指向環形選單中的版面配置，再放開按鍵，視窗就會貼齊選定的位置。
 
-| 平台 | 下載 · [v0.0.11](https://github.com/alalbb313/Xoop/releases/latest) | 預設觸發鍵 |
+| 平台 | 下載 · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | 預設觸發鍵 |
 | --- | --- | --- |
-| **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>左側 Shift</kbd> + <kbd>左側 ⌘</kbd> |
-| **Windows** | 免安裝版 EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>左側 Shift</kbd> + <kbd>左側 Win</kbd> |
-| **Linux** | 桌面版套件　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>免安裝版　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>左側 Shift</kbd> + <kbd>左側 Super</kbd> |
+| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>左側 Shift</kbd> + <kbd>左側 ⌘</kbd> |
+| **Windows** | 安裝程式　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>免安裝版 ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>左側 Shift</kbd> + <kbd>左側 Win</kbd> |
+| **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>左側 Shift</kbd> + <kbd>左側 Super</kbd> |
 
 **按住觸發鍵時**
 
@@ -30,7 +30,7 @@
 
 在 macOS 上，請允許 Xoop 取用「輔助使用」。此 App 採用臨時簽署方式，未經 Apple 公證。
 
-Linux 需要 X11。使用免安裝版時，請執行 `chmod +x xoop-linux-x86_64`。
+Linux 需要 X11。　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 
 </details>
 

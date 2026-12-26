@@ -11,11 +11,11 @@
 
 Umieść wskaźnik nad oknem i przytrzymaj klawisz aktywacji. Wskaż układ na pierścieniu i zwolnij klawisz, aby umieścić okno w wybranym miejscu.
 
-| Platforma | Pobierz · [v0.0.11](https://github.com/alalbb313/Xoop/releases/latest) | Domyślny klawisz aktywacji |
+| Platforma | Pobierz · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | Domyślny klawisz aktywacji |
 | --- | --- | --- |
-| **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Lewy Shift</kbd> + <kbd>Lewy ⌘</kbd> |
-| **Windows** | Wersja przenośna EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Lewy Shift</kbd> + <kbd>Lewy Win</kbd> |
-| **Linux** | Pakiet na komputer　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>Wersja przenośna　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Lewy Shift</kbd> + <kbd>Lewy Super</kbd> |
+| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Lewy Shift</kbd> + <kbd>Lewy ⌘</kbd> |
+| **Windows** | Instalator　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Przenośna ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Lewy Shift</kbd> + <kbd>Lewy Win</kbd> |
+| **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>Lewy Shift</kbd> + <kbd>Lewy Super</kbd> |
 
 **Gdy trzymasz klawisz aktywacji**
 
@@ -30,7 +30,7 @@ Interfejs używa języka systemu. W sekcji <strong>Zachowanie → Ogólne → J�
 
 W systemie macOS przyznaj Xoop dostęp w sekcji Dostępność. Aplikację podpisano ad hoc i nie poddano notaryzacji.
 
-W systemie Linux wymagany jest X11. Dla pliku wersji przenośnej wykonaj polecenie `chmod +x xoop-linux-x86_64`.
+W systemie Linux wymagany jest X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 
 </details>
 

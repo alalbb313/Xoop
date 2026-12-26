@@ -11,11 +11,11 @@
 
 Arahkan penunjuk ke jendela dan tahan tombol pemicu. Pilih tata letak pada menu lingkaran, lalu lepas tombol untuk memindahkan jendela ke posisi yang dipilih.
 
-| Platform | Unduh · [v0.0.11](https://github.com/alalbb313/Xoop/releases/latest) | Pemicu bawaan |
+| Platform | Unduh · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | Pemicu bawaan |
 | --- | --- | --- |
-| **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Shift kiri</kbd> + <kbd>⌘ kiri</kbd> |
-| **Windows** | Portabel EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Shift kiri</kbd> + <kbd>Win kiri</kbd> |
-| **Linux** | Paket desktop　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>Portabel　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Shift kiri</kbd> + <kbd>Super kiri</kbd> |
+| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Shift kiri</kbd> + <kbd>⌘ kiri</kbd> |
+| **Windows** | Penginstal　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Portabel ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Shift kiri</kbd> + <kbd>Win kiri</kbd> |
+| **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>Shift kiri</kbd> + <kbd>Super kiri</kbd> |
 
 **Sambil menahan tombol pemicu**
 
@@ -30,7 +30,7 @@ Bahasa antarmuka mengikuti sistem. Pilih salah satu dari 19 bahasa di <strong>Pe
 
 Di macOS, izinkan Xoop mengakses fitur Aksesibilitas. Aplikasi menggunakan tanda tangan ad hoc dan belum dinotarisasi oleh Apple.
 
-Linux memerlukan X11. Untuk versi portabel, jalankan `chmod +x xoop-linux-x86_64`.
+Linux memerlukan X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 
 </details>
 

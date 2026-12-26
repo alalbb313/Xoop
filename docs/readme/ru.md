@@ -11,11 +11,11 @@
 
 Наведите указатель на окно и удерживайте клавишу активации. Укажите на нужный макет в круговом меню и отпустите клавишу. Окно займёт выбранное место.
 
-| Платформа | Скачать · [v0.0.11](https://github.com/alalbb313/Xoop/releases/latest) | Клавиша активации по умолчанию |
+| Платформа | Скачать · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | Клавиша активации по умолчанию |
 | --- | --- | --- |
-| **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша ⌘</kbd> |
-| **Windows** | Портативная версия EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша Win</kbd> |
-| **Linux** | Пакет для рабочего стола　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>Портативная версия　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша Super</kbd> |
+| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша ⌘</kbd> |
+| **Windows** | Установщик　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Портативная ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша Win</kbd> |
+| **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша Super</kbd> |
 
 **Удерживая клавишу активации**
 
@@ -30,7 +30,7 @@
 
 В macOS разрешите Xoop доступ в разделе «Универсальный доступ». У приложения подпись ad hoc, нотаризацию оно не проходило.
 
-В Linux требуется X11. Для портативного файла выполните команду `chmod +x xoop-linux-x86_64`.
+В Linux требуется X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 
 </details>
 

@@ -11,11 +11,11 @@
 
 Posicione o ponteiro sobre uma janela e mantenha a tecla de ativação pressionada. Aponte para um layout no anel e solte a tecla para encaixar a janela.
 
-| Plataforma | Download · [v0.0.11](https://github.com/alalbb313/Xoop/releases/latest) | Tecla de ativação padrão |
+| Plataforma | Download · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | Tecla de ativação padrão |
 | --- | --- | --- |
-| **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Shift da esquerda</kbd> + <kbd>⌘ da esquerda</kbd> |
-| **Windows** | Versão portátil EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Shift da esquerda</kbd> + <kbd>Win da esquerda</kbd> |
-| **Linux** | Pacote para desktop　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>Versão portátil　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Shift da esquerda</kbd> + <kbd>Super da esquerda</kbd> |
+| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Shift da esquerda</kbd> + <kbd>⌘ da esquerda</kbd> |
+| **Windows** | Instalador　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Portátil ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Shift da esquerda</kbd> + <kbd>Win da esquerda</kbd> |
+| **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>Shift da esquerda</kbd> + <kbd>Super da esquerda</kbd> |
 
 **Com a tecla de ativação pressionada**
 
@@ -30,7 +30,7 @@ A interface usa o idioma do sistema. Escolha entre 19 idiomas em <strong>Comport
 
 No macOS, conceda ao Xoop a permissão de Acessibilidade. O app tem assinatura ad hoc e não foi autenticado pela Apple.
 
-O Linux requer X11. Para a versão portátil, execute `chmod +x xoop-linux-x86_64`.
+O Linux requer X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 
 </details>
 

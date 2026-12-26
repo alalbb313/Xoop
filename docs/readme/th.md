@@ -11,11 +11,11 @@
 
 วางตัวชี้บนหน้าต่างแล้วกดปุ่มเรียกใช้ค้างไว้ ชี้ไปที่เค้าโครงบนเมนูวงกลม แล้วปล่อยปุ่มเพื่อจัดหน้าต่างให้พอดีกับตำแหน่งที่เลือก
 
-| แพลตฟอร์ม | ดาวน์โหลด · [v0.0.11](https://github.com/alalbb313/Xoop/releases/latest) | ปุ่มเรียกใช้เริ่มต้น |
+| แพลตฟอร์ม | ดาวน์โหลด · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | ปุ่มเรียกใช้เริ่มต้น |
 | --- | --- | --- |
-| **macOS 13+** | [Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.zip) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.zip) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>⌘ ด้านซ้าย</kbd> |
-| **Windows** | รุ่นพกพา EXE　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86.exe) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>Win ด้านซ้าย</kbd> |
-| **Linux** | แพ็กเกจเดสก์ท็อป　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.tar.gz) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.tar.gz) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.tar.gz)<br>รุ่นพกพา　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>Super ด้านซ้าย</kbd> |
+| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>⌘ ด้านซ้าย</kbd> |
+| **Windows** | ตัวติดตั้ง　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>แบบพกพา ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>Win ด้านซ้าย</kbd> |
+| **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>Super ด้านซ้าย</kbd> |
 
 **ขณะกดปุ่มเรียกใช้ค้างไว้**
 
@@ -30,7 +30,7 @@
 
 บน macOS ให้สิทธิ์การช่วยการเข้าถึงแก่ Xoop แอปนี้ลงนามแบบเฉพาะกิจ (ad hoc) และยังไม่ผ่านการรับรองจาก Apple
 
-Linux ต้องใช้ X11 หากใช้รุ่นพกพา ให้เรียกใช้คำสั่ง `chmod +x xoop-linux-x86_64`
+Linux · X11　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 
 </details>
 

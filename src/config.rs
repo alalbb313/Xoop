@@ -5,6 +5,42 @@ use std::path::PathBuf;
 
 const PROFILE_VERSION: u32 = 3;
 
+// Installer targets are shared by all users. Portable builds keep their
+// profile next to the executable or application bundle.
+#[cfg(unix)]
+pub(crate) fn system_location(exe: &std::path::Path) -> bool {
+    #[cfg(target_os = "linux")]
+    let installed = "/usr/bin/xoop";
+    #[cfg(target_os = "macos")]
+    let installed = "/Applications/Xoop.app/Contents/MacOS/Xoop";
+    exe == std::path::Path::new(installed)
+}
+
+#[cfg(unix)]
+fn installed_profile() -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // Keep the existing user's Applications profile when upgrading a ZIP.
+        let legacy = std::path::Path::new("/Applications/.loop-data");
+        if legacy.symlink_metadata().is_ok_and(|m| {
+            m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o022 == 0
+        }) {
+            return Ok(legacy.join("settings.json"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    let data = std::env::home_dir().map(|home| home.join("Library/Application Support"));
+    #[cfg(target_os = "linux")]
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| std::env::home_dir().map(|home| home.join(".local/share")));
+    Ok(data
+        .context("缺少配置目录")?
+        .join("Xoop/.loop-data/settings.json"))
+}
+
 // Loop 1.4.2 release order, from Classic to Loop Master.
 pub const ICON_UNLOCKS: [u32; 13] = [
     0, 25, 50, 100, 200, 400, 500, 1000, 1500, 2000, 2500, 3000, 5000,
@@ -577,6 +613,10 @@ impl Config {
 
     pub fn path() -> Result<PathBuf> {
         let exe = std::env::current_exe()?;
+        #[cfg(unix)]
+        if system_location(&exe) {
+            return installed_profile();
+        }
         let dir = exe.parent().context("缺少程序目录")?;
         let root = dir
             .ancestors()
@@ -1011,6 +1051,24 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn package_paths_are_distinct_from_portable_installations() {
+        use std::path::Path;
+        assert_eq!(
+            system_location(Path::new("/usr/bin/xoop")),
+            cfg!(target_os = "linux")
+        );
+        assert_eq!(
+            system_location(Path::new("/Applications/Xoop.app/Contents/MacOS/Xoop")),
+            cfg!(target_os = "macos")
+        );
+        assert!(!system_location(Path::new("/home/test/bin/xoop")));
+        assert!(!system_location(Path::new(
+            "/home/test/Xoop.app/Contents/MacOS/Xoop"
+        )));
+    }
 
     #[test]
     fn ping_host_migrates_saves_and_resets_independently_of_the_switch() {

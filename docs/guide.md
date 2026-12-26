@@ -10,7 +10,7 @@ Xoop 是 [Loop](https://github.com/mrkai77/Loop) 的非官方跨平台移植版�
 
 [下载最新正式版](https://github.com/alalbb313/Xoop/releases/latest) · [构建记录](https://github.com/alalbb313/Xoop/actions/workflows/check.yml) · [提交问题](https://github.com/alalbb313/Xoop/issues/new)
 
-Mac 用户请在「关于本机」查看芯片，Apple Silicon 下载 arm64，Intel 下载 x86_64。解压后将 Xoop.app 放在可写入的文件夹内。macOS 包使用临时签名，未公证。Windows 和 Linux 均提供 arm64、x86_64（x64）和 x86（32 位）。Windows 用户请下载 EXE。Linux 用户可选含桌面入口的 tar.gz，或给单文件添加执行权限。
+在「关于本机」查看芯片，Apple Silicon 下载 arm64 的 PKG，Intel 下载 x86_64 的 PKG。安装器将 Xoop.app 放入「应用程序」。PKG 未签名，应用使用临时签名，未经 Apple 公证。Windows 和 Linux 都提供 ARM64、x64 和 x86。Windows 运行安装程序或将便携 ZIP 解压到可写目录。Debian 和 Ubuntu 用户选择 DEB，例如在 x64 上运行 `sudo apt install ./xoop-linux-x86_64.deb`。
 
 | 系统 | 本地构建 | 默认触发键 | 运行条件 |
 | --- | --- | --- | --- |
@@ -22,9 +22,9 @@ Mac 用户请在「关于本机」查看芯片，Apple Silicon 下载 arm64，In
 
 macOS 上，刚解压、尚未打开的 Xoop.app 在桌面和访达中显示灰底 White。启动后，访达和程序坞跟随 Xoop 的图标设置。新用户默认使用第一格的蓝底 Classic，已有用户沿用自己的选择。同步访达图标需要应用包可写。发行包的外观不影响图标解锁进度。
 
-Windows 的可执行文件和 Linux 桌面入口使用 Classic。两个平台的窗口和任务栏图标跟随所选的程序坞图标。系统托盘独立使用 macOS 菜单栏的单色图标，切换应用图标不会更改托盘图形。Linux 托盘需要桌面支持 StatusNotifierItem 或 AppIndicator。Linux 的 `dist/xoop-linux-x86_64.tar.gz` 包含命令、桌面入口和图标。
+Windows 的可执行文件和 Linux 桌面入口使用 Classic。两个平台的窗口和任务栏图标跟随所选的程序坞图标。系统托盘独立使用 macOS 菜单栏的单色图标，切换应用图标不会更改托盘图形。Linux 托盘需要桌面支持 StatusNotifierItem 或 AppIndicator。Linux 的 DEB 包包含命令、桌面入口和图标。
 
-从 0.0.3 或 0.0.4 升级时，原来显示 White 且使用不足 400 次的用户会切回 Classic。已经达到解锁条件的用户保留原图标。Linux 的应用内更新仅替换可执行文件，要更新之前手动安装的桌面入口图标，可使用新版 tar.gz 中的图标文件。
+从 0.0.3 或 0.0.4 升级时，原来显示 White 且使用不足 400 次的用户会切回 Classic。已经达到解锁条件的用户保留原图标。Linux 便携版的应用内更新只替换可执行文件。使用 DEB 安装的版本会同时更新桌面入口和图标。
 
 1. 运行 `--demo` 可试用设置和布局，无全局监听，不保存设置。三个平台的右侧预览都不加载背景图。macOS 使用系统模糊。Windows 保留原生标题栏，右侧使用 Acrylic 模糊和半透明主题色。系统不支持或图形设备无法合成时，会回到不透明绘制。Linux X11 使用随明暗外观变化的纯色底。
 2. 打开常驻应用。开启「调整光标下的窗口大小」后，把光标放在要调整的窗口上，再按住触发键。关闭该选项后，轮盘操作前台窗口。在 macOS、Windows 和 Linux 上，若按下触发键时目标是 Xoop 设置窗口，只显示轮盘和方向高亮。即使随后把光标移到其他应用，松键也不会移动或缩放任何窗口。仍可拖动顶部标题栏的空白处移动设置窗口。录入快捷键或打开编辑面板时暂停监听。macOS 和 Windows 上，光标指向桌面时可以预览轮盘。使用默认设置时，移动不超过 10 点不选中，超过 10 点到 40 点选择中心，更远时选择外圈。按 Esc 或移回起点取消。
@@ -80,18 +80,20 @@ macOS 菜单栏图标和 Windows 托盘图标的右键菜单会根据当前语�
 
 推送到 `main` 和发布正式版时，Intel Mac 交叉编译 ARM64 应用和测试程序，校验应用签名、架构和版本。手动运行和拉取请求会在 Apple Silicon 上运行 ARM64 测试。Windows ARM64 由 x64 构建机交叉编译并核对 EXE 架构。其余版本在构建机上运行测试。
 
-正式发布时，将 Cargo.toml 与 Cargo.lock 的包版本同步到待发布版本，递增 macOS 的 CFBundleVersion，将英文更新说明写入 `docs/releases/版本号.md`。GitHub Actions 会添加英文简介、下载表和安装提示，并检查更新说明是否残留中文。提交后推送同名的 `v主版本.次版本.修订号` 标签。全部构建成功后生成 SHA256SUMS，并自动创建[正式发布版](https://github.com/alalbb313/Xoop/releases)。
+正式发布时，将 Cargo.toml 与 Cargo.lock 的包版本同步到待发布版本，macOS 的 CFBundleVersion 由版本号生成，将英文更新说明写入 `docs/releases/版本号.md`。GitHub Actions 会添加英文简介、下载表和安装提示，并检查更新说明是否残留中文。提交后推送同名的 `v主版本.次版本.修订号` 标签。全部构建成功后生成 SHA256SUMS，并自动创建[正式发布版](https://github.com/alalbb313/Xoop/releases)。
 
-| 平台 | Release 文件名 |
-| --- | --- |
-| macOS Apple Silicon | `Xoop-macos-arm64.zip`，由签名后的干净 Xoop.app 打包 |
-| macOS Intel | `Xoop-macos-x86_64.zip` |
-| Windows x64 | `xoop-windows-x86_64.exe` |
-| Windows ARM64 | `xoop-windows-arm64.exe` |
-| Windows x86 | `xoop-windows-x86.exe` |
-| Linux x64 | `xoop-linux-x86_64`、`xoop-linux-x86_64.tar.gz` |
-| Linux ARM64 | `xoop-linux-arm64`、`xoop-linux-arm64.tar.gz` |
-| Linux x86 | `xoop-linux-x86`、`xoop-linux-x86.tar.gz` |
+| 平台 | 首选安装包 | 便携 ZIP |
+| --- | --- | --- |
+| macOS Apple Silicon | `Xoop-macos-arm64.pkg` | — |
+| macOS Intel | `Xoop-macos-x86_64.pkg` | — |
+| Windows x64 | `xoop-windows-x86_64-setup.exe` | `xoop-windows-x86_64-portable.zip` |
+| Windows ARM64 | `xoop-windows-arm64-setup.exe` | `xoop-windows-arm64-portable.zip` |
+| Windows x86 | `xoop-windows-x86-setup.exe` | `xoop-windows-x86-portable.zip` |
+| Linux x64 | `xoop-linux-x86_64.deb` | — |
+| Linux ARM64 | `xoop-linux-arm64.deb` | — |
+| Linux x86 | `xoop-linux-x86.deb` | — |
+
+旧版应用内更新仍会使用 macOS 的 ZIP、Windows 的单个 EXE 和 Linux 的单个可执行文件。使用 PKG 或 DEB 安装的 Xoop 在更新时校验下载内容，再由系统安装器接手。完成安装后重新打开 Xoop。
 
 「发送反馈」打开 [Xoop 的新建 Issue 页面](https://github.com/alalbb313/Xoop/issues/new)。「关于」页的「捐赠」打开 [Xoop 仓库主页](https://github.com/alalbb313/Xoop)。「致谢」只列出原版 [Loop](https://github.com/mrkai77/Loop)。
 
@@ -124,7 +126,7 @@ macOS 从 MultitouchSupport 接收触点，不可用时尝试通过 Quartz 获�
 - 点击侧边栏的「Xoop」展开「移植版设置」，在页面底部点击「恢复默认设置…」。确认后会恢复本平台的默认外观、窗口行为、快捷键和手势，清空自定义布局和应用排除列表。使用次数、已解锁的图标和系统登录启动设置会保留。按 Esc 或点击「取消」可放弃恢复。
 - 除固定布局外，支持定向伸缩、移动、等比缩放、填充可用空间、聚焦、最小化其他窗口、跨屏和边缘收纳。关闭预览时可直接调整布局。若目标应用设置了最小尺寸或禁止移动，系统可能限制结果。
 - 边缘收纳默认保留 20 点。移开指针再悬停约 220 毫秒可取回。也可绑定取回快捷键。退出或暂停时会尝试恢复。窗口历史在进程内按窗口保留最近 32 步。
-- 在项目中运行时，配置和快捷键导入导出分别位于 `.loop-data/settings.json` 和 `.loop-data/keybindings.json`。首次保存配置时创建目录，也会保存图标解锁计数。独立分发时位于可执行文件或应用包旁，需要可写目录。旧版设置可读取，保存时迁移。
+- 在项目中运行时，配置和快捷键导入导出分别位于 `.loop-data/settings.json` 和 `.loop-data/keybindings.json`。首次保存配置时创建目录，也会保存图标解锁计数。Windows 安装版和各平台便携版将数据放在程序或应用包旁。Windows 默认安装到 `%LOCALAPPDATA%\Programs\Xoop`。macOS 安装版优先使用当前用户已有的 `/Applications/.loop-data`，新配置放入 `~/Library/Application Support/Xoop/.loop-data`。Linux DEB 版使用 `$XDG_DATA_HOME/Xoop/.loop-data`，默认是 `~/.local/share/Xoop/.loop-data`。从便携版切换安装方式前请先退出 Xoop，如需迁移配置，请备份并复制原来的 `.loop-data` 到新位置。
 
 ### 从 Loop 1.4.2 迁移本机偏好
 
