@@ -61,10 +61,11 @@ $owner = [Diagnostics.Process]::GetProcessById([int]$env:XOOP_UPDATE_PID)
 $null = $owner.Handle
 $target = $env:XOOP_UPDATE_EXE
 $source = $env:XOOP_UPDATE_SOURCE
+$verified = $env:XOOP_UPDATE_SHA256
 $stage = [IO.Path]::GetDirectoryName($source)
 $ready = [IO.Path]::Combine($stage,'ready')
 $backup = [IO.Path]::Combine($stage,'previous.exe')
-$env:XOOP_UPDATE_PID = $env:XOOP_UPDATE_EXE = $env:XOOP_UPDATE_SOURCE = $null
+$env:XOOP_UPDATE_PID = $env:XOOP_UPDATE_EXE = $env:XOOP_UPDATE_SOURCE = $env:XOOP_UPDATE_SHA256 = $null
 
 function Retry($action) {
     for ($i=0; ; $i++) {
@@ -79,7 +80,7 @@ function Retry($action) {
 function Digest($path) {
     $stream = [IO.File]::OpenRead($path)
     $hash = [Security.Cryptography.SHA256]::Create()
-    try { [Convert]::ToBase64String($hash.ComputeHash($stream)) }
+    try { [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
     finally { $stream.Dispose(); $hash.Dispose() }
 }
 
@@ -96,13 +97,14 @@ function Launch {
 
 try {
     $original = Digest $target
-    $verified = Digest $source
+    if ((Digest $source) -cne $verified) { throw 'Staged update digest mismatch' }
     [IO.File]::WriteAllText($ready,'ready')
     if (-not $owner.WaitForExit(30000)) { return }
     if ((Retry { Digest $target }) -cne $original) { return }
     try {
         if ((Digest $source) -cne $verified) { throw 'Staged update changed' }
         Retry { [IO.File]::Replace($source,$target,$backup) }
+        if ((Digest $target) -cne $verified) { throw 'Installed update digest mismatch' }
         Launch
     } catch {
         if ([IO.File]::Exists($backup)) {
@@ -123,7 +125,7 @@ try {
 }
 "#;
 
-pub(super) fn install(asset: &Path, version: &str) -> Result<()> {
+pub(super) fn install(asset: &Path, version: &str, sha256: &str) -> Result<()> {
     let target = std::env::current_exe()?.canonicalize()?;
     let stage = asset.parent().context("缺少更新暂存目录")?;
     let dir = fs::symlink_metadata(stage)?;
@@ -140,6 +142,7 @@ pub(super) fn install(asset: &Path, version: &str) -> Result<()> {
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .open(asset)?;
+    super::release::verify_file(&file, sha256)?;
     check_pe(&file)?;
     super::verify_version(asset, version)?;
 
@@ -162,6 +165,7 @@ pub(super) fn install(asset: &Path, version: &str) -> Result<()> {
         .env("XOOP_UPDATE_PID", std::process::id().to_string())
         .env("XOOP_UPDATE_EXE", shell_path(&target)?)
         .env("XOOP_UPDATE_SOURCE", shell_path(asset)?)
+        .env("XOOP_UPDATE_SHA256", sha256)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

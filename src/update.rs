@@ -1,5 +1,5 @@
-//! Interactive, stable-channel updates. Only authenticated GitHub HTTPS responses
-//! define the release and digest. Never use a URL from a release description.
+//! Stable GitHub HTTPS releases only. The signed release manifest must
+//! independently authorize the version, filename and digest before download.
 use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
 use serde::Deserialize;
@@ -20,6 +20,7 @@ use std::{
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+mod release;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "macos")]
@@ -223,6 +224,7 @@ pub(crate) struct Package {
     dir: tempfile::TempDir,
     file: PathBuf,
     version: String,
+    sha256: String,
 }
 
 impl Update {
@@ -261,6 +263,8 @@ impl Update {
     }
 
     pub(crate) fn download(self, progress: Weak<AtomicU64>) -> Result<Package> {
+        release::authorize(&self)?;
+        ensure!(progress.strong_count() > 0, "已取消下载。");
         let exe = std::env::current_exe()?.canonicalize()?;
         #[cfg(target_os = "macos")]
         let base = exe
@@ -317,6 +321,7 @@ impl Update {
             dir,
             file: path,
             version: self.version,
+            sha256: self.sha256,
         })
     }
 }
@@ -335,6 +340,12 @@ impl Package {
             let path = crate::config::Config::path()?
                 .with_file_name("updates")
                 .join(name);
+            use std::os::unix::fs::OpenOptionsExt;
+            let file = File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&self.file)?;
+            release::verify_file(&file, &self.sha256)?;
             std::fs::rename(&self.file, &path)?;
             #[cfg(target_os = "macos")]
             let mut open = Command::new("/usr/bin/open");
@@ -345,11 +356,11 @@ impl Package {
             return Ok(());
         }
         #[cfg(target_os = "macos")]
-        macos::install(&self.file, &self.version)?;
+        macos::install(&self.file, &self.version, &self.sha256)?;
         #[cfg(target_os = "linux")]
-        linux::install(&self.file, &self.version)?;
+        linux::install(&self.file, &self.version, &self.sha256)?;
         #[cfg(target_os = "windows")]
-        windows::install(&self.file, &self.version)?;
+        windows::install(&self.file, &self.version, &self.sha256)?;
         // The helper now owns the staged files, including cleanup and rollback.
         let _ = self.dir.keep();
         Ok(())

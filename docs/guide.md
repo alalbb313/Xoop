@@ -15,7 +15,7 @@ Xoop 是 [Loop](https://github.com/mrkai77/Loop) 的非官方跨平台移植版�
 - **PKG**　运行安装器，把 Xoop 安装到「应用程序」。从 v0.0.13 起，安装完成后会尝试为当前桌面用户启动 Xoop。如果没有自动打开，请从「应用程序」手动启动。
 - **DMG**　打开磁盘映像，把 Xoop 拖到「应用程序」文件夹。复制完成后推出磁盘映像，从「应用程序」打开 Xoop。
 
-PKG 未签名。两种方式安装的应用均使用临时签名，未经 Apple 公证。
+PKG 安装器本身未签名，Xoop 未经 Apple 公证。0.0.13 之后的正式版将在 DMG、PKG 和 ZIP 中使用同一张长期自签名证书。首次使用辅助功能、截图或录屏时，仍需按 macOS 的提示授权。
 
 Windows 和 Linux 都提供 ARM64、x64 和 x86。Windows 运行安装程序或将便携 ZIP 解压到可写目录。Debian 和 Ubuntu 用户选择 DEB，例如在 x64 上运行 `sudo apt install ./xoop-linux-x86_64.deb`。
 
@@ -79,17 +79,28 @@ macOS 菜单栏图标和 Windows 托盘图标的右键菜单会根据当前语�
 
 ### 检查更新与发送反馈
 
-从「关于」点击「检查更新…」。macOS 也可以从 Xoop 应用菜单或菜单栏图标检查。Xoop 在后台请求 [GitHub 的最新正式版接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，与当前版本比较，跳过草稿和预发布版。若有新版，窗口会显示版本和下载大小。点击「更新并重新启动」后，Xoop 下载当前平台的文件，验证大小、SHA-256、系统架构和版本，再原位更新并重启。下载时可以取消。没有正式版、已是最新版和下载失败分别显示提示。演示模式只能检查。
+在「关于」点击「检查更新…」。macOS 也可以从 Xoop 应用菜单或菜单栏图标检查。Xoop 在后台请求 [GitHub 的最新正式版接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，按版本号比较，跳过草稿和预发布版。若有新版，窗口会显示版本和下载大小。演示模式只能检查。
 
-更新需要联网、系统 curl 和程序所在文件夹的写权限。macOS 需启动 Xoop.app，Windows 需要系统 Windows PowerShell，Linux 使用系统的 /bin/sh 和 coreutils。暂存目录在应用旁边，设置和解锁进度保存在原位置。macOS 还会校验应用包结构、标识和签名团队。使用开发证书的本地构建无法直接安装目前 GitHub 上的临时签名包。如要保留同一签名身份，请使用同一证书在本地重新编译。
+从采用新流程的客户端开始，点击「更新并重新启动」后，Xoop 会先用内置的 Ed25519 公钥验证发布清单，再核对版本、本机对应的文件名和 GitHub 提供的 SHA-256。下载时校验长度和文件摘要，安装前重新核对文件。缺少签名、签名无效或文件不符都会停止更新。旧版客户端不会自动获得新的验签逻辑。
+
+更新需要联网、系统 curl 和相应目录的写权限。macOS 需启动 Xoop.app，Windows 需要系统 Windows PowerShell，Linux 使用系统的 /bin/sh 和 coreutils。便携版会在应用所在目录暂存并检查可执行文件的架构和版本。系统安装的 PKG 和 DEB 在配置目录下暂存，通过校验后交给系统安装器。设置和解锁进度保存在原位置。
+
+#### macOS 的授权与首次切换
+
+- Xoop 直接从安装路径运行。客户端不生成证书、不导入钥匙串，也不对下载的应用重新签名。
+- 从临时签名或开发证书首次切换时，macOS 可能要求重新授权。旧版 ZIP 更新器会拒绝新的自签名应用，遇到这种情况请退出 Xoop，用新 DMG 或 PKG 安装一次，保留原来的配置目录。
+- 后续版本保持相同的应用标识、证书和[指定要求](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)，以便 macOS 按同一身份识别它。系统仍管理授权，无法保证每次升级都不再询问。
+- ZIP 原位更新还会检查应用结构、实际签名证书和内嵌的指定要求。新程序启动失败时会尝试回滚。系统 PKG 更新验证的是签名清单和整个安装包的摘要，发布打包时另行检查安装包中的应用与签名原件一致。
 
 #### 发布可更新的版本
 
 推送到 `main`、创建面向 `main` 的拉取请求或手动运行 [GitHub Actions](../.github/workflows/check.yml) 时，会构建三个系统共八个架构版本。可在对应任务的 Artifacts 区域下载。这些构建不会创建正式发布版。
 
+主分支的 `xoop-latest` 构建产物汇集 21 个文件、SHA-256 清单和独立的 Ed25519 签名。清单首行是 `# Xoop main <完整提交编号>`。解压后可在项目根目录运行 `python3 -B scripts/sign-updates.py --verify-only main-<完整提交编号> <解压目录>` 核对全部文件。正式客户端只接受带正式版标签的清单。
+
 推送到 `main` 和发布正式版时，Intel Mac 交叉编译 ARM64 应用和测试程序，校验应用签名、架构和版本。手动运行和拉取请求会在 Apple Silicon 上运行 ARM64 测试。Windows ARM64 由 x64 构建机交叉编译并核对 EXE 架构。其余版本在构建机上运行测试。
 
-正式发布时，将 Cargo.toml 与 Cargo.lock 的包版本同步到待发布版本，macOS 的 CFBundleVersion 由版本号生成，将英文更新说明写入 `docs/releases/版本号.md`。GitHub Actions 会添加英文简介、下载表和安装提示，并检查更新说明是否残留中文。提交后推送同名的 `v主版本.次版本.修订号` 标签。全部构建成功后生成 SHA256SUMS，并自动创建[正式发布版](https://github.com/alalbb313/Xoop/releases)。
+正式发布时，将 Cargo.toml 与 Cargo.lock 的包版本同步到待发布版本，macOS 的 CFBundleVersion 由版本号生成，将英文更新说明写入 `docs/releases/版本号.md`。GitHub Actions 会添加英文简介、下载表和安装提示，并检查更新说明是否残留中文。提交后推送同名的 `v主版本.次版本.修订号` 标签。全部构建成功后，发布任务会验证 21 个文件，生成并校验 `SHA256SUMS` 和独立签名 `SHA256SUMS.sig`，再创建[正式发布版](https://github.com/alalbb313/Xoop/releases)。
 
 | 平台 | 安装包 | 磁盘映像或便携包 |
 | --- | --- | --- |
@@ -102,7 +113,7 @@ macOS 菜单栏图标和 Windows 托盘图标的右键菜单会根据当前语�
 | Linux ARM64 | `xoop-linux-arm64.deb` | — |
 | Linux x86 | `xoop-linux-x86.deb` | — |
 
-从 DMG 拖入「应用程序」的用户副本通常通过 ZIP 更新。Windows 和 Linux 的便携版通过单个可执行文件更新。使用 PKG 或 DEB 安装的 Xoop 在更新时校验下载内容，再由系统安装器接手。安装完成后，如 Xoop 未自动启动，请重新打开它。
+从 DMG 拖入「应用程序」的用户副本通常通过 ZIP 更新。macOS 通过 Launch Services 从原路径重新打开应用，更新器会核对实际启动路径和进程状态。通过 PKG 安装的 Xoop 更新时会打开系统安装器，安装完成后由安装脚本在当前用户的桌面上自动打开。Windows 和 Linux 的便携版通过单个可执行文件更新。Linux 的 DEB 更新由系统安装器接手，安装后请重新打开 Xoop。
 
 「发送反馈」打开 [Xoop 的新建 Issue 页面](https://github.com/alalbb313/Xoop/issues/new)。「关于」页的「捐赠」打开 [Xoop 仓库主页](https://github.com/alalbb313/Xoop)。「致谢」只列出原版 [Loop](https://github.com/mrkai77/Loop)。
 
@@ -110,7 +121,7 @@ macOS 菜单栏图标和 Windows 托盘图标的右键菜单会根据当前语�
 
 1. 在「快捷键 → 触发键」查看当前组合。新用户默认按住左 ⌘ + 左 Shift，也可点击「更改」录入 Fn。确认「高级 → 仅在选择方向后显示」已关闭。把光标放在普通应用窗口上，按住触发键，确认轮盘出现。按左方向键或把鼠标向左移出圆环，松开触发键后窗口应移到左半屏。没有选择方向时，窗口会保持原位。
 2. 运行 `./dist/Xoop.app/Contents/MacOS/Xoop doctor` 查看常驻进程的辅助功能授权、监听状态、触发次数和目标窗口可用性。次数只对应本次监听，切换到设置窗口、重启或修改设置会重建监听。若提示未连接，显示的权限仅适用于命令行进程。未授权时仍可在前台的设置窗口内预览轮盘。控制其他应用仍需辅助功能权限。
-3. 临时签名的构建发生变化或切换证书后，macOS 可能要求重新授权。可在「高级 → 权限」点击「请求…」。如果旧条目已经打开但当前 Xoop 仍未授权，移除旧的 Xoop 条目，再添加项目中的 `dist/Xoop.app`。保持 Xoop 运行，授权生效后页面应变为「已授权」，启用中的快捷键监听会自动恢复。不要改动其他应用的权限。
+3. 临时签名的构建发生变化或切换证书后，macOS 可能要求重新授权。可在「高级 → 权限」点击「请求…」。如果旧条目已经打开但当前 Xoop 仍未授权，移除旧的 Xoop 条目，再添加实际运行的应用。系统安装的应用通常在 `/Applications/Xoop.app`，项目内的应用在 `dist/Xoop.app`。保持 Xoop 运行，授权生效后页面应变为「已授权」，启用中的快捷键监听会自动恢复。不要改动其他应用的权限。
 
 ## 手势、吸附和排除
 
@@ -201,7 +212,26 @@ macOS 运行 `./scripts/package-macos.sh` 生成本机架构的 `dist/Xoop.app`�
 
 制作 DMG 需要 macOS 自带的磁盘映像工具、Xcode 命令行工具和带 pip 的 Python 3。打包脚本在项目临时目录下载并校验两项固定版本的 Finder 布局依赖，完成后清理。用户安装 Xoop 时无需 Python。
 
-本地开发时，可用 `security find-identity -v -p codesigning` 查看可用证书，将所选 Apple Development 证书的 40 位 SHA-1 指纹保存为 `.local/macos-signing-identity`。私钥保留在钥匙串。脚本会在每次本地打包时使用该证书，签名失败时停止。环境变量 `XOOP_CODESIGN_IDENTITY` 可覆盖本次选择。未配置证书时使用临时签名。GitHub Actions 忽略本地指纹文件。源码包不包含工具链和依赖缓存。参见 [CI](../.github/workflows/check.yml)、[验证记录](verification.md)和 [macOS 测试助手](../scripts/macos-probe/README.md)。
+### 发布签名
+
+正式打包使用 [macOS 签名脚本](../scripts/sign-macos.py) 和 [更新清单脚本](../scripts/sign-updates.py)。本地与主分支、正式标签的 Actions 构建共用同一张 RSA 3072 位证书，有效期至 2046 年 12 月 26 日。脚本校验 [rcodesign 0.29.0](https://github.com/indygreg/apple-platform-rs/releases/tag/apple-codesign%2F0.29.0) 工具包的 SHA-256，并用系统 codesign 检查每个架构的签名。指定要求固定 `app.loop.gpui` 与签名证书。证书的 SHA-1 指纹用于 macOS 的要求语法，发布清单中的文件摘要使用 SHA-256。
+
+要保留发布身份，请安全备份 `.local/release-signing/` 中的四个文件。清理项目缓存时保留该目录，目录权限为 0700，文件权限为 0600。两把私钥分别加密，口令和密钥须作为机密保存。Git 仅跟踪 [证书指纹和更新公钥](../assets/signing/)。恢复项目时使用原有密钥，重新生成的密钥会与现有客户端不匹配。
+
+[Actions 工作流](../.github/workflows/check.yml) 需要下列受保护的 Secrets。保护主分支和发布标签，限制能更改签名工作流的人员。不要把值写进工作流、构建日志或命令行参数。
+
+| Actions Secret | 对应的本地机密 |
+| --- | --- |
+| `XOOP_MACOS_P12_BASE64` | `macos.p12` 文件的 Base64 |
+| `XOOP_MACOS_P12_PASSWORD` | `macos.password` 的内容，去掉末尾换行 |
+| `XOOP_UPDATE_KEY_BASE64` | `update.pem` 文件的 Base64 |
+| `XOOP_UPDATE_KEY_PASSWORD` | `update.password` 的内容，去掉末尾换行 |
+
+macOS 签名步骤只读取证书和对应口令。发布任务独立读取 Ed25519 私钥及其口令。缺少所需机密或密钥不匹配时对应任务会失败。拉取请求及其他分支的手动构建仅供测试，使用临时签名。没有发布凭据的贡献者可以显式运行 `./scripts/package-macos.sh --adhoc-test`，测试应用留在暂存区，不替换 `dist/Xoop.app`。
+
+本地创建更新归档需要 OpenSSL 3 或更新版本。脚本会查找 PATH 和 Homebrew 常用目录。单架构打包生成的清单只覆盖本次生成的 DMG、PKG 和 ZIP。完整发布清单覆盖所有平台，首行为 `# Xoop release v主版本.次版本.修订号`，后续每行是小写 SHA-256、两个空格和文件名，均以 LF 结尾。`SHA256SUMS.sig` 是完整清单原始字节的 64 字节 Ed25519 签名。发布任务用客户端内置的同一公钥复核。
+
+参见[验证记录](verification.md)和 [macOS 测试助手](../scripts/macos-probe/README.md)。
 
 ## 对照范围
 

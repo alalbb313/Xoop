@@ -2,7 +2,9 @@
 //! from the parent instance. It swaps only Contents, preserving the enclosing
 //! bundle's FinderInfo, Icon\r resource fork and the adjacent profile.
 use super::asset_name;
+use crate::app::APP_ID;
 use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -22,6 +24,8 @@ const APP: &str = "Xoop.app";
 const EXE: &str = "Contents/MacOS/Xoop";
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MB: u64 = 1024 * 1024;
+const SIGNING_ERROR: &str = "Xoop 应用签名验证失败";
+const RELEASE_LEAF: &str = include_str!("../../assets/signing/macos-leaf.sha1");
 
 // These are the six files produced by scripts/package-macos.sh. Never let
 // an archive name, symlink, permission bit, or extended attribute choose an
@@ -35,21 +39,25 @@ const FILES: [(&str, u64); 6] = [
     (EXE, 192 * MB),
 ];
 
-fn unzip(asset: &Path, entry: Option<&str>, limit: u64, out: &mut impl Write) -> Result<()> {
-    let mut command = Command::new("/usr/bin/unzip");
-    command.env_clear().env("LC_ALL", "C");
-    if let Some(name) = entry {
-        command.arg("-p").arg(asset).arg(name);
-    } else {
-        command.args(["-Z", "-1"]).arg(asset);
-    }
-    let mut child = command
+fn check_listing(asset: &Path) -> Result<()> {
+    // Preserve duplicate-entry detection. zip::ZipArchive indexes by name
+    // and may otherwise collapse repeated records.
+    let mut listing = Vec::new();
+    let limit = 4096;
+    let mut child = Command::new("/usr/bin/unzip")
+        .env_clear()
+        .env("LC_ALL", "C")
+        .args(["-Z", "-1"])
+        .arg(asset)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .context("无法启动系统解压工具")?;
-    let size = io::copy(&mut child.stdout.take().unwrap().take(limit + 1), out);
+    let size = io::copy(
+        &mut child.stdout.take().unwrap().take(limit + 1),
+        &mut listing,
+    );
     if !matches!(size, Ok(n) if n <= limit) {
         let _ = child.kill();
     }
@@ -58,7 +66,7 @@ fn unzip(asset: &Path, entry: Option<&str>, limit: u64, out: &mut impl Write) ->
         (1..=limit).contains(&size?) && status.success(),
         "更新包损坏或超过解压大小限制"
     );
-    Ok(())
+    validate_listing(std::str::from_utf8(&listing)?)
 }
 
 fn validate_listing(listing: &str) -> Result<()> {
@@ -83,10 +91,23 @@ fn validate_listing(listing: &str) -> Result<()> {
     Ok(())
 }
 
-fn unpack(asset: &Path, app: &Path) -> Result<()> {
-    let mut listing = Vec::new();
-    unzip(asset, None, 4096, &mut listing)?;
-    validate_listing(std::str::from_utf8(&listing)?)?;
+fn unpack(asset: &Path, app: &Path, sha256: &str) -> Result<()> {
+    // Extract the same bytes whose digest was verified, even if the archive
+    // path changes between verification and extraction.
+    let mut bytes = Vec::new();
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(asset)?
+        .take(super::MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= super::MAX_BYTES && hex::encode(Sha256::digest(&bytes)) == sha256,
+        "安装包 SHA-256 校验失败，已停止更新。"
+    );
+    check_listing(asset)?;
+    let mut zip = zip::ZipArchive::new(io::Cursor::new(bytes))?;
+    validate_listing(&zip.file_names().collect::<Vec<_>>().join("\n"))?;
     fs::create_dir(app)?;
     for (name, limit) in FILES {
         let path = app.join(name);
@@ -96,70 +117,74 @@ fn unpack(asset: &Path, app: &Path) -> Result<()> {
             .write(true)
             .mode(if name == EXE { 0o755 } else { 0o644 })
             .open(path)?;
-        unzip(asset, Some(&format!("{APP}/{name}")), limit, &mut file)?;
+        let entry = zip.by_name(&format!("{APP}/{name}"))?;
+        let size = entry.size();
+        ensure!(
+            entry.is_file()
+                && (1..=limit).contains(&size)
+                && io::copy(&mut entry.take(limit + 1), &mut file)? == size,
+            "更新包损坏或超过解压大小限制"
+        );
         file.sync_all()?;
     }
     Ok(())
 }
 
-struct Signature {
-    team: String,
-    hash: String,
+// macOS identifies a certificate in a code requirement by its SHA-1
+// fingerprint. The release archive itself is checked separately with SHA-256.
+fn release_requirement() -> Result<String> {
+    let leaf = RELEASE_LEAF.trim();
+    ensure!(
+        leaf.len() == 40
+            && leaf
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        SIGNING_ERROR
+    );
+    Ok(format!(
+        r#"identifier "{APP_ID}" and certificate leaf = H"{leaf}""#
+    ))
 }
 
-fn signature(app: &Path, strict: bool) -> Result<Signature> {
+fn check_designated_requirement(output: &[u8], requirement: &str) -> Result<()> {
+    let expected = format!("designated => {requirement}");
+    ensure!(
+        std::str::from_utf8(output)?.lines().eq([expected.as_str()]),
+        SIGNING_ERROR
+    );
+    Ok(())
+}
+
+fn verified_hash(app: &Path, strict: bool) -> Result<String> {
+    let requirement = release_requirement()?;
     let mut check = Command::new("/usr/bin/codesign");
-    check.args([
-        "--verify",
-        "--deep",
-        "--all-architectures",
-        "-R=identifier \"app.loop.gpui\"",
-    ]);
+    check
+        .args(["--verify", "--deep", "--all-architectures"])
+        .arg(format!("-R={requirement}"));
     // The existing Finder icon gives the installed bundle a resource fork
     // that --strict rejects. Always apply strict validation before swapping.
     if strict {
         check.arg("--strict");
     }
-    ensure!(
-        check.arg(app).output()?.status.success(),
-        "Xoop 应用签名验证失败"
-    );
+    ensure!(check.arg(app).output()?.status.success(), SIGNING_ERROR);
+
+    // Also require the embedded rule macOS will use on later launches.
+    // A correctly signed binary can still declare a different rule.
     let info = Command::new("/usr/bin/codesign")
-        .args(["--display", "--verbose=4"])
+        .args(["--display", "--verbose=4", "-r-"])
         .arg(app)
         .output()?;
     ensure!(info.status.success(), "无法读取应用签名");
-    let text = std::str::from_utf8(&info.stderr)?;
-    let field = |key| {
-        text.lines()
-            .find_map(|s| s.strip_prefix(key))
-            .context("应用签名信息缺失")
-    };
-    let hash = field("CDHash=")?;
-    let team = field("TeamIdentifier=")?;
+    check_designated_requirement(&info.stdout, &requirement)?;
+    let hash = std::str::from_utf8(&info.stderr)?
+        .lines()
+        .find_map(|s| s.strip_prefix("CDHash="))
+        .context("应用签名信息缺失")?;
     ensure!(
         hash.len() == 40 && hash.bytes().all(|c| c.is_ascii_hexdigit()),
         "签名摘要异常"
     );
-    if team == "not set" {
-        // Today's distribution is ad-hoc signed. This checks integrity, not
-        // publisher authenticity; the parent verifies the release SHA-256.
-        ensure!(field("Signature=")? == "adhoc", "无法确认应用签名类型");
-    } else {
-        ensure!(
-            Command::new("/usr/bin/codesign")
-                .args(["--verify", "-R=anchor apple generic"])
-                .arg(app)
-                .output()?
-                .status
-                .success(),
-            "应用证书不受信任"
-        );
-    }
-    Ok(Signature {
-        team: team.into(),
-        hash: hash.into(),
-    })
+    Ok(hash.to_owned())
 }
 
 fn check_package(app: &Path, version: &str) -> Result<()> {
@@ -170,7 +195,7 @@ fn check_package(app: &Path, version: &str) -> Result<()> {
     ensure!(info.status.success(), "无法读取更新包的 Info.plist");
     let plist: serde_json::Value = serde_json::from_slice(&info.stdout)?;
     for (key, value) in [
-        ("CFBundleIdentifier", "app.loop.gpui"),
+        ("CFBundleIdentifier", APP_ID),
         ("CFBundlePackageType", "APPL"),
         ("CFBundleName", "Xoop"),
         ("CFBundleExecutable", "Xoop"),
@@ -183,8 +208,7 @@ fn check_package(app: &Path, version: &str) -> Result<()> {
     }
     let mut header = [0; 16];
     File::open(app.join(EXE))?.read_exact(&mut header)?;
-    check_architecture(&header)?;
-    super::verify_version(&app.join(EXE), version)
+    check_architecture(&header)
 }
 
 fn check_architecture(header: &[u8; 16]) -> Result<()> {
@@ -216,8 +240,8 @@ fn installed() -> Result<PathBuf> {
 
 pub(super) fn system_package() -> Result<bool> {
     let app = installed()?;
-    // Keep the team-matching updater for developer-signed copies.
-    Ok(app.metadata()?.uid() == 0 && signature(&app, false)?.team == "not set")
+    verified_hash(&app, false)?;
+    Ok(app.metadata()?.uid() == 0)
 }
 
 fn directory(app: &Path, name: &str) -> Result<PathBuf> {
@@ -243,7 +267,7 @@ fn directory(app: &Path, name: &str) -> Result<PathBuf> {
     Ok(work)
 }
 
-pub(super) fn install(asset: &Path, version: &str) -> Result<()> {
+pub(super) fn install(asset: &Path, version: &str, sha256: &str) -> Result<()> {
     let app = installed()?;
     let name = asset
         .parent()
@@ -266,12 +290,12 @@ pub(super) fn install(asset: &Path, version: &str) -> Result<()> {
         "应用包不可写，请手动更新"
     );
     fs::set_permissions(&work, fs::Permissions::from_mode(0o700))?;
-    let old = signature(&app, false)?;
+    let old_hash = verified_hash(&app, false)?;
     let candidate = work.join(APP);
-    unpack(asset, &candidate)?;
-    let new = signature(&candidate, true)?;
-    ensure!(new.team == old.team, "更新包的签名团队与已安装的应用不同");
+    unpack(asset, &candidate, sha256)?;
+    let new_hash = verified_hash(&candidate, true)?;
     check_package(&candidate, version)?;
+    super::verify_version(&candidate.join(EXE), version)?;
 
     // No target path comes from argv, a shared file, or an environment
     // variable. The parent stays alive until the exact child acknowledges.
@@ -285,7 +309,7 @@ pub(super) fn install(asset: &Path, version: &str) -> Result<()> {
         .spawn()
         .context("无法启动安装助手")?;
     let ready = (|| -> Result<()> {
-        write!(channel, "{name}\n{}", new.hash)?;
+        write!(channel, "{name}\n{old_hash}\n{new_hash}")?;
         channel.shutdown(Shutdown::Write)?;
         let mut ack = [0];
         channel.read_exact(&mut ack)?;
@@ -309,23 +333,64 @@ fn swap(app: &Path, staged: &Path) -> Result<()> {
     Ok(())
 }
 
-fn launch(app: &Path) -> Result<()> {
-    // Direct launch inherits the original profile environment. Launch
-    // Services could instead pick another installation with this bundle ID.
-    let mut child = Command::new(app.join(EXE))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()?;
-    for _ in 0..30 {
-        sleep(Duration::from_millis(100));
-        ensure!(child.try_wait()?.is_none(), "Xoop 启动后意外退出");
-    }
-    Ok(())
+enum Launch {
+    Running,
+    // A pending Launch Services request cannot be cancelled. Swapping the
+    // executable again could put a live process on the wrong Contents.
+    Unconfirmed,
 }
 
-fn replace(app: &Path, work: &Path, hash: &str, work_ino: u64) -> Result<()> {
+fn launch(app: &Path) -> Result<Launch> {
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
+    use objc2_foundation::{NSError, NSURL};
+    use std::sync::mpsc;
+
+    // The helper is still executing the old image after the swap. Have
+    // Launch Services start an independent app at this exact bundle URL.
+    let (tx, rx) = mpsc::channel();
+    objc2::rc::autoreleasepool(|_| -> Result<()> {
+        let url = NSURL::from_directory_path(app).context("无法定位更新后的应用")?;
+        let config = NSWorkspaceOpenConfiguration::configuration();
+        config.setCreatesNewApplicationInstance(true);
+        config.setPromptsUserIfNeeded(false);
+        let done =
+            block2::RcBlock::new(move |running: *mut NSRunningApplication, _: *mut NSError| {
+                // SAFETY: AppKit keeps the nullable result alive during this callback.
+                let pid = unsafe { running.as_ref() }.map(|app| app.processIdentifier());
+                let _ = tx.send(pid);
+            });
+        NSWorkspace::sharedWorkspace().openApplicationAtURL_configuration_completionHandler(
+            &url,
+            &config,
+            Some(&done),
+        );
+        Ok(())
+    })?;
+    // AppKit delivers completion on a concurrent queue, even in this
+    // short-lived helper without an application event loop.
+    let Ok(result) = rx.recv_timeout(TIMEOUT) else {
+        return Ok(Launch::Unconfirmed);
+    };
+    let pid = result.context("无法重新启动 Xoop")?;
+    ensure!(
+        pid > 0 && pid != std::process::id() as libc::pid_t,
+        "启动进程无效"
+    );
+    let expected = app.join(EXE);
+    for _ in 0..30 {
+        sleep(Duration::from_millis(100));
+        match executable_path(pid) {
+            Ok(path) if path == expected => {}
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
+                anyhow::bail!("Xoop 启动后意外退出")
+            }
+            _ => return Ok(Launch::Unconfirmed),
+        }
+    }
+    Ok(Launch::Running)
+}
+
+fn replace(app: &Path, work: &Path, old_hash: &str, new_hash: &str, work_ino: u64) -> Result<()> {
     let staged = work.join(APP);
     let cleanup = || -> Result<()> {
         ensure!(work.symlink_metadata()?.ino() == work_ino, "更新目录已变化");
@@ -338,27 +403,48 @@ fn replace(app: &Path, work: &Path, hash: &str, work_ino: u64) -> Result<()> {
         ensure!(
             staged.symlink_metadata()?.is_dir()
                 && staged.join("Contents").symlink_metadata()?.is_dir()
-                && signature(&staged, true)?.hash == hash,
+                && verified_hash(&staged, true)? == new_hash
+                && verified_hash(app, false)? == old_hash,
             "待安装文件已变化"
         );
         swap(app, &staged)
     })();
     if update.is_ok() {
-        let restarted = (|| -> Result<()> {
-            ensure!(signature(app, false)?.hash == hash, "安装后的签名不匹配");
+        let restarted = (|| -> Result<Launch> {
+            ensure!(verified_hash(app, false)? == new_hash, "安装后的签名不匹配");
             launch(app)
         })();
-        if restarted.is_ok() {
-            return cleanup();
+        match restarted {
+            Ok(Launch::Running) => return cleanup(),
+            Ok(Launch::Unconfirmed) => {
+                anyhow::bail!("无法确认新版启动状态，旧版本保留在更新目录中")
+            }
+            Err(_) => {}
         }
         // Keep the previous Contents intact in the staging area if recovery
         // itself fails. Never delete the only usable copy.
         swap(app, &staged).context("回滚失败，旧版本保留在更新目录中")?;
     }
-    launch(app).context("无法重新启动旧版本")?;
+    ensure!(verified_hash(app, false)? == old_hash, "安装后的签名不匹配");
+    ensure!(
+        matches!(launch(app)?, Launch::Running),
+        "无法确认旧版本启动状态"
+    );
     cleanup()?;
     update?;
     anyhow::bail!("新版本未正常启动，已回滚")
+}
+
+fn executable_path(pid: libc::pid_t) -> io::Result<PathBuf> {
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: The buffer is writable up to PROC_PIDPATHINFO_MAXSIZE.
+    let length = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    if length <= 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(
+        &path[..length as usize],
+    )))
 }
 
 pub(crate) fn installer_helper() -> Result<bool> {
@@ -367,18 +453,14 @@ pub(crate) fn installer_helper() -> Result<bool> {
     }
     let app = installed()?;
     let parent = unsafe { libc::getppid() };
-    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: The buffer is writable up to PROC_PIDPATHINFO_MAXSIZE.
-    let length = unsafe { libc::proc_pidpath(parent, path.as_mut_ptr().cast(), path.len() as u32) };
-    ensure!(
-        length > 0 && &path[..length as usize] == app.join(EXE).as_os_str().as_bytes(),
-        "仅允许同一 Xoop 实例发起更新"
-    );
+    let executable = executable_path(parent).context("仅允许同一 Xoop 实例发起更新")?;
+    ensure!(executable == app.join(EXE), "仅允许同一 Xoop 实例发起更新");
     let mut channel = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
     channel.set_read_timeout(Some(TIMEOUT))?;
     let mut request = String::new();
     (&mut channel).take(512).read_to_string(&mut request)?;
-    let (name, hash) = request.split_once('\n').context("安装助手握手数据无效")?;
+    let (name, hashes) = request.split_once('\n').context("安装助手握手数据无效")?;
+    let (old_hash, new_hash) = hashes.split_once('\n').context("安装助手握手数据无效")?;
     let work = directory(&app, name)?;
     let work_ino = work.metadata()?.ino();
     let original = app.join("Contents").symlink_metadata()?;
@@ -394,13 +476,71 @@ pub(crate) fn installer_helper() -> Result<bool> {
             && app.join("Contents").symlink_metadata()?.ino() == original.ino(),
         "安装路径已变化"
     );
-    replace(&app, &work, hash, work_ino)?;
+    replace(&app, &work, old_hash, new_hash, work_ino)?;
     Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_checks_the_actual_executable_and_detects_exit() -> Result<()> {
+        assert_eq!(
+            executable_path(std::process::id() as libc::pid_t)?,
+            std::env::current_exe()?.canonicalize()?
+        );
+        let mut child = Command::new("/usr/bin/true").spawn()?;
+        let pid = child.id() as libc::pid_t;
+        child.wait()?;
+        assert_eq!(
+            executable_path(pid).unwrap_err().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn requires_exact_release_identity() -> Result<()> {
+        let requirement = release_requirement()?;
+        let line = format!("designated => {requirement}\n");
+        check_designated_requirement(line.as_bytes(), &requirement)?;
+        for invalid in [
+            format!("designated => identifier \"{APP_ID}\""),
+            line.replace(APP_ID, "another.app"),
+            line.replace(RELEASE_LEAF.trim(), "wrong"),
+            format!("# {line}"),
+            format!("{line}designated => true"),
+            format!("{} or true", line.trim_end()),
+        ] {
+            assert!(check_designated_requirement(invalid.as_bytes(), &requirement).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn zip_must_still_match_the_release_before_staging() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join(asset_name()?);
+        let app = dir.path().join(APP);
+        let mut zip = zip::ZipWriter::new(File::create(&archive)?);
+        for (name, _) in FILES {
+            zip.start_file(
+                format!("{APP}/{name}"),
+                zip::write::SimpleFileOptions::default(),
+            )?;
+            zip.write_all(name.as_bytes())?;
+        }
+        zip.finish()?;
+        assert!(unpack(&archive, &app, &"0".repeat(64)).is_err());
+        assert!(!app.exists());
+        let digest = hex::encode(Sha256::digest(fs::read(&archive)?));
+        unpack(&archive, &app, &digest)?;
+        for (name, _) in FILES {
+            assert_eq!(fs::read_to_string(app.join(name))?, name);
+        }
+        Ok(())
+    }
 
     #[test]
     fn macos_zip_and_mach_o_headers_match_the_running_architecture() {

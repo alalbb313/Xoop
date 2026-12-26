@@ -32,7 +32,7 @@ use status::login_item;
 
 // Keep the signed macOS application identity used by previous installations.
 #[cfg(target_os = "macos")]
-const APP_ID: &str = "app.loop.gpui";
+pub(crate) const APP_ID: &str = "app.loop.gpui";
 #[cfg(not(target_os = "macos"))]
 const APP_ID: &str = "app.xoop.gpui";
 

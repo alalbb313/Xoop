@@ -5,21 +5,11 @@ cd "$(dirname "$0")/.."
 . ./.local-env
 host_arch=$(uname -m)
 arch=${XOOP_MACOS_ARCH:-$host_arch}
-# Pin the local certificate across rebuilds without storing keys in the project.
-# A missing or invalid requested identity must fail, never silently sign ad hoc.
-identity_file="$PWD/.local/macos-signing-identity"
-if [ "${XOOP_CODESIGN_IDENTITY+x}" = x ]; then
-    identity=${XOOP_CODESIGN_IDENTITY:?请指定签名证书，或用 - 显式选择临时签名}
-elif [ "${GITHUB_ACTIONS:-}" != true ] && { [ -e "$identity_file" ] || [ -L "$identity_file" ]; }; then
-    [ -f "$identity_file" ] || { echo "无效的签名配置文件 $identity_file" >&2; exit 2; }
-    identity=$(cat "$identity_file")
-    if [ "${#identity}" -ne 40 ] || ! printf '%s' "$identity" | grep -Eq '^[[:xdigit:]]{40}$'; then
-        echo "$identity_file 需要一行 40 位的证书 SHA-1 指纹" >&2
-        exit 2
-    fi
-else
-    identity=-
-fi
+case "${1:-}" in
+    --ci-stage) test "${GITHUB_ACTIONS:-}" = true ;;
+    ""|--archive-only|--stage-only|--adhoc-test) ;;
+    *) echo "Unknown packaging option: $1" >&2; exit 2 ;;
+esac
 # Keep local user and checkout paths out of Rust panic messages in release builds.
 if [ -z "${RUSTFLAGS:-}" ] && [ -z "${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
     export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$PWD=."
@@ -41,6 +31,9 @@ build_xoop_slice() {
 }
 # Only sign a fresh bundle. A previously launched instance can carry the
 # user's macOS custom icon in FinderInfo and Icon\r outside its Contents.
+# PKG installs the payload as root. The console user must be able to read
+# resources and execute Xoop even when the builder has a private umask.
+umask 022
 work=$(mktemp -d "$PWD/.local/package.XXXXXXXX")
 app="$work/Xoop.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$PWD/dist"
@@ -58,6 +51,8 @@ else
     build_xoop_slice "$arch"
     cp "$bin" "$exe"
 fi
+chmod 755 "$exe"
+chmod 644 "$app"/Contents/Resources/*
 version=$(awk -F '"' '/^version = /{print $2;exit}' Cargo.toml)
 test -n "$version"
 test "$version" = "${XOOP_VERSION:-$version}"
@@ -109,33 +104,26 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
-if [ "$identity" = - ]; then
-    codesign --force --sign - --timestamp=none "$app"
-else
-    # Only the certificate signer needs access to the user's login keychain.
-    env -u CFFIXED_USER_HOME -u HOME /usr/bin/codesign --force --sign "$identity" --timestamp=none "$app"
+# CI signs in a separate step, with no build scripts or app tests in that step.
+if [ "${1:-}" = --ci-stage ]; then
+    printf 'XOOP_MACOS_STAGE=%s\nXOOP_MACOS_ARCH=%s\n' "$work" "$arch" >> "$GITHUB_ENV"
+    exit 0
 fi
-codesign --verify --strict --all-architectures "$app"
+if [ "${1:-}" = --adhoc-test ]; then
+    # For contributors without release credentials. Never write to dist.
+    codesign --force --sign - --timestamp=none "$app"
+    codesign --verify --strict --all-architectures "$app"
+    echo "$app"
+    exit 0
+fi
+python3 -B scripts/sign-macos.py "$app"
 if [ "${1:-}" = --stage-only ]; then
     echo "$app"
     exit 0
 fi
 if [ "${1:-}" = --archive-only ] || { [ "$arch" != "$host_arch" ] && [ "$arch" != universal ]; }; then
     trap 'rm -rf "$work"' EXIT
-    # Archive the signed bundle before Finder adds the local user's custom icon.
-    archive="Xoop-macos-$arch.zip"
-    ditto -c -k --norsrc --keepParent "$app" "$work/$archive"
-    # Keep the original ZIP layout for existing in-app updaters.
-    installer="Xoop-macos-$arch.pkg"
-    image="Xoop-macos-$arch.dmg"
-    sh scripts/package-macos-installer.sh "$work" "$arch" "$version"
-    sh scripts/package-macos-dmg.sh "$work" "$arch" "$version"
-    mv "$work/$installer" "$PWD/dist/$installer"
-    mv "$work/$image" "$PWD/dist/$image"
-    mv "$work/$archive" "$PWD/dist/$archive"
-    echo "$PWD/dist/$installer"
-    echo "$PWD/dist/$image"
-    echo "$PWD/dist/$archive"
+    sh scripts/archive-macos.sh "$work" "$arch" "$version"
     exit 0
 fi
 # Keep existing custom icon metadata when updating the local app.

@@ -181,7 +181,7 @@ impl Settings {
                 tr("发现新版本 {}").replace("{}", &r.version.to_string()),
                 if self.demo {
                     tr("请正常启动 Xoop 后安装更新。").into()
-                } else if r.system_package() {
+                } else if r.system_package() && !cfg!(target_os = "macos") {
                     format!(
                         "{:.1} MB · {}",
                         r.size as f64 / 1048576.,
@@ -206,7 +206,7 @@ impl Settings {
             }
             Installing { system } => (
                 tr("正在验证并安装…").into(),
-                if *system {
+                if *system && !cfg!(target_os = "macos") {
                     tr("请在系统安装器中完成更新，然后重新打开 Xoop。")
                 } else {
                     tr("完成后 Xoop 将自动重新启动。")

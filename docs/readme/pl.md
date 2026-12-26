@@ -30,7 +30,7 @@ Interfejs używa języka systemu. W sekcji <strong>Zachowanie → Ogólne → J�
 
 Jeśli wybierzesz obraz DMG, przeciągnij Xoop do folderu Aplikacje i uruchom go z tego folderu.
 
-W systemie macOS przyznaj Xoop dostęp w sekcji Dostępność. Aplikację podpisano ad hoc i nie poddano notaryzacji.
+W systemie macOS przyznaj Xoop dostęp w sekcji Dostępność. Wersje po 0.0.13 będą podpisywane tym samym certyfikatem z podpisem własnym. Aplikacja Xoop nie została poddana notaryzacji przez Apple.
 
 W systemie Linux wymagany jest X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 

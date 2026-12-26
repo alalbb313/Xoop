@@ -30,7 +30,7 @@ L’interface reprend la langue du système. Choisissez parmi 19 langues dans <s
 
 Si vous choisissez le DMG, faites glisser Xoop dans Applications, puis ouvrez-le depuis ce dossier.
 
-Sur macOS, accordez à Xoop l’autorisation d’accessibilité. L’app porte une signature ad hoc et n’est pas notariée.
+Sur macOS, accordez à Xoop l’autorisation d’accessibilité. Les versions postérieures à la 0.0.13 seront signées avec le même certificat autosigné. Apple n’a pas notarié Xoop.
 
 Linux nécessite X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 

@@ -35,6 +35,7 @@ target=$2
 candidate=$3
 backup=$4
 stage=$5
+expected=$6
 cleanup() {
     /bin/rm -f -- "$candidate" "$backup"
     /bin/rmdir -- "$stage"
@@ -54,6 +55,7 @@ done
 # If another updater won the race, do not overwrite or launch it again.
 if [ ! "$target" -ef "$backup" ]; then cleanup; exit 1; fi
 if [ ! -f "$candidate" ] || [ -L "$candidate" ] ||
+   [ "$(/usr/bin/sha256sum < "$candidate")" != "$expected  -" ] ||
    ! /bin/mv -fT -- "$candidate" "$target"; then
     cleanup
     exec "$target"
@@ -72,7 +74,7 @@ cleanup
 exec "$target"
 "#;
 
-pub(super) fn install(asset: &Path, version: &str) -> Result<()> {
+pub(super) fn install(asset: &Path, version: &str, sha256: &str) -> Result<()> {
     let target = std::env::current_exe()?;
     let asset = std::path::absolute(asset)?;
     let stage = asset.parent().context("缺少更新暂存目录")?;
@@ -93,13 +95,20 @@ pub(super) fn install(asset: &Path, version: &str) -> Result<()> {
         "程序已被替换，或更新文件不在独立的同盘目录中"
     );
     fs::set_permissions(stage, fs::Permissions::from_mode(0o700))?;
-    for tool in ["/bin/mv", "/bin/rm", "/bin/rmdir", "/bin/sleep"] {
+    for tool in [
+        "/bin/mv",
+        "/bin/rm",
+        "/bin/rmdir",
+        "/bin/sleep",
+        "/usr/bin/sha256sum",
+    ] {
         ensure!(
             Path::new(tool).is_file(),
             crate::i18n::tr("更新需要系统工具 {tool}").replace("{tool}", tool)
         );
     }
     let file = File::open(&asset)?;
+    super::release::verify_file(&file, sha256)?;
     check_elf(&file)?;
     // Preserve ordinary permissions without copying setuid or setgid bits.
     file.set_permissions(fs::Permissions::from_mode(old.mode() & 0o777))?;
@@ -118,6 +127,7 @@ pub(super) fn install(asset: &Path, version: &str) -> Result<()> {
         .arg(&asset)
         .arg(&backup)
         .arg(stage)
+        .arg(sha256)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

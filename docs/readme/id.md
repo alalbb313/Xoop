@@ -30,7 +30,7 @@ Bahasa antarmuka mengikuti sistem. Pilih salah satu dari 19 bahasa di <strong>Pe
 
 Jika memilih DMG, seret Xoop ke folder Aplikasi, lalu buka Xoop dari folder tersebut.
 
-Di macOS, izinkan Xoop mengakses fitur Aksesibilitas. Aplikasi menggunakan tanda tangan ad hoc dan belum dinotarisasi oleh Apple.
+Di macOS, izinkan Xoop mengakses fitur Aksesibilitas. Versi setelah 0.0.13 akan menggunakan sertifikat yang sama, yang ditandatangani sendiri oleh penerbit. Xoop belum dinotarisasi oleh Apple.
 
 Linux memerlukan X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 

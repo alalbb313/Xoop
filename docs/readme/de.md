@@ -30,7 +30,7 @@ Die Oberfläche übernimmt die Systemsprache. Unter <strong>Verhalten → Allgem
 
 Wenn du die DMG-Datei verwendest, ziehe Xoop in den Ordner „Programme“ und öffne es dort.
 
-Erlaube Xoop unter macOS den Zugriff auf die Bedienungshilfen. Die App hat eine Ad-hoc-Signatur und ist nicht notarisiert.
+Erlaube Xoop unter macOS den Zugriff auf die Bedienungshilfen. Versionen nach 0.0.13 werden mit demselben selbstsignierten Zertifikat signiert. Apple hat Xoop nicht notarisiert.
 
 Linux erfordert X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 
