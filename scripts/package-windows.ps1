@@ -57,8 +57,12 @@ if ($env:CARGO_TARGET_DIR -and $env:BUILD_TARGET) {
 }
 & $compiler @options (Join-Path $PSScriptRoot 'xoop-windows.iss')
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
-if ([Diagnostics.FileVersionInfo]::GetVersionInfo($setup).ProductVersion -ne $Version) {
-    throw "Unexpected installer version in $setup"
+# Inno Setup writes its strings into fixed-width, space-padded resources.
+# Check the displayed version and the numeric product version independently.
+$info = [Diagnostics.FileVersionInfo]::GetVersionInfo($setup)
+$numeric = ($info.ProductMajorPart, $info.ProductMinorPart, $info.ProductBuildPart, $info.ProductPrivatePart) -join '.'
+if ($info.ProductVersion.TrimEnd() -ne $Version -or $numeric -ne "$Version.0") {
+    throw "Expected installer version $Version, found '$($info.ProductVersion)' ($numeric) in $setup"
 }
 
 # Only disposable GitHub-hosted runners may exercise Start menu and uninstall registration.
