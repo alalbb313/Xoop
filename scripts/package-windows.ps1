@@ -50,31 +50,27 @@ $compiler = @(
 if (-not $compiler) { throw 'Inno Setup 6.3 or newer is required to build the installer.' }
 
 $options = @('/Qp', "/DXoopVersion=$Version", "/DXoopArch=$Arch")
-$compilerInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($compiler)
-$inno = [Version]::new($compilerInfo.FileMajorPart, $compilerInfo.FileMinorPart, $compilerInfo.FileBuildPart)
-if ($inno -lt [Version]'6.3.0') { throw "Inno Setup $inno is too old. Use 6.3 or newer." }
-if ($inno -lt [Version]'6.5.2') {
-    # Older Inno releases only accept BMPs. Match their white modern page
-    # when flattening the transparent application icon.
-    Add-Type -AssemblyName System.Drawing
-    $bmpDir = Join-Path $root "target\installer-$Arch"
-    [void][IO.Directory]::CreateDirectory($bmpDir)
-    foreach ($asset in 'windows\installer\Panel', 'icons\Classic') {
-        $image = [Drawing.Image]::FromFile((Join-Path $root "assets\$asset.png"))
+# Let ISPP choose the format from the compiler version. Stage the two
+# fallback bitmaps for older compilers outside the distributable folder.
+Add-Type -AssemblyName System.Drawing
+$bmpDir = Join-Path $root "target\installer-$Arch"
+[void][IO.Directory]::CreateDirectory($bmpDir)
+foreach ($asset in 'windows\installer\Panel', 'icons\Classic') {
+    $image = [Drawing.Image]::FromFile((Join-Path $root "assets\$asset.png"))
+    try {
+        $bitmap = [Drawing.Bitmap]::new($image.Width, $image.Height, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
         try {
-            $bitmap = [Drawing.Bitmap]::new($image.Width, $image.Height, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
+            $canvas = [Drawing.Graphics]::FromImage($bitmap)
             try {
-                $canvas = [Drawing.Graphics]::FromImage($bitmap)
-                try {
-                    $canvas.Clear([Drawing.Color]::White)
-                    $canvas.DrawImageUnscaled($image, 0, 0)
-                } finally { $canvas.Dispose() }
-                $bitmap.Save((Join-Path $bmpDir "$(Split-Path $asset -Leaf).bmp"), [Drawing.Imaging.ImageFormat]::Bmp)
-            } finally { $bitmap.Dispose() }
-        } finally { $image.Dispose() }
-    }
-    $options += "/DXoopBmpDir=$bmpDir"
+                $canvas.Clear([Drawing.Color]::White)
+                $canvas.DrawImageUnscaled($image, 0, 0)
+            } finally { $canvas.Dispose() }
+            $bitmap.Save((Join-Path $bmpDir "$(Split-Path $asset -Leaf).bmp"), [Drawing.Imaging.ImageFormat]::Bmp)
+        } finally { $bitmap.Dispose() }
+    } finally { $image.Dispose() }
 }
+$options += "/DXoopBmpDir=$bmpDir"
+
 # Use the same multi-resolution resource as Xoop.exe, including for native
 # builds that do not set a target triple. Inno also uses it for Uninstall.
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }

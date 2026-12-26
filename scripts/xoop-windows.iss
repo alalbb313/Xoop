@@ -1,4 +1,8 @@
 ; The installer and portable ZIP carry the same GUI executable.
+; VER comes from the compiler engine. The ISCC.exe launcher may report 0.0.0.
+#if VER < EncodeVer(6, 3, 0)
+  #error Xoop requires Inno Setup 6.3 or newer.
+#endif
 #define XoopPanel "..\assets\windows\installer\Panel.png"
 #define XoopMark "..\assets\icons\Classic.png"
 
