@@ -40,8 +40,15 @@ fn main() -> Result<()> {
     platform::init_dpi();
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
+    #[cfg(target_os = "macos")]
+    if args.is_empty() && app::dmg::prompt_if_installer() {
+        return Ok(());
+    }
     #[cfg(windows)]
-    if !matches!(args.as_slice(), [] | ["--demo" | "--preview" | "--login"]) {
+    if !matches!(
+        args.as_slice(),
+        [] | ["--demo" | "--preview" | "--login" | update::CHECK_UPDATES_ARG]
+    ) {
         use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
         // CLI only. AttachConsole never creates a console and keeps redirected
@@ -102,6 +109,8 @@ fn main() -> Result<()> {
             println!("窗口接口可用");
         }
         [] => app::launch(Config::load()?, app::Launch::Normal),
+        #[cfg(windows)]
+        [update::CHECK_UPDATES_ARG] => app::launch(Config::load()?, app::Launch::CheckUpdates),
         ["--demo"] => app::launch(Config::load()?, app::Launch::Demo),
         #[cfg(not(target_os = "macos"))]
         ["--login"] => app::launch(Config::load()?, app::Launch::Login),

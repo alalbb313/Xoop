@@ -28,6 +28,8 @@ Interfejs używa języka systemu. W sekcji <strong>Zachowanie → Ogólne → J�
 <details>
 <summary>macOS · Linux</summary>
 
+Jeśli wybierzesz obraz DMG, przeciągnij Xoop do folderu Aplikacje i uruchom go z tego folderu.
+
 W systemie macOS przyznaj Xoop dostęp w sekcji Dostępność. Aplikację podpisano ad hoc i nie poddano notaryzacji.
 
 W systemie Linux wymagany jest X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`

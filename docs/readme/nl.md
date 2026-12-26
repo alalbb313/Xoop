@@ -28,6 +28,8 @@ De interface volgt je systeemtaal. Via <strong>Gedrag → Algemeen → Taal</str
 <details>
 <summary>macOS · Linux</summary>
 
+Gebruik je het DMG-bestand? Sleep Xoop naar de map Apps en open het vanuit die map.
+
 Geef Xoop in macOS toegang via Toegankelijkheid. De app is ad hoc ondertekend en niet genotariseerd.
 
 Linux vereist X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`

@@ -10,7 +10,16 @@ Xoop 是 [Loop](https://github.com/mrkai77/Loop) 的非官方跨平台移植版�
 
 [下载最新正式版](https://github.com/alalbb313/Xoop/releases/latest) · [构建记录](https://github.com/alalbb313/Xoop/actions/workflows/check.yml) · [提交问题](https://github.com/alalbb313/Xoop/issues/new)
 
-在「关于本机」查看芯片，Apple Silicon 下载 arm64 的 PKG，Intel 下载 x86_64 的 PKG。安装器将 Xoop.app 放入「应用程序」。PKG 未签名，应用使用临时签名，未经 Apple 公证。Windows 和 Linux 都提供 ARM64、x64 和 x86。Windows 运行安装程序或将便携 ZIP 解压到可写目录。Debian 和 Ubuntu 用户选择 DEB，例如在 x64 上运行 `sudo apt install ./xoop-linux-x86_64.deb`。
+在 Mac 的「关于本机」查看芯片。Apple 芯片选 `arm64`，Intel 选 `x86_64`。两种安装方式任选其一。
+
+- **PKG**　运行安装器，把 Xoop 安装到「应用程序」。使用 v0.0.12 时，安装后请自行打开 Xoop。新版安装器会尝试为当前桌面用户启动应用。
+- **DMG**　从 v0.0.12 之后的版本开始提供。打开磁盘映像，把 Xoop 拖到「应用程序」文件夹。复制完成后推出磁盘映像，从「应用程序」打开 Xoop。
+
+PKG 未签名。两种方式安装的应用均使用临时签名，未经 Apple 公证。
+
+Windows 和 Linux 都提供 ARM64、x64 和 x86。Windows 运行安装程序或将便携 ZIP 解压到可写目录。Debian 和 Ubuntu 用户选择 DEB，例如在 x64 上运行 `sudo apt install ./xoop-linux-x86_64.deb`。
+
+卸载时会保留设置和个人文件。Mac 用户可以退出 Xoop，将「应用程序」中的 Xoop 移入废纸篓。带有「关于 → 卸载 Xoop」的版本可以帮你在访达中选中应用，最后按 ⌘ Delete 确认移入废纸篓。Windows 安装版可在「设置 → 应用 → 已安装的应用」中卸载。便携版退出后只删除 `Xoop.exe`，保留旁边的 `.loop-data` 文件夹。
 
 | 系统 | 本地构建 | 默认触发键 | 运行条件 |
 | --- | --- | --- | --- |
@@ -20,7 +29,7 @@ Xoop 是 [Loop](https://github.com/mrkai77/Loop) 的非官方跨平台移植版�
 
 第一枚 Classic 默认可用，White 位于第六格，完成 400 次操作后解锁。全部 12 枚额外图标按原版的 25、50、100、200、400、500、1000、1500、2000、2500、3000、5000 次门槛依次解锁。用触发键、中键或触控板完成一次有效的轮盘操作计一次，取消、预览、切换焦点、拖动吸附和命令行操作都不计数。Xoop 从 `.loop-data` 读取自己的图标、进度和快捷键。导入原版偏好时保留本机 Xoop 的图标及次数。
 
-macOS 上，刚解压、尚未打开的 Xoop.app 在桌面和访达中显示灰底 White。启动后，访达和程序坞跟随 Xoop 的图标设置。新用户默认使用第一格的蓝底 Classic，已有用户沿用自己的选择。同步访达图标需要应用包可写。发行包的外观不影响图标解锁进度。
+macOS 上，首次打开前的 Xoop.app 在桌面和访达中显示灰底 White。启动后，访达和程序坞跟随 Xoop 的图标设置。新用户默认使用第一格的蓝底 Classic，已有用户沿用自己的选择。同步访达图标需要应用包可写。发行包的外观不影响图标解锁进度。
 
 Windows 的可执行文件和 Linux 桌面入口使用 Classic。两个平台的窗口和任务栏图标跟随所选的程序坞图标。系统托盘独立使用 macOS 菜单栏的单色图标，切换应用图标不会更改托盘图形。Linux 托盘需要桌面支持 StatusNotifierItem 或 AppIndicator。Linux 的 DEB 包包含命令、桌面入口和图标。
 
@@ -82,10 +91,10 @@ macOS 菜单栏图标和 Windows 托盘图标的右键菜单会根据当前语�
 
 正式发布时，将 Cargo.toml 与 Cargo.lock 的包版本同步到待发布版本，macOS 的 CFBundleVersion 由版本号生成，将英文更新说明写入 `docs/releases/版本号.md`。GitHub Actions 会添加英文简介、下载表和安装提示，并检查更新说明是否残留中文。提交后推送同名的 `v主版本.次版本.修订号` 标签。全部构建成功后生成 SHA256SUMS，并自动创建[正式发布版](https://github.com/alalbb313/Xoop/releases)。
 
-| 平台 | 首选安装包 | 便携 ZIP |
+| 平台 | 安装包 | 磁盘映像或便携包 |
 | --- | --- | --- |
-| macOS Apple Silicon | `Xoop-macos-arm64.pkg` | — |
-| macOS Intel | `Xoop-macos-x86_64.pkg` | — |
+| macOS Apple Silicon | `Xoop-macos-arm64.pkg` | `Xoop-macos-arm64.dmg` |
+| macOS Intel | `Xoop-macos-x86_64.pkg` | `Xoop-macos-x86_64.dmg` |
 | Windows x64 | `xoop-windows-x86_64-setup.exe` | `xoop-windows-x86_64-portable.zip` |
 | Windows ARM64 | `xoop-windows-arm64-setup.exe` | `xoop-windows-arm64-portable.zip` |
 | Windows x86 | `xoop-windows-x86-setup.exe` | `xoop-windows-x86-portable.zip` |
@@ -93,7 +102,7 @@ macOS 菜单栏图标和 Windows 托盘图标的右键菜单会根据当前语�
 | Linux ARM64 | `xoop-linux-arm64.deb` | — |
 | Linux x86 | `xoop-linux-x86.deb` | — |
 
-旧版应用内更新仍会使用 macOS 的 ZIP、Windows 的单个 EXE 和 Linux 的单个可执行文件。使用 PKG 或 DEB 安装的 Xoop 在更新时校验下载内容，再由系统安装器接手。完成安装后重新打开 Xoop。
+从 DMG 拖入「应用程序」的用户副本通常通过 ZIP 更新。Windows 和 Linux 的便携版通过单个可执行文件更新。使用 PKG 或 DEB 安装的 Xoop 在更新时校验下载内容，再由系统安装器接手。安装完成后，如 Xoop 未自动启动，请重新打开它。
 
 「发送反馈」打开 [Xoop 的新建 Issue 页面](https://github.com/alalbb313/Xoop/issues/new)。「关于」页的「捐赠」打开 [Xoop 仓库主页](https://github.com/alalbb313/Xoop)。「致谢」只列出原版 [Loop](https://github.com/mrkai77/Loop)。
 
@@ -188,7 +197,9 @@ cargo build --locked --release
 
 Windows x64 的本地构建和 CI 共用 `scripts/windows-flags.sh`。`.local-env` 已加载它。若交叉编译时单独设置了 `CARGO_HOME`，请在设置后执行 `source scripts/windows-flags.sh`。脚本缩短程序中记录的依赖源码路径，保留包名、版本和文件名。路径含空白字符时跳过映射。
 
-macOS 运行 `./scripts/package-macos.sh` 生成本机架构的 `dist/Xoop.app`。安装两个架构的 Rust 目标后，可运行 `XOOP_MACOS_ARCH=universal ./scripts/package-macos.sh` 生成同时支持 Apple Silicon 和 Intel 的应用。指定 `--archive-only` 或单独交叉构建非本机架构时生成 ZIP 包。
+macOS 运行 `./scripts/package-macos.sh` 生成本机架构的 `dist/Xoop.app`。安装两个架构的 Rust 目标后，可运行 `XOOP_MACOS_ARCH=universal ./scripts/package-macos.sh` 生成同时支持 Apple Silicon 和 Intel 的应用。指定 `--archive-only` 或单独交叉构建非本机架构时，脚本会用同一份已签名应用生成 PKG 安装包、DMG 磁盘映像和应用内更新用的 ZIP，输出到 `dist/`。
+
+制作 DMG 需要 macOS 自带的磁盘映像工具、Xcode 命令行工具和带 pip 的 Python 3。打包脚本在项目临时目录下载并校验两项固定版本的 Finder 布局依赖，完成后清理。用户安装 Xoop 时无需 Python。
 
 本地开发时，可用 `security find-identity -v -p codesigning` 查看可用证书，将所选 Apple Development 证书的 40 位 SHA-1 指纹保存为 `.local/macos-signing-identity`。私钥保留在钥匙串。脚本会在每次本地打包时使用该证书，签名失败时停止。环境变量 `XOOP_CODESIGN_IDENTITY` 可覆盖本次选择。未配置证书时使用临时签名。GitHub Actions 忽略本地指纹文件。源码包不包含工具链和依赖缓存。参见 [CI](../.github/workflows/check.yml)、[验证记录](verification.md)和 [macOS 测试助手](../scripts/macos-probe/README.md)。
 

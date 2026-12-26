@@ -1239,11 +1239,21 @@ impl Settings {
                     .on_click(|_, _, cx| cx.open_url("https://github.com/mrkai77/Loop")),
                 ),
         );
-        column()
+        let content = column()
             .child(self.group().child(header))
             .child(updates)
             .child(community)
-            .child(self.section(tr("致谢"), credits))
+            .child(self.section(tr("致谢"), credits));
+        #[cfg(target_os = "macos")]
+        let content = content.when(!self.demo && running_installed_app(), |page| {
+            page.child(action_row().child(self.panel_button(
+                "uninstall-guide",
+                tr("卸载 Xoop"),
+                cx,
+                |s, _| s.open(Sheet::Uninstall),
+            )))
+        });
+        content
     }
 
     fn small_action(

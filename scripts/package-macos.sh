@@ -127,10 +127,14 @@ if [ "${1:-}" = --archive-only ] || { [ "$arch" != "$host_arch" ] && [ "$arch" !
     ditto -c -k --norsrc --keepParent "$app" "$work/$archive"
     # Keep the original ZIP layout for existing in-app updaters.
     installer="Xoop-macos-$arch.pkg"
+    image="Xoop-macos-$arch.dmg"
     sh scripts/package-macos-installer.sh "$work" "$arch" "$version"
+    sh scripts/package-macos-dmg.sh "$work" "$arch" "$version"
     mv "$work/$installer" "$PWD/dist/$installer"
+    mv "$work/$image" "$PWD/dist/$image"
     mv "$work/$archive" "$PWD/dist/$archive"
     echo "$PWD/dist/$installer"
+    echo "$PWD/dist/$image"
     echo "$PWD/dist/$archive"
     exit 0
 fi

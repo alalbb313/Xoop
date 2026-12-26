@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Default)]
 pub(super) struct Updater {
     state: State,
+    pub(super) waiting_for_editor: bool,
     // Dropping the sheet cancels its pending result. Download workers only
     // have a weak progress handle and cannot initiate an install by themselves.
     task: Option<Task<()>>,
@@ -32,12 +33,49 @@ impl Updater {
     }
 }
 
+#[test]
+fn menu_checks_wait_for_capture_and_preserve_unfinished_edits() {
+    use std::rc::Rc;
+
+    let owner = Settings::test_window(Config::default());
+    // Leave the executor unpolled so this test never contacts GitHub.
+    let executor = Rc::new(async_executor::LocalExecutor::new());
+    let mut cx = App::new(&owner, &executor);
+    cx.request_update_check();
+    cx.request_update_check();
+    assert!(!cx.take_update_check(true));
+    assert!(cx.take_update_check(false));
+    assert!(!cx.take_update_check(false));
+
+    let mut settings = owner.borrow_mut();
+    settings.open(Sheet::Custom);
+    settings.check_updates(&mut cx);
+    assert!(settings.ui.sheet == Some(Sheet::Custom));
+    assert!(settings.ui.updater.task.is_none());
+    assert!(settings.ui.updater.waiting_for_editor);
+    settings.close();
+    settings.resume_update_check(&mut cx);
+    assert!(!settings.ui.updater.waiting_for_editor);
+    assert!(settings.ui.sheet == Some(Sheet::Update));
+    assert!(settings.ui.updater.task.is_some());
+    settings.close();
+    assert!(settings.ui.updater.task.is_none());
+}
+
 impl Settings {
+    pub(super) fn resume_update_check(&mut self, cx: &mut Cx) {
+        if self.ui.updater.waiting_for_editor && self.ui.sheet.is_none() {
+            self.check_updates(cx);
+        }
+    }
+
     pub(in crate::app) fn check_updates(&mut self, cx: &mut Cx) {
         if self.ui.sheet.is_some_and(|s| s != Sheet::Update) {
-            // Leave any unfinished shortcut or gesture editor intact.
+            // Return to the unfinished editor first. Check once it closes.
+            self.ui.updater.waiting_for_editor = true;
             return;
         }
+        self.ui.updater.waiting_for_editor = false;
         if self.ui.sheet == Some(Sheet::Update)
             && matches!(
                 self.ui.updater.state,

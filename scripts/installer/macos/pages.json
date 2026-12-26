@@ -1,0 +1,249 @@
+{
+  "en": {
+    "welcome": [
+      "Arrange windows with the radial menu",
+      "By default, hold left Shift and left Command to open the menu. Point to a layout and release both keys.",
+      "Installation",
+      "Xoop installs in Applications. Updates keep your settings and shortcuts."
+    ],
+    "conclusion": [
+      "Allow Xoop to manage windows",
+      "Turn on Xoop in System Settings › Privacy & Security › Accessibility.",
+      "If Xoop doesn’t open automatically, open it from Applications."
+    ]
+  },
+  "zh-Hans": {
+    "welcome": [
+      "用环形菜单排列窗口",
+      "默认按住左 Shift + 左 Command 呼出菜单。移动指针选中布局，松开按键即可调整窗口。",
+      "安装位置",
+      "Xoop 将安装到「应用程序」。升级会保留设置和快捷键。"
+    ],
+    "conclusion": [
+      "允许 Xoop 控制窗口",
+      "在「系统设置」›「隐私与安全性」›「辅助功能」中允许 Xoop。",
+      "如果 Xoop 没有自动打开，请从「应用程序」启动。"
+    ]
+  },
+  "zh-Hant": {
+    "welcome": [
+      "用環形選單排列視窗",
+      "預設按住左側 Shift 和左側 Command 即可開啟環形選單。將指標移到想要的配置上，再放開按鍵。",
+      "安裝位置",
+      "Xoop 會安裝到「應用程式」。升級會保留設定和快速鍵。"
+    ],
+    "conclusion": [
+      "允許 Xoop 控制視窗",
+      "在「系統設定」›「隱私權與安全性」›「輔助使用」中允許 Xoop。",
+      "如果 Xoop 沒有自動打開，請從「應用程式」啟動。"
+    ]
+  },
+  "ar": {
+    "welcome": [
+      "ترتيب النوافذ بالقائمة الدائرية",
+      "افتراضيًا، اضغط مطولًا على مفتاحي Shift وCommand على اليسار لفتح القائمة. أشر إلى التخطيط المطلوب ثم اترك المفتاحين.",
+      "مكان التثبيت",
+      "سيُثبّت Xoop في مجلد التطبيقات. عند التحديث، تبقى إعداداتك واختصاراتك محفوظة."
+    ],
+    "conclusion": [
+      "السماح لتطبيق Xoop بإدارة النوافذ",
+      "فعّل Xoop في إعدادات النظام › الخصوصية والأمن › تسهيلات الاستخدام.",
+      "إذا لم يفتح Xoop تلقائيًا، فافتحه من مجلد التطبيقات."
+    ]
+  },
+  "de": {
+    "welcome": [
+      "Fenster mit dem Ringmenü anordnen",
+      "Halte standardmäßig die linke Umschalt- und die linke Befehlstaste gedrückt. Zeige im Menü auf das gewünschte Layout und lass beide Tasten los.",
+      "Installationsort",
+      "Xoop wird im Ordner „Programme“ installiert. Einstellungen und Kurzbefehle bleiben bei Updates erhalten."
+    ],
+    "conclusion": [
+      "Fenstersteuerung erlauben",
+      "Aktiviere Xoop unter „Systemeinstellungen“ › „Datenschutz & Sicherheit“ › „Bedienungshilfen“.",
+      "Falls Xoop nicht automatisch startet, öffne es im Ordner „Programme“."
+    ]
+  },
+  "es": {
+    "welcome": [
+      "Organiza ventanas con el menú radial",
+      "Por omisión, mantén pulsadas Mayúsculas y Comando del lado izquierdo. Apunta a una disposición en el menú y suelta ambas teclas.",
+      "Instalación",
+      "Xoop se instalará en Aplicaciones. Las actualizaciones conservarán tus ajustes y atajos."
+    ],
+    "conclusion": [
+      "Permite que Xoop gestione las ventanas",
+      "Activa Xoop en Ajustes del Sistema › Privacidad y seguridad › Accesibilidad.",
+      "Si Xoop no se abre automáticamente, ábrelo desde Aplicaciones."
+    ]
+  },
+  "fr": {
+    "welcome": [
+      "Organiser les fenêtres avec le menu radial",
+      "Par défaut, maintenez les touches Maj et Commande de gauche enfoncées. Pointez sur une disposition dans le menu, puis relâchez les touches.",
+      "Installation",
+      "Xoop sera installé dans Applications. Les mises à jour conservent vos réglages et raccourcis."
+    ],
+    "conclusion": [
+      "Autoriser Xoop à gérer les fenêtres",
+      "Activez Xoop dans Réglages Système › Confidentialité et sécurité › Accessibilité.",
+      "Si Xoop ne démarre pas automatiquement, ouvrez-le depuis Applications."
+    ]
+  },
+  "hi": {
+    "welcome": [
+      "गोल मेनू से विंडो व्यवस्थित करें",
+      "डिफ़ॉल्ट रूप से मेनू खोलने के लिए बाईं ओर की Shift और Command कुंजियाँ दबाकर रखें। पॉइंटर को मनचाहे लेआउट पर ले जाएँ और दोनों कुंजियाँ छोड़ दें।",
+      "इंस्टॉलेशन",
+      "Xoop को ऐप्लिकेशन फ़ोल्डर में इंस्टॉल किया जाएगा। अपडेट के बाद भी आपकी सेटिंग्ज़ और शॉर्टकट बने रहेंगे।"
+    ],
+    "conclusion": [
+      "Xoop को विंडो नियंत्रित करने की अनुमति दें",
+      "सिस्टम सेटिंग्ज़ › गोपनीयता और सुरक्षा › ऐक्सेसिबिलिटी में Xoop चालू करें।",
+      "यदि Xoop अपने आप नहीं खुलता, तो उसे ऐप्लिकेशन फ़ोल्डर से खोलें।"
+    ]
+  },
+  "id": {
+    "welcome": [
+      "Atur jendela dengan menu radial",
+      "Secara default, tahan Shift kiri dan Command kiri untuk membuka menu. Arahkan penunjuk ke tata letak, lalu lepaskan kedua tombol.",
+      "Lokasi penginstalan",
+      "Xoop akan diinstal di folder Aplikasi. Pengaturan dan pintasan Anda tetap tersimpan saat memperbarui."
+    ],
+    "conclusion": [
+      "Izinkan Xoop mengatur jendela",
+      "Aktifkan Xoop di Pengaturan Sistem › Privasi & Keamanan › Aksesibilitas.",
+      "Jika Xoop tidak terbuka secara otomatis, buka dari folder Aplikasi."
+    ]
+  },
+  "it": {
+    "welcome": [
+      "Disponi le finestre con il menu radiale",
+      "Di default, tieni premuti Maiuscole e Comando sul lato sinistro della tastiera. Punta a una disposizione nel menu e rilascia entrambi i tasti.",
+      "Installazione",
+      "Xoop verrà installato in Applicazioni. Gli aggiornamenti mantengono le impostazioni e le abbreviazioni da tastiera."
+    ],
+    "conclusion": [
+      "Consenti a Xoop di gestire le finestre",
+      "Attiva Xoop in Impostazioni di Sistema › Privacy e sicurezza › Accessibilità.",
+      "Se Xoop non si apre automaticamente, aprilo da Applicazioni."
+    ]
+  },
+  "ja": {
+    "welcome": [
+      "円形メニューでウインドウを整列",
+      "初期設定では、左の Shift キーと左の Command キーを押し続けるとメニューが開きます。使いたい配置にポインタを合わせ、両方のキーを放します。",
+      "インストール先",
+      "Xoop は「アプリケーション」フォルダにインストールされます。アップデート後も設定とショートカットは保持されます。"
+    ],
+    "conclusion": [
+      "Xoop にウインドウの操作を許可する",
+      "「システム設定」›「プライバシーとセキュリティ」›「アクセシビリティ」で Xoop をオンにしてください。",
+      "Xoop が自動で開かない場合は「アプリケーション」から開いてください。"
+    ]
+  },
+  "ko": {
+    "welcome": [
+      "원형 메뉴로 윈도우 정렬하기",
+      "기본 설정에서는 왼쪽 Shift 키와 왼쪽 Command 키를 길게 누르면 메뉴가 열립니다. 원하는 배치로 포인터를 이동한 다음 두 키에서 손을 떼세요.",
+      "설치 위치",
+      "Xoop은 응용 프로그램 폴더에 설치됩니다. 업데이트해도 설정과 단축키가 유지됩니다."
+    ],
+    "conclusion": [
+      "Xoop이 윈도우를 제어하도록 허용하기",
+      "시스템 설정 › 개인정보 보호 및 보안 › 손쉬운 사용에서 Xoop을 켜세요.",
+      "Xoop이 자동으로 열리지 않으면 응용 프로그램 폴더에서 여세요."
+    ]
+  },
+  "nl": {
+    "welcome": [
+      "Vensters ordenen met het cirkelmenu",
+      "Houd standaard de linker Shift- en de linker Command-toets ingedrukt. Wijs een indeling aan in het menu en laat beide toetsen los.",
+      "Installatielocatie",
+      "Xoop wordt geïnstalleerd in de map ‘Apps’. Bij updates blijven je instellingen en sneltoetsen behouden."
+    ],
+    "conclusion": [
+      "Geef Xoop toegang tot je vensters",
+      "Schakel Xoop in via Systeeminstellingen › Privacy en beveiliging › Toegankelijkheid.",
+      "Als Xoop niet automatisch opent, open je het vanuit de map ‘Apps’."
+    ]
+  },
+  "pl": {
+    "welcome": [
+      "Układaj okna za pomocą menu kołowego",
+      "Domyślnie menu otworzysz, przytrzymując lewy Shift i lewy Command. Wskaż układ i zwolnij oba klawisze.",
+      "Miejsce instalacji",
+      "Xoop zostanie zainstalowany w folderze Aplikacje. Aktualizacje zachowają ustawienia i skróty."
+    ],
+    "conclusion": [
+      "Zezwól Xoop na zarządzanie oknami",
+      "Włącz Xoop w Ustawieniach systemowych › Prywatność i ochrona › Dostępność.",
+      "Jeśli Xoop nie otworzy się automatycznie, otwórz go z folderu Aplikacje."
+    ]
+  },
+  "pt-BR": {
+    "welcome": [
+      "Organize janelas com o menu radial",
+      "Por padrão, mantenha Shift e Command do lado esquerdo pressionadas para abrir o menu. Aponte para uma disposição e solte as teclas.",
+      "Instalação",
+      "O Xoop será instalado em Aplicativos. As atualizações mantêm seus ajustes e atalhos."
+    ],
+    "conclusion": [
+      "Permita que o Xoop controle as janelas",
+      "Ative o Xoop em Ajustes do Sistema › Privacidade e Segurança › Acessibilidade.",
+      "Se o Xoop não abrir automaticamente, abra-o pela pasta Aplicativos."
+    ]
+  },
+  "ru": {
+    "welcome": [
+      "Расстановка окон с помощью кругового меню",
+      "По умолчанию для открытия меню удерживайте левые клавиши Shift и Command. Наведите указатель на нужный вариант и отпустите обе клавиши.",
+      "Место установки",
+      "Xoop будет установлен в папку «Программы». При обновлении настройки и сочетания клавиш сохранятся."
+    ],
+    "conclusion": [
+      "Разрешите Xoop управлять окнами",
+      "Включите Xoop в разделе «Системные настройки» › «Конфиденциальность и безопасность» › «Универсальный доступ».",
+      "Если Xoop не открылся автоматически, откройте его из папки «Программы»."
+    ]
+  },
+  "th": {
+    "welcome": [
+      "จัดหน้าต่างด้วยเมนูวงกลม",
+      "ตามค่าเริ่มต้น ให้กดปุ่ม Shift ซ้ายและ Command ซ้ายค้างไว้เพื่อเปิดเมนู เลื่อนตัวชี้ไปยังรูปแบบที่ต้องการแล้วปล่อยทั้งสองปุ่ม",
+      "ตำแหน่งติดตั้ง",
+      "ระบบจะติดตั้ง Xoop ในโฟลเดอร์แอปพลิเคชัน การอัปเดตจะเก็บการตั้งค่าและปุ่มลัดของคุณไว้"
+    ],
+    "conclusion": [
+      "อนุญาตให้ Xoop จัดการหน้าต่าง",
+      "เปิดใช้ Xoop ในการตั้งค่าระบบ › ความเป็นส่วนตัวและความปลอดภัย › การช่วยการเข้าถึง",
+      "หาก Xoop ไม่เปิดโดยอัตโนมัติ ให้เปิดจากโฟลเดอร์แอปพลิเคชัน"
+    ]
+  },
+  "tr": {
+    "welcome": [
+      "Dairesel menüyle pencereleri düzenleyin",
+      "Saptanmış olarak menüyü açmak için sol Shift ve sol Komut tuşlarını basılı tutun. İmleci istediğiniz düzene götürüp iki tuşu da bırakın.",
+      "Yükleme konumu",
+      "Xoop, Uygulamalar klasörüne yüklenecek. Güncellemelerde ayarlarınız ve kestirmeleriniz korunur."
+    ],
+    "conclusion": [
+      "Xoop’un pencereleri yönetmesine izin verin",
+      "Sistem Ayarları › Gizlilik ve Güvenlik › Erişilebilirlik bölümünde Xoop’u açın.",
+      "Xoop otomatik olarak açılmazsa Uygulamalar klasöründen açın."
+    ]
+  },
+  "vi": {
+    "welcome": [
+      "Sắp xếp cửa sổ bằng menu tròn",
+      "Theo mặc định, hãy giữ phím Shift trái và Command trái để mở menu. Di chuyển con trỏ tới bố cục mong muốn rồi thả cả hai phím.",
+      "Vị trí cài đặt",
+      "Xoop sẽ được cài vào thư mục Ứng dụng. Các bản cập nhật giữ nguyên cài đặt và phím tắt của bạn."
+    ],
+    "conclusion": [
+      "Cho phép Xoop điều khiển cửa sổ",
+      "Bật Xoop trong Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Trợ năng.",
+      "Nếu Xoop không tự mở, hãy mở từ thư mục Ứng dụng."
+    ]
+  }
+}

@@ -275,7 +275,7 @@ jobs:
           # Preserve legacy payload names for clients that already use in-app updates.
           assets=()
           for arch in arm64 x86_64; do
-            assets+=("Xoop-macos-$arch.pkg" "Xoop-macos-$arch.zip")
+            assets+=("Xoop-macos-$arch.dmg" "Xoop-macos-$arch.pkg" "Xoop-macos-$arch.zip")
           done
           for arch in arm64 x86 x86_64; do
             assets+=("xoop-windows-$arch-setup.exe" "xoop-windows-$arch-portable.zip" "xoop-windows-$arch.exe")
@@ -294,8 +294,8 @@ jobs:
 
           | Platform | Installer | Portable |
           | --- | --- | --- |
-          | macOS 13+ · Apple Silicon | [PKG]($base/Xoop-macos-arm64.pkg) | |
-          | macOS 13+ · Intel | [PKG]($base/Xoop-macos-x86_64.pkg) | |
+          | macOS 13+ · Apple Silicon | [DMG]($base/Xoop-macos-arm64.dmg) · [PKG]($base/Xoop-macos-arm64.pkg) | |
+          | macOS 13+ · Intel | [DMG]($base/Xoop-macos-x86_64.dmg) · [PKG]($base/Xoop-macos-x86_64.pkg) | |
           | Windows x64 | [Setup]($base/xoop-windows-x86_64-setup.exe) | [ZIP]($base/xoop-windows-x86_64-portable.zip) |
           | Windows ARM64 | [Setup]($base/xoop-windows-arm64-setup.exe) | [ZIP]($base/xoop-windows-arm64-portable.zip) |
           | Windows x86 | [Setup]($base/xoop-windows-x86-setup.exe) | [ZIP]($base/xoop-windows-x86-portable.zip) |
@@ -305,7 +305,7 @@ jobs:
 
           ### Installation and updates
 
-          - **macOS** — The installer places Xoop in Applications. The package is unsigned and the app is ad hoc signed without Apple notarization. Grant Accessibility access in System Settings.
+          - **macOS** — Open the DMG, drag Xoop to Applications, then launch it from there. Alternatively, run the PKG installer. Both downloads contain the same ad hoc signed app without Apple notarization. The installer is unsigned. Grant Accessibility access in System Settings.
           - **Windows** — Run Setup for a per-user installation or extract the portable ZIP to a writable folder and run Xoop.exe.
           - **Linux** — Install the DEB with your package manager on Debian or Ubuntu with X11 and glibc 2.35 or later.
           - **Existing users** — Use Check for Updates to keep your current profile. Additional assets support updates from older installations. [Verify downloads with SHA256SUMS]($base/SHA256SUMS).

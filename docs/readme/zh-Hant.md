@@ -28,6 +28,8 @@
 <details>
 <summary>macOS · Linux</summary>
 
+若下載的是 DMG，請將 Xoop 拖入「應用程式」，再從該資料夾開啟。
+
 在 macOS 上，請允許 Xoop 取用「輔助使用」。此 App 採用臨時簽署方式，未經 Apple 公證。
 
 Linux 需要 X11。　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`

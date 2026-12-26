@@ -6,7 +6,10 @@ use crate::{
     layout::{Action, Rect},
     overlay::{self, Overlay},
     platform,
+    update::CHECK_FOR_UPDATES,
 };
+#[cfg(target_os = "macos")]
+pub(crate) mod dmg;
 mod runtime;
 mod view;
 #[cfg(test)]
@@ -36,7 +39,6 @@ const APP_ID: &str = "app.xoop.gpui";
 const REPOSITORY_URL: &str = "https://github.com/alalbb313/Xoop";
 const FEEDBACK_URL: &str = "https://github.com/alalbb313/Xoop/issues/new";
 
-const CHECK_FOR_UPDATES: &str = "检查更新…";
 #[cfg(target_os = "windows")]
 const SHOW_SETTINGS: &str = "show-settings";
 
@@ -45,6 +47,8 @@ pub enum Launch {
     Normal,
     Demo,
     Login,
+    #[cfg(windows)]
+    CheckUpdates,
 }
 
 pub fn launch(cfg: Config, launch: Launch) {
@@ -60,7 +64,13 @@ pub fn launch(cfg: Config, launch: Launch) {
         }
         // The first instance owns the profile's named pipe, even in the tray.
         #[cfg(target_os = "windows")]
-        match crate::ipc::request(&[SHOW_SETTINGS]) {
+        let command = if launch == Launch::CheckUpdates {
+            crate::update::CHECK_UPDATES_ARG
+        } else {
+            SHOW_SETTINGS
+        };
+        #[cfg(target_os = "windows")]
+        match crate::ipc::request(&[command]) {
             Ok(Some(_)) => return,
             // No pipe exists. Leave the app usable without the IPC service.
             Ok(None) => {}
@@ -126,7 +136,11 @@ impl Settings {
         if let Some(tx) = &self.tray_events {
             let _ = tx.try_send(platform::TrayEvent::Language);
         }
-        // Windows builds its tray menu on demand, using the current language.
+        // The Windows tray is rebuilt on demand, but Explorer caches task titles.
+        #[cfg(windows)]
+        if !self.demo {
+            platform::Tray::refresh_tasks(APP_ID);
+        }
         cx.notify();
     }
 
@@ -254,11 +268,10 @@ impl Settings {
                             s.tool_action(action, cx);
                         } else if event == TrayEvent::Quit {
                             cx.quit();
+                        } else if event == TrayEvent::CheckUpdates {
+                            cx.request_update_check();
                         } else {
                             cx.show_settings();
-                            if event == TrayEvent::CheckUpdates {
-                                s.check_updates(cx);
-                            }
                         }
                     })
                     .is_err()
@@ -366,9 +379,6 @@ impl Settings {
                 let Ok((visual, next_delay)) = this.update(cx, |s, cx| {
                     #[cfg(target_os = "macos")]
                     {
-                        if status::take_update_request() {
-                            s.check_updates(cx);
-                        }
                         let now = std::time::Instant::now();
                         if status::permission_check_due(checked_permission, now) {
                             checked_permission = now;
@@ -394,6 +404,11 @@ impl Settings {
                         let result = match args.as_slice() {
                             #[cfg(target_os = "macos")]
                             ["doctor"] => s.diagnostics(),
+                            #[cfg(windows)]
+                            [crate::update::CHECK_UPDATES_ARG] => {
+                                cx.request_update_check();
+                                Ok(String::new())
+                            }
                             #[cfg(target_os = "windows")]
                             [SHOW_SETTINGS] => s
                                 .tray

@@ -28,6 +28,8 @@
 <details>
 <summary>macOS · Linux</summary>
 
+DMG を使う場合は、Xoop を「アプリケーション」フォルダにドラッグし、そこから起動してください。
+
 macOS では、Xoop にアクセシビリティへのアクセスを許可してください。アプリはアドホック署名済みで、Apple の公証は受けていません。
 
 Linux では X11 が必要です。　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`

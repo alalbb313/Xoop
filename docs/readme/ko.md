@@ -28,6 +28,8 @@
 <details>
 <summary>macOS · Linux</summary>
 
+DMG를 사용하는 경우 Xoop을 응용 프로그램 폴더로 드래그한 다음 해당 폴더에서 실행하세요.
+
 macOS에서는 Xoop에 손쉬운 사용 권한을 허용하세요. 이 앱은 애드혹 서명되었으며 Apple의 공증을 받지 않았습니다.
 
 Linux에서는 X11이 필요합니다.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`

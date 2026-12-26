@@ -28,6 +28,8 @@ Giao diện dùng ngôn ngữ của hệ thống. Bạn có thể chọn một t
 <details>
 <summary>macOS · Linux</summary>
 
+Nếu chọn bản DMG, hãy kéo Xoop vào thư mục Ứng dụng rồi mở Xoop từ đó.
+
 Trên macOS, hãy cấp quyền Trợ năng cho Xoop. Ứng dụng được ký ad hoc và chưa được Apple công chứng.
 
 Linux cần có X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`

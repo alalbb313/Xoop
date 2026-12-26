@@ -115,6 +115,8 @@ impl Settings {
                     .child(self.done(tr("好"), cx)),
             ),
             Sheet::Update => (tr("软件更新"), self.update_sheet(cx)),
+            #[cfg(target_os = "macos")]
+            Sheet::Uninstall => (tr("卸载 Xoop"), self.uninstall_sheet(cx)),
             Sheet::Message(msg) => (
                 "Xoop",
                 column().child(tr(msg)).child(self.done(tr("好"), cx)),
@@ -271,6 +273,67 @@ impl Settings {
                 }))
                 .child(card),
         )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn uninstall_sheet(&self, cx: &mut Cx) -> Div {
+        use objc2_app_kit::NSWorkspace;
+        use objc2_foundation::NSString;
+
+        let app = self
+            .row()
+            .h(px(72.))
+            .rounded(px(12.))
+            .justify_start()
+            .gap(px(10.))
+            .bg(linear_gradient(
+                110.,
+                linear_color_stop(rgb(0x439fff).alpha(0.16), 0.),
+                linear_color_stop(rgb(0x9670f0).alpha(0.12), 1.),
+            ))
+            .child(theming::app_image(self.cfg.icon, 48.))
+            .child(
+                stack()
+                    .flex_1()
+                    .gap(px(2.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Xoop.app"))
+                    .child(self.caption(INSTALLED_APP)),
+            );
+        column()
+            .child(app)
+            .child(div().px(px(10.)).line_height(px(20.)).child(tr(
+                "Xoop 将退出并在访达中选中应用。按 ⌘ Delete 移入废纸篓。设置和个人文件会保留。",
+            )))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(
+                        self.button("cancel", tr("取消"), cx, |s, _| s.close())
+                            .bg(self.fill()),
+                    )
+                    .child(self.primary_button(
+                        "reveal-installed",
+                        tr("退出并在访达中显示"),
+                        cx,
+                        |s, cx| {
+                            // Finder owns the move to Trash and any authentication.
+                            // Quit only once Finder has accepted the selection.
+                            if !s.demo
+                                && running_installed_app()
+                                && NSWorkspace::sharedWorkspace()
+                                    .selectFile_inFileViewerRootedAtPath(
+                                        Some(&NSString::from_str(INSTALLED_APP)),
+                                        &NSString::from_str(""),
+                                    )
+                            {
+                                cx.quit();
+                            } else {
+                                s.open(Sheet::Message("无法定位 Xoop 目录。"));
+                            }
+                        },
+                    )),
+            )
     }
 
     fn confirm_restore(&mut self, scope: RestoreScope, w: &mut Window, cx: &mut Cx) {

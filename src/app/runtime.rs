@@ -139,6 +139,7 @@ pub(super) struct Commands {
     wake: RefCell<Option<Arc<Proxy>>>,
     quit: Cell<bool>,
     show: Cell<bool>,
+    check_updates: Cell<bool>,
     pub visual: Cell<Option<Option<Visual>>>,
     pub interval: Cell<Option<Duration>>,
     pub unlock: Cell<Option<usize>>,
@@ -222,6 +223,14 @@ impl App {
     pub(super) fn show_settings(&self) {
         self.commands.show.set(true);
         self.notify();
+    }
+    pub(super) fn request_update_check(&self) {
+        self.commands.check_updates.set(true);
+        self.notify();
+    }
+    pub(super) fn take_update_check(&self, held: bool) -> bool {
+        // A screenshot can temporarily require the settings window to stay hidden.
+        !held && self.commands.check_updates.take()
     }
     pub(super) fn stop_propagation(&mut self) {
         self.stopped = true;
@@ -332,6 +341,10 @@ pub(super) fn run(
         // Windows draws the first frame before the first App::update. Get the
         // hook ready now. The executor still runs only on the CPUI thread.
         owner.borrow_mut().listen(jobs, &mut cx);
+        #[cfg(windows)]
+        if launch == Launch::CheckUpdates {
+            cx.request_update_check();
+        }
     }
     let client = Client {
         owner,
@@ -470,6 +483,10 @@ impl cpui::App for Client {
         wake.queued.store(false, Ordering::Release);
         if !self.started {
             self.started = true;
+            #[cfg(windows)]
+            if self.launch != Launch::Demo {
+                platform::Tray::refresh_tasks(APP_ID);
+            }
             #[cfg(target_os = "windows")]
             if self.launch == Launch::Login {
                 match platform::Tray::login(app.waker()) {
@@ -503,6 +520,7 @@ impl cpui::App for Client {
                         app.quit();
                         return;
                     }
+                    TrayEvent::CheckUpdates => self.cx.request_update_check(),
                     TrayEvent::Desktop => {
                         self.owner.borrow_mut().show_desktop_tools(&mut self.cx);
                         focus_settings = true;
@@ -537,7 +555,12 @@ impl cpui::App for Client {
             visibility
         };
         #[cfg(target_os = "macos")]
-        let visibility = status::take_visibility();
+        let visibility = {
+            if status::take_update_request() {
+                self.cx.request_update_check();
+            }
+            status::take_visibility()
+        };
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(visible) = visibility {
             focus_settings = visible;
@@ -610,6 +633,10 @@ impl cpui::App for Client {
         let held = platform::Tray::capture_active();
         #[cfg(unix)]
         let held = self.owner.borrow().desktop.holds_settings();
+        if self.cx.take_update_check(held) {
+            self.owner.borrow_mut().check_updates(&mut self.cx);
+            focus_settings = true;
+        }
         if focus_settings && !held {
             app.focus_window(Id::MAIN);
             #[cfg(target_os = "macos")]

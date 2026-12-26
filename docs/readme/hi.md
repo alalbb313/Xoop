@@ -28,6 +28,8 @@
 <details>
 <summary>macOS · Linux</summary>
 
+अगर आपने DMG चुना है, तो Xoop को Applications फ़ोल्डर में खींचें और वहीं से खोलें।
+
 macOS में Xoop को ऐक्सेसिबिलिटी की अनुमति दें। ऐप में ऐड हॉक हस्ताक्षर है और Apple ने इसे नोटराइज़ नहीं किया है।
 
 Linux पर X11 ज़रूरी है।　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`

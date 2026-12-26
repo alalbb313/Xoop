@@ -1,5 +1,5 @@
 //! StatusNotifierItem is separate from the taskbar's _NET_WM_ICON.
-use crate::{i18n::tr, platform::status::status_image};
+use crate::{i18n::tr, platform::status::status_image, update::CHECK_FOR_UPDATES};
 use anyhow::Result;
 use async_channel::Sender;
 use ksni::{Icon, MenuItem, TrayMethods, menu::StandardItem};
@@ -97,7 +97,7 @@ impl ksni::Tray for TrayItem {
             );
         }
         menu.extend([
-            action(tr("检查更新…"), TrayEvent::CheckUpdates),
+            action(tr(CHECK_FOR_UPDATES), TrayEvent::CheckUpdates),
             MenuItem::Separator,
             action(tr("退出 Xoop"), TrayEvent::Quit),
         ]);

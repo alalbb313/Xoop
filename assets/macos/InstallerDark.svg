@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="836" viewBox="0 0 620 418">
+  <title>Xoop</title>
+  <!-- Leave the navigation and the right pane clear for native Installer text. -->
+  <defs>
+    <radialGradient id="glow">
+      <stop stop-color="#348dfa" stop-opacity=".32"/><stop offset="1" stop-color="#407bff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="violet">
+      <stop stop-color="#9067ff" stop-opacity=".31"/><stop offset="1" stop-color="#835cff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tide" x1="0" x2="1" y2=".24">
+      <stop stop-color="#1acbfa"/><stop offset=".37" stop-color="#55aeff"/>
+      <stop offset=".66" stop-color="#7753fc"/><stop offset="1" stop-color="#9571f5" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ring" x2=".95" y2=".9">
+      <stop stop-color="#61f3ff"/><stop offset=".44" stop-color="#55aeff"/><stop offset="1" stop-color="#be98ff"/>
+    </linearGradient>
+    <linearGradient id="ocean" x2=".05" y2="1">
+      <stop stop-color="#0098fd" stop-opacity=".29"/><stop offset="1" stop-color="#505df5" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="22" cy="362" rx="190" ry="134" fill="url(#glow)"/>
+  <ellipse cx="153" cy="382" rx="130" ry="90" fill="url(#violet)"/>
+  <g transform="translate(88 284)">
+    <g stroke="url(#ring)" fill="none" stroke-linecap="round">
+      <circle r="65" opacity=".73" stroke-dasharray=".1 5" stroke-width="1.5"/>
+      <circle r="58" opacity=".29"/>
+      <path d="M-56.5 -13A58 58 0 0 1 -21 -54M56.5 13A58 58 0 0 1 21 54" stroke-width="3.2"/>
+    </g>
+    <g transform="translate(-36.5 -11.2) scale(.205)" fill="none" stroke="#f7fcff" stroke-width="22" stroke-linecap="round">
+      <path d="M0 92 70 0" stroke="url(#ring)"/><path d="M0 0 70 92"/>
+      <circle cx="127" cy="61" r="32"/><circle cx="213" cy="61" r="32"/>
+      <path d="M268 122V61a32 32 0 1 1 32 32q-18 0-30-16"/>
+      <circle cx="367" cy="92" r="11" stroke="none" fill="#5be4ef"/>
+    </g>
+  </g>
+  <path d="M-2 316C69 403 188 324 324 405V428H-2Z" fill="url(#ocean)"/>
+  <g stroke="url(#tide)" fill="none" stroke-width="1.15">
+    <path d="M-2 316C69 403 188 324 324 405" opacity=".83"/>
+    <path d="M-2 324C69 402 188 326 324 407" opacity=".63"/>
+    <path d="M-2 335C69 403 188 328 324 410" opacity=".42"/>
+    <path d="M-2 348C69 402 188 331 324 414" opacity=".31"/>
+    <path d="M-2 365C69 400 188 335 324 420" opacity=".22"/>
+  </g>
+</svg>

@@ -94,8 +94,20 @@ enum Sheet {
     Custom,
     Cycle,
     Restore(RestoreScope),
+    #[cfg(target_os = "macos")]
+    Uninstall,
     Update,
     Message(&'static str),
+}
+
+// Only offer the Finder handoff for the installed copy. In particular a
+// developer build or a second copy must never select another installation.
+#[cfg(target_os = "macos")]
+const INSTALLED_APP: &str = "/Applications/Xoop.app";
+
+#[cfg(target_os = "macos")]
+fn running_installed_app() -> bool {
+    std::env::current_exe().is_ok_and(|exe| crate::config::system_location(&exe))
 }
 
 #[derive(Default)]
@@ -724,6 +736,7 @@ impl Settings {
 
     pub(super) fn finish_window_input(&mut self, cx: &mut Cx) {
         self.ui.hovering = false;
+        self.ui.updater.waiting_for_editor = false;
         self.ui.language_menu = None;
         self.finish_ping_edit(cx);
         self.ui.tools.close_menu();
@@ -744,6 +757,9 @@ impl Settings {
 
 impl Settings {
     pub(super) fn render(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        if w.is_window_active() {
+            self.resume_update_check(cx);
+        }
         // A registered capture hotkey would otherwise consume F1, Alt+C, etc.
         // before the trigger or window-shortcut recorder receives the key.
         if !self.demo {

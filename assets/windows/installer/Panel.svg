@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="492" height="942" viewBox="0 0 246 471">
+  <title>Xoop</title>
+  <defs>
+    <linearGradient id="night" x2=".95" y2="1">
+      <stop stop-color="#0b1838"/><stop offset=".54" stop-color="#0a112b"/><stop offset="1" stop-color="#171437"/>
+    </linearGradient>
+    <radialGradient id="lagoon">
+      <stop stop-color="#1176ff"/><stop offset="1" stop-color="#1166ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="violet">
+      <stop stop-color="#8061ff"/><stop offset="1" stop-color="#692afc" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aqua">
+      <stop stop-color="#21eafa"/><stop offset="1" stop-color="#13cfff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ice" x2=".9" y2=".8">
+      <stop stop-color="#82fff4"/><stop offset=".5" stop-color="#54ccff"/><stop offset="1" stop-color="#8277ff"/>
+    </linearGradient>
+    <linearGradient id="tide" x1="0" x2="1" y2=".05">
+      <stop stop-color="#4beaff"/><stop offset=".36" stop-color="#3672ff"/>
+      <stop offset=".58" stop-color="#5455f8"/><stop offset="1" stop-color="#c385ff"/>
+    </linearGradient>
+    <linearGradient id="flow" x2=".12" y2="1">
+      <stop stop-color="#1289fa" stop-opacity=".85"/><stop offset=".55" stop-color="#1746c9" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#3024bc" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="1" y1="0" x2=".6" y2="1">
+      <stop stop-color="#8f62ff" stop-opacity=".65"/><stop offset=".48" stop-color="#643ffa" stop-opacity=".4"/>
+      <stop offset="1" stop-color="#4154ec" stop-opacity=".05"/>
+    </linearGradient>
+    <pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="7" cy="4" r=".72" fill="#c6e7ff" opacity=".19"/>
+    </pattern>
+    <path id="tile" d="M-19 -73Q-23 -72 -22 -67L-15 -47Q-14 -42 -10 -43A44 44 0 0 1 10 -43Q14 -42 15 -47L22 -67Q23 -72 19 -73A75 75 0 0 0 -19 -73Z"/>
+  </defs>
+  <rect width="246" height="471" fill="url(#night)"/>
+  <ellipse cx="22" cy="164" rx="222" ry="262" fill="url(#lagoon)" opacity=".55"/>
+  <ellipse cx="228" cy="55" rx="173" ry="188" fill="url(#violet)" opacity=".39"/>
+  <rect width="246" height="471" fill="url(#grid)" opacity=".7"/>
+  <g transform="translate(66 58) scale(.32)" fill="none" stroke="#f7fcff" stroke-width="20" stroke-linecap="round">
+    <path d="M0 92 70 0" stroke="url(#ice)"/>
+    <path d="M0 0 70 92"/>
+    <circle cx="127" cy="61" r="32"/>
+    <circle cx="213" cy="61" r="32"/>
+    <path d="M268 122V61a32 32 0 1 1 32 32q-18 0-30-16"/>
+    <circle cx="367" cy="92" r="10" stroke="none" fill="#62e6ec"/>
+  </g>
+  <g transform="translate(123 235)">
+    <circle r="141" fill="url(#aqua)" opacity=".3"/>
+    <circle cx="49" cy="-56" r="89" fill="url(#aqua)" opacity=".44"/>
+    <g fill="none" stroke="#addaff" stroke-linecap="round">
+      <circle r="102" stroke-opacity=".46" stroke-dasharray=".1 5.83" stroke-width="1.5"/>
+      <circle r="91" stroke-opacity=".3"/>
+      <circle r="36" stroke-opacity=".24"/>
+      <path d="M-87 -26A91 91 0 0 1 -42 -81M87 26A91 91 0 0 1 42 81" stroke="url(#ice)" stroke-width="3"/>
+    </g>
+    <g fill="#89caff" fill-opacity=".16" stroke="#a2e3ff" stroke-opacity=".42" stroke-width=".8">
+      <use href="#tile"/>
+      <use href="#tile" transform="rotate(90)"/>
+      <use href="#tile" transform="rotate(135)"/>
+      <use href="#tile" transform="rotate(180)"/>
+      <use href="#tile" transform="rotate(225)"/>
+      <use href="#tile" transform="rotate(270)"/>
+      <use href="#tile" transform="rotate(315)"/>
+    </g>
+    <use href="#tile" transform="translate(4 -4) rotate(45)" fill="url(#ice)" stroke="#d4ffff" stroke-width="1.2"/>
+    <image x="-35" y="-35" width="70" height="70" href="../../icons/Classic.png"/>
+    <path d="M46 -46V-17L54 -23L59 -13L64 -16L59 -26L69 -26Z" fill="#fff" stroke="#0d2352" stroke-width="2.4" stroke-linejoin="round"/>
+  </g>
+  <ellipse cx="0" cy="445" rx="200" ry="147" fill="url(#lagoon)" opacity=".86"/>
+  <ellipse cx="14" cy="475" rx="124" ry="81" fill="url(#aqua)" opacity=".65"/>
+  <ellipse cx="240" cy="471" rx="140" ry="174" fill="url(#violet)" opacity=".8"/>
+  <path d="M-4 351C39 430 115 379 250 481V485H-4Z" fill="url(#flow)"/>
+  <path d="M-4 351C39 430 115 379 250 481" fill="none" stroke="url(#tide)" stroke-width="1.5"/>
+  <path d="M-2 450C76 387 156 467 252 334V485H-2Z" fill="url(#fold)"/>
+  <g fill="none" stroke="url(#tide)" stroke-width="1.2">
+    <path d="M-2 450C76 387 156 467 252 334"/>
+    <path d="M-2 457C77 389 158 470 252 344" opacity=".8"/>
+    <path d="M-2 465C79 392 161 474 252 355" opacity=".64"/>
+    <path d="M-2 474C82 396 165 479 252 367" opacity=".49"/>
+    <path d="M-2 484C86 402 171 486 252 381" opacity=".34"/>
+    <path d="M-2 496C91 410 178 495 252 397" opacity=".24"/>
+  </g>
+</svg>

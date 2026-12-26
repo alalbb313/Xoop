@@ -25,6 +25,10 @@ mod windows;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::installer_helper;
 
+pub(crate) const CHECK_FOR_UPDATES: &str = "检查更新…";
+#[cfg(windows)]
+pub(crate) const CHECK_UPDATES_ARG: &str = "--check-updates";
+
 const API: &str = "https://api.github.com/repos/alalbb313/Xoop/releases/latest";
 const DOWNLOADS: &str = "https://github.com/alalbb313/Xoop/releases/download";
 const MAX_BYTES: u64 = 256 * 1024 * 1024;

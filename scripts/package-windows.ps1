@@ -50,9 +50,39 @@ $compiler = @(
 if (-not $compiler) { throw 'Inno Setup 6.3 or newer is required to build the installer.' }
 
 $options = @('/Qp', "/DXoopVersion=$Version", "/DXoopArch=$Arch")
-if ($env:CARGO_TARGET_DIR -and $env:BUILD_TARGET) {
-    $build = Join-Path $env:CARGO_TARGET_DIR "$env:BUILD_TARGET\release\build"
-    $icon = Get-ChildItem -LiteralPath $build -Recurse -Filter xoop.ico -File | Select-Object -First 1
+$compilerInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($compiler)
+$inno = [Version]::new($compilerInfo.FileMajorPart, $compilerInfo.FileMinorPart, $compilerInfo.FileBuildPart)
+if ($inno -lt [Version]'6.3.0') { throw "Inno Setup $inno is too old. Use 6.3 or newer." }
+if ($inno -lt [Version]'6.5.2') {
+    # Older Inno releases only accept BMPs. Match their white modern page
+    # when flattening the transparent application icon.
+    Add-Type -AssemblyName System.Drawing
+    $bmpDir = Join-Path $root "target\installer-$Arch"
+    [void][IO.Directory]::CreateDirectory($bmpDir)
+    foreach ($asset in 'windows\installer\Panel', 'icons\Classic') {
+        $image = [Drawing.Image]::FromFile((Join-Path $root "assets\$asset.png"))
+        try {
+            $bitmap = [Drawing.Bitmap]::new($image.Width, $image.Height, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
+            try {
+                $canvas = [Drawing.Graphics]::FromImage($bitmap)
+                try {
+                    $canvas.Clear([Drawing.Color]::White)
+                    $canvas.DrawImageUnscaled($image, 0, 0)
+                } finally { $canvas.Dispose() }
+                $bitmap.Save((Join-Path $bmpDir "$(Split-Path $asset -Leaf).bmp"), [Drawing.Imaging.ImageFormat]::Bmp)
+            } finally { $bitmap.Dispose() }
+        } finally { $image.Dispose() }
+    }
+    $options += "/DXoopBmpDir=$bmpDir"
+}
+# Use the same multi-resolution resource as Xoop.exe, including for native
+# builds that do not set a target triple. Inno also uses it for Uninstall.
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
+if ($env:BUILD_TARGET) { $target = Join-Path $target $env:BUILD_TARGET }
+$build = Join-Path $target 'release\build'
+if (Test-Path -LiteralPath $build -PathType Container) {
+    $icon = Get-ChildItem -LiteralPath $build -Recurse -Filter xoop.ico -File |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
     if ($icon) { $options += "/DXoopIcon=$($icon.FullName)" }
 }
 & $compiler @options (Join-Path $PSScriptRoot 'xoop-windows.iss')
@@ -74,7 +104,9 @@ if ($env:GITHUB_ACTIONS -eq 'true' -and $env:XOOP_RUNNER_ENVIRONMENT -eq 'github
     $installed = Join-Path $testDir 'Xoop.exe'
     $probe = Join-Path $testDir '.loop-data\keep.txt'
     foreach ($pass in 1, 2) {
-        $arguments = $silent + @('/SP-', '/NOCLOSEAPPLICATIONS', "/DIR=`"$testDir`"")
+        # Exercise the bundled Chinese overlay when upgrading an English install.
+        $language = if ($pass -eq 1) { 'en' } else { 'zhCN' }
+        $arguments = $silent + @('/SP-', "/LANG=$language", '/NOCLOSEAPPLICATIONS', "/DIR=`"$testDir`"")
         $process = Start-Process -FilePath $setup -ArgumentList $arguments -PassThru -Wait
         if ($process.ExitCode -ne 0 -or (Get-FileHash -LiteralPath $installed).Hash -ne $sha) {
             throw "Installer verification failed on pass $pass"

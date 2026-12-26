@@ -7,7 +7,7 @@
 | 平台 | 下载 | 使用条件 |
 | --- | --- | --- |
 | Windows | 对应架构的 `-setup.exe` 或 `-portable.zip` | 运行安装程序或解压后打开 `Xoop.exe`。透明任务栏仅在 Windows 提供，32 位 x86 版只支持经典任务栏。 |
-| macOS 13 及以上 | Apple 芯片用 `Xoop-macos-arm64.pkg`，Intel 用 `Xoop-macos-x86_64.pkg` | 窗口控制需要「辅助功能」，截图和录屏需要「屏幕与系统音频录制」，录制麦克风时另需麦克风权限。 |
+| macOS 13 及以上 | Apple 芯片选 `arm64`，Intel 选 `x86_64`。[运行 PKG 或从 DMG 拖入「应用程序」](guide.md#开始使用)。 | 窗口控制需要「辅助功能」，截图和录屏需要「屏幕与系统音频录制」，录制麦克风时另需麦克风权限。 |
 | Linux | 对应架构的 `.deb` | Debian 或 Ubuntu，X11 桌面和 glibc 2.35 及以上。透明画布需要桌面合成器，原生 Wayland 会话暂不支持。 |
 
 [各版本的数据目录与迁移说明](guide.md#布局与存储)

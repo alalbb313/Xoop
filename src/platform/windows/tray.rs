@@ -1,4 +1,6 @@
 //! Keep the CPUI settings window and its global input monitor alive in the tray.
+mod jump_list;
+
 use super::*;
 use crate::i18n::tr;
 use raw_window_handle::HasWindowHandle;
@@ -25,6 +27,7 @@ const ID: u32 = 1;
 const TRAY_EVENT: u32 = WM_APP + 1;
 const REOPEN: u32 = WM_APP + 2;
 const HIDE_MINIMIZED: u32 = WM_APP + 3;
+const CHECK_UPDATES: i32 = 6;
 
 fn localized_wide(key: &'static str) -> Vec<u16> {
     tr(key).encode_utf16().chain([0]).collect()
@@ -38,6 +41,7 @@ pub struct Tray {
 pub enum TrayEvent {
     Show,
     Hide,
+    CheckUpdates,
     Quit,
     Desktop,
     Hotkeys,
@@ -373,6 +377,12 @@ fn tray_menu() -> HMENU {
         } else {
             AppendMenuW(menu, MF_STRING, 3, localized_wide("桌面工具").as_ptr());
         }
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            CHECK_UPDATES as usize,
+            localized_wide(crate::update::CHECK_FOR_UPDATES).as_ptr(),
+        );
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(menu, MF_STRING, 2, localized_wide("退出 Xoop").as_ptr());
         menu
@@ -426,6 +436,8 @@ fn menu_command(hwnd: HWND, command: i32, target: (usize, usize)) {
         1 => restore(hwnd),
         // winit owns the message loop. Ask CPUI to quit from its next update.
         2 => emit(TrayEvent::Quit),
+        // CPUI restores the settings window when it opens the update sheet.
+        CHECK_UPDATES => emit(TrayEvent::CheckUpdates),
         3..=5 => {
             restore(hwnd);
             emit(match command {
@@ -635,10 +647,11 @@ mod tests {
         unsafe {
             assert_ne!(GetMenuInfo(menu, &mut info), 0);
             assert_ne!(info.dwStyle & MNS_NOCHECK, 0);
-            assert_eq!(GetMenuItemCount(menu), 4);
+            assert_eq!(GetMenuItemCount(menu), 5);
             assert_eq!(GetMenuItemID(menu, 0), 1);
             assert_eq!(GetMenuItemID(menu, 1), 3);
-            assert_eq!(GetMenuItemID(menu, 3), 2);
+            assert_eq!(GetMenuItemID(menu, 2), CHECK_UPDATES as u32);
+            assert_eq!(GetMenuItemID(menu, 4), 2);
             DestroyMenu(menu);
         }
     }
@@ -665,6 +678,7 @@ mod tests {
             let menu = tray_menu();
             // SAFETY: this test owns the unshown popup and its submenu.
             unsafe {
+                assert_eq!(GetMenuItemID(menu, 2), CHECK_UPDATES as u32);
                 let sub = GetSubMenu(menu, 1);
                 assert!(!sub.is_null());
                 let count = GetMenuItemCount(sub);
@@ -720,6 +734,9 @@ mod tests {
         unsafe {
             assert_eq!(IsWindowVisible(hwnd), 0);
             assert_eq!(EXPLORER.get(), Some(true));
+            menu_command(hwnd, CHECK_UPDATES, (0, 0));
+            assert_eq!(Tray::take_events(), [TrayEvent::CheckUpdates]);
+            assert_eq!(IsWindowVisible(hwnd), 0);
             let created = RegisterWindowMessageW(w!("TaskbarCreated"));
             EXPLORER.set(Some(false));
             SendMessageW(hwnd, created, 0, 0);
@@ -885,6 +902,8 @@ mod tests {
 
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
             expect(TrayEvent::Hide);
+            menu_command(hwnd, CHECK_UPDATES, (0, 0));
+            expect(TrayEvent::CheckUpdates);
             let created = RegisterWindowMessageW(w!("TaskbarCreated"));
             EXPLORER.set(Some(false));
             SendMessageW(hwnd, created, 0, 0);

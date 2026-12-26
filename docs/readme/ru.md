@@ -28,6 +28,8 @@
 <details>
 <summary>macOS · Linux</summary>
 
+Если вы скачали DMG, перетащите Xoop в папку «Программы» и откройте его оттуда.
+
 В macOS разрешите Xoop доступ в разделе «Универсальный доступ». У приложения подпись ad hoc, нотаризацию оно не проходило.
 
 В Linux требуется X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`

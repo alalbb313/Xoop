@@ -28,6 +28,8 @@ The interface follows your system language. Switch between 19 languages in <stro
 <details>
 <summary>macOS · Linux</summary>
 
+If you choose the DMG, drag Xoop into Applications and open it from there.
+
 On macOS, allow Xoop in System Settings → Privacy & Security → Accessibility. The app uses an ad hoc signature and has not been notarized by Apple.
 
 Linux requires X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`

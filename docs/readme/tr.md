@@ -28,6 +28,8 @@ Arayüz sistem dilinizi kullanır. <strong>Davranış → Genel → Dil</strong>
 <details>
 <summary>macOS · Linux</summary>
 
+DMG dosyasını seçtiyseniz Xoop’u Uygulamalar klasörüne sürükleyin ve oradan açın.
+
 macOS’te Erişilebilirlik bölümünden Xoop’a izin verin. Uygulama ad hoc imzalıdır ve noter onayı yoktur.
 
 Linux’ta X11 gerekir.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`

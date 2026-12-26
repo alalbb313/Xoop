@@ -28,6 +28,8 @@
 <details>
 <summary>macOS · Linux</summary>
 
+إذا اخترت ملف DMG، فاسحب Xoop إلى مجلد «التطبيقات» ثم افتحه من هناك.
+
 على macOS، امنح Xoop إذن تسهيلات الاستخدام. يحمل التطبيق توقيعًا محليًا (ad hoc) ولم يحصل على توثيق Apple.
 
 يتطلب Linux توفر X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
