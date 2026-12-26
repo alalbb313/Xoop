@@ -11,9 +11,9 @@
 
 將游標移到視窗上並按住觸發鍵。指向環形選單中的版面配置，再放開按鍵，視窗就會貼齊選定的位置。
 
-| 平台 | 下載 · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | 預設觸發鍵 |
+| 平台 | 下載 · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | 預設觸發鍵 |
 | --- | --- | --- |
-| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>左側 Shift</kbd> + <kbd>左側 ⌘</kbd> |
+| **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>左側 Shift</kbd> + <kbd>左側 ⌘</kbd> |
 | **Windows** | 安裝程式　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>免安裝版 ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>左側 Shift</kbd> + <kbd>左側 Win</kbd> |
 | **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>左側 Shift</kbd> + <kbd>左側 Super</kbd> |
 

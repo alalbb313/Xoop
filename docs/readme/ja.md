@@ -11,9 +11,9 @@
 
 ウインドウにポインタを合わせて、トリガーキーを押したままにします。リング上のレイアウトを指してキーを放すと、選んだ位置にウインドウが収まります。
 
-| プラットフォーム | ダウンロード · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | デフォルトのトリガーキー |
+| プラットフォーム | ダウンロード · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | デフォルトのトリガーキー |
 | --- | --- | --- |
-| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>左の Shift</kbd> + <kbd>左の ⌘</kbd> |
+| **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>左の Shift</kbd> + <kbd>左の ⌘</kbd> |
 | **Windows** | インストーラー　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>ポータブル版 ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>左の Shift</kbd> + <kbd>左の Win</kbd> |
 | **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>左の Shift</kbd> + <kbd>左の Super</kbd> |
 

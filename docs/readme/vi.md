@@ -11,9 +11,9 @@
 
 Đưa con trỏ lên cửa sổ và giữ phím kích hoạt. Trỏ vào một bố cục trên vòng tròn rồi thả phím để đặt cửa sổ vào vị trí đã chọn.
 
-| Nền tảng | Tải xuống · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | Phím kích hoạt mặc định |
+| Nền tảng | Tải xuống · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | Phím kích hoạt mặc định |
 | --- | --- | --- |
-| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Shift bên trái</kbd> + <kbd>⌘ bên trái</kbd> |
+| **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Shift bên trái</kbd> + <kbd>⌘ bên trái</kbd> |
 | **Windows** | Bộ cài đặt　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Bản di động ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Shift bên trái</kbd> + <kbd>Win bên trái</kbd> |
 | **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>Shift bên trái</kbd> + <kbd>Super bên trái</kbd> |
 

@@ -11,9 +11,9 @@
 
 창 위에 포인터를 놓고 트리거 키를 길게 누르세요. 원형 메뉴에서 원하는 배치를 가리킨 후 키를 놓으면 창이 그 자리에 맞춰집니다.
 
-| 플랫폼 | 다운로드 · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | 기본 트리거 키 |
+| 플랫폼 | 다운로드 · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | 기본 트리거 키 |
 | --- | --- | --- |
-| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>왼쪽 Shift</kbd> + <kbd>왼쪽 ⌘</kbd> |
+| **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>왼쪽 Shift</kbd> + <kbd>왼쪽 ⌘</kbd> |
 | **Windows** | 설치 파일　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>포터블 ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>왼쪽 Shift</kbd> + <kbd>왼쪽 Win</kbd> |
 | **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>왼쪽 Shift</kbd> + <kbd>왼쪽 Super</kbd> |
 

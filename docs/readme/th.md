@@ -11,9 +11,9 @@
 
 วางตัวชี้บนหน้าต่างแล้วกดปุ่มเรียกใช้ค้างไว้ ชี้ไปที่เค้าโครงบนเมนูวงกลม แล้วปล่อยปุ่มเพื่อจัดหน้าต่างให้พอดีกับตำแหน่งที่เลือก
 
-| แพลตฟอร์ม | ดาวน์โหลด · [v0.0.12](https://github.com/alalbb313/Xoop/releases/latest) | ปุ่มเรียกใช้เริ่มต้น |
+| แพลตฟอร์ม | ดาวน์โหลด · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | ปุ่มเรียกใช้เริ่มต้น |
 | --- | --- | --- |
-| **macOS 13+** | PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>⌘ ด้านซ้าย</kbd> |
+| **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>⌘ ด้านซ้าย</kbd> |
 | **Windows** | ตัวติดตั้ง　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>แบบพกพา ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>Win ด้านซ้าย</kbd> |
 | **Linux** | DEB　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86_64.deb) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-arm64.deb) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-linux-x86.deb) | <kbd>Shift ด้านซ้าย</kbd> + <kbd>Super ด้านซ้าย</kbd> |
 
