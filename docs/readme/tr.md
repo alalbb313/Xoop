@@ -11,7 +11,7 @@
 
 İmleci bir pencerenin üzerine getirin ve tetikleme tuşunu basılı tutun. Halkadaki bir yerleşimi işaretleyip tuşu bırakın. Pencere seçtiğiniz konuma yerleşir.
 
-| Platform | İndir · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | Varsayılan tetikleme tuşu |
+| Platform | İndir · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | Varsayılan tetikleme tuşu |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Sol Shift</kbd> + <kbd>Sol ⌘</kbd> |
 | **Windows** | Kurulum　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Taşınabilir ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Sol Shift</kbd> + <kbd>Sol Win</kbd> |
@@ -30,7 +30,7 @@ Arayüz sistem dilinizi kullanır. <strong>Davranış → Genel → Dil</strong>
 
 DMG dosyasını seçtiyseniz Xoop’u Uygulamalar klasörüne sürükleyin ve oradan açın.
 
-macOS’te Erişilebilirlik bölümünden Xoop’a izin verin. 0.0.13’ten sonraki sürümler aynı kendinden imzalı sertifikayla imzalanacak. Xoop, Apple’ın noter onayını almamıştır.
+macOS’te Erişilebilirlik bölümünden Xoop’a izin verin. 0.0.14 sürümünden itibaren Xoop aynı kendinden imzalı sertifikayla imzalanır. Xoop, Apple’ın noter onayını almamıştır.
 
 Linux’ta X11 gerekir.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 

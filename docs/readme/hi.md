@@ -11,7 +11,7 @@
 
 विंडो पर पॉइंटर ले जाएँ और ट्रिगर कुंजी दबाए रखें। रिंग में कोई लेआउट चुनें और कुंजी छोड़ दें। विंडो उसी जगह आ जाएगी।
 
-| प्लैटफ़ॉर्म | डाउनलोड · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | डिफ़ॉल्ट ट्रिगर |
+| प्लैटफ़ॉर्म | डाउनलोड · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | डिफ़ॉल्ट ट्रिगर |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>बायाँ Shift</kbd> + <kbd>बायाँ ⌘</kbd> |
 | **Windows** | इंस्टॉलर　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>पोर्टेबल ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>बायाँ Shift</kbd> + <kbd>बायाँ Win</kbd> |
@@ -30,7 +30,7 @@
 
 अगर आपने DMG चुना है, तो Xoop को Applications फ़ोल्डर में खींचें और वहीं से खोलें।
 
-macOS में Xoop को ऐक्सेसिबिलिटी की अनुमति दें। 0.0.13 के बाद के सभी संस्करणों पर एक ही स्व-हस्ताक्षरित प्रमाणपत्र से हस्ताक्षर किए जाएँगे। Apple ने Xoop को नोटराइज़ नहीं किया है।
+macOS में Xoop को ऐक्सेसिबिलिटी की अनुमति दें। संस्करण 0.0.14 से Xoop को एक ही स्व-हस्ताक्षरित प्रमाणपत्र से साइन किया जाता है। Apple ने Xoop को नोटराइज़ नहीं किया है।
 
 Linux पर X11 ज़रूरी है।　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 

@@ -11,7 +11,7 @@
 
 Đưa con trỏ lên cửa sổ và giữ phím kích hoạt. Trỏ vào một bố cục trên vòng tròn rồi thả phím để đặt cửa sổ vào vị trí đã chọn.
 
-| Nền tảng | Tải xuống · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | Phím kích hoạt mặc định |
+| Nền tảng | Tải xuống · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | Phím kích hoạt mặc định |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Shift bên trái</kbd> + <kbd>⌘ bên trái</kbd> |
 | **Windows** | Bộ cài đặt　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Bản di động ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Shift bên trái</kbd> + <kbd>Win bên trái</kbd> |
@@ -30,7 +30,7 @@ Giao diện dùng ngôn ngữ của hệ thống. Bạn có thể chọn một t
 
 Nếu chọn bản DMG, hãy kéo Xoop vào thư mục Ứng dụng rồi mở Xoop từ đó.
 
-Trên macOS, hãy cấp quyền Trợ năng cho Xoop. Các phiên bản sau 0.0.13 sẽ dùng cùng một chứng chỉ tự ký. Xoop chưa được Apple công chứng.
+Trên macOS, hãy cấp quyền Trợ năng cho Xoop. Từ phiên bản 0.0.14, Xoop dùng cùng một chứng chỉ tự ký. Xoop chưa được Apple công chứng.
 
 Linux cần có X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 

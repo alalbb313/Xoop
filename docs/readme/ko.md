@@ -11,7 +11,7 @@
 
 창 위에 포인터를 놓고 트리거 키를 길게 누르세요. 원형 메뉴에서 원하는 배치를 가리킨 후 키를 놓으면 창이 그 자리에 맞춰집니다.
 
-| 플랫폼 | 다운로드 · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | 기본 트리거 키 |
+| 플랫폼 | 다운로드 · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | 기본 트리거 키 |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>왼쪽 Shift</kbd> + <kbd>왼쪽 ⌘</kbd> |
 | **Windows** | 설치 파일　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>포터블 ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>왼쪽 Shift</kbd> + <kbd>왼쪽 Win</kbd> |
@@ -30,7 +30,7 @@
 
 DMG를 사용하는 경우 Xoop을 응용 프로그램 폴더로 드래그한 다음 해당 폴더에서 실행하세요.
 
-macOS에서는 Xoop에 손쉬운 사용 권한을 허용하세요. 0.0.13 다음 버전부터는 동일한 자체 서명 인증서를 사용합니다. Xoop은 Apple의 공증을 받지 않았습니다.
+macOS에서는 Xoop에 손쉬운 사용 권한을 허용하세요. 0.0.14 버전부터는 동일한 자체 서명 인증서를 사용합니다. Xoop은 Apple의 공증을 받지 않았습니다.
 
 Linux에서는 X11이 필요합니다.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 

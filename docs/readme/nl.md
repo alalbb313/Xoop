@@ -11,7 +11,7 @@
 
 Plaats de cursor op een venster en houd de activeringstoets ingedrukt. Wijs een indeling op de ring aan en laat de toets los om het venster op zijn plek te zetten.
 
-| Platform | Downloaden · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | Standaardtoets voor activering |
+| Platform | Downloaden · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | Standaardtoets voor activering |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Linker Shift-toets</kbd> + <kbd>Linker ⌘-toets</kbd> |
 | **Windows** | Installatie　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Draagbaar ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Linker Shift-toets</kbd> + <kbd>Linker Win-toets</kbd> |
@@ -30,7 +30,7 @@ De interface volgt je systeemtaal. Via <strong>Gedrag → Algemeen → Taal</str
 
 Gebruik je het DMG-bestand? Sleep Xoop naar de map Apps en open het vanuit die map.
 
-Geef Xoop in macOS toegang via Toegankelijkheid. Versies na 0.0.13 worden met hetzelfde zelfondertekende certificaat ondertekend. Apple heeft Xoop niet genotariseerd.
+Geef Xoop in macOS toegang via Toegankelijkheid. Vanaf versie 0.0.14 wordt Xoop met hetzelfde zelfondertekende certificaat ondertekend. Apple heeft Xoop niet genotariseerd.
 
 Linux vereist X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 

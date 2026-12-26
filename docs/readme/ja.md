@@ -11,7 +11,7 @@
 
 ウインドウにポインタを合わせて、トリガーキーを押したままにします。リング上のレイアウトを指してキーを放すと、選んだ位置にウインドウが収まります。
 
-| プラットフォーム | ダウンロード · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | デフォルトのトリガーキー |
+| プラットフォーム | ダウンロード · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | デフォルトのトリガーキー |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>左の Shift</kbd> + <kbd>左の ⌘</kbd> |
 | **Windows** | インストーラー　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>ポータブル版 ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>左の Shift</kbd> + <kbd>左の Win</kbd> |
@@ -30,7 +30,7 @@
 
 DMG を使う場合は、Xoop を「アプリケーション」フォルダにドラッグし、そこから起動してください。
 
-macOS では、Xoop にアクセシビリティへのアクセスを許可してください。0.0.13 より後のバージョンでは、同じ自己署名証明書を使用します。Xoop は Apple の公証を受けていません。
+macOS では、Xoop にアクセシビリティへのアクセスを許可してください。バージョン 0.0.14 以降は、同じ自己署名証明書を使用します。Xoop は Apple の公証を受けていません。
 
 Linux では X11 が必要です。　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 

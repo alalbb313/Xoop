@@ -11,7 +11,7 @@
 
 Bewege den Mauszeiger über ein Fenster und halte die Auslösetaste gedrückt. Zeige auf ein Layout im Ring und lass die Taste los. Das Fenster rastet an der gewählten Stelle ein.
 
-| Plattform | Download · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | Standard-Auslösetaste |
+| Plattform | Download · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | Standard-Auslösetaste |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Linke Shift-Taste</kbd> + <kbd>Linke ⌘-Taste</kbd> |
 | **Windows** | Installer　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Portabel ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Linke Shift-Taste</kbd> + <kbd>Linke Win-Taste</kbd> |
@@ -30,7 +30,7 @@ Die Oberfläche übernimmt die Systemsprache. Unter <strong>Verhalten → Allgem
 
 Wenn du die DMG-Datei verwendest, ziehe Xoop in den Ordner „Programme“ und öffne es dort.
 
-Erlaube Xoop unter macOS den Zugriff auf die Bedienungshilfen. Versionen nach 0.0.13 werden mit demselben selbstsignierten Zertifikat signiert. Apple hat Xoop nicht notarisiert.
+Erlaube Xoop unter macOS den Zugriff auf die Bedienungshilfen. Ab Version 0.0.14 wird Xoop mit demselben selbstsignierten Zertifikat signiert. Apple hat Xoop nicht notarisiert.
 
 Linux erfordert X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 

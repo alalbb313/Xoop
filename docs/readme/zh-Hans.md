@@ -11,7 +11,7 @@
 
 把光标放在目标窗口上，按住触发键。移动鼠标选择布局，松开按键，窗口就会移到预览的位置。
 
-| 系统 | 下载 · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | 默认触发键 |
+| 系统 | 下载 · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | 默认触发键 |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>左 Shift</kbd> + <kbd>左 ⌘</kbd> |
 | **Windows** | 安装包　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>便携版 ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>左 Shift</kbd> + <kbd>左 Win</kbd> |
@@ -30,7 +30,7 @@
 
 如果下载的是 DMG，请将 Xoop 拖入「应用程序」，再从那里打开。
 
-在 macOS 上，请为 Xoop 开启「辅助功能」权限。0.0.13 之后的版本将使用同一张自签名证书。Xoop 未经 Apple 公证。
+在 macOS 上，请为 Xoop 开启「辅助功能」权限。从 0.0.14 起，Xoop 使用同一张自签名证书。Xoop 未经 Apple 公证。
 
 Linux 需要 X11。　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 

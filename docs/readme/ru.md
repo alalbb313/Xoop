@@ -11,7 +11,7 @@
 
 Наведите указатель на окно и удерживайте клавишу активации. Укажите на нужный макет в круговом меню и отпустите клавишу. Окно займёт выбранное место.
 
-| Платформа | Скачать · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | Клавиша активации по умолчанию |
+| Платформа | Скачать · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | Клавиша активации по умолчанию |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша ⌘</kbd> |
 | **Windows** | Установщик　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Портативная ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Левая клавиша Shift</kbd> + <kbd>Левая клавиша Win</kbd> |
@@ -30,7 +30,7 @@
 
 Если вы скачали DMG, перетащите Xoop в папку «Программы» и откройте его оттуда.
 
-В macOS разрешите Xoop доступ в разделе «Универсальный доступ». Версии после 0.0.13 будут подписаны одним и тем же самоподписанным сертификатом. Xoop не прошёл нотаризацию Apple.
+В macOS разрешите Xoop доступ в разделе «Универсальный доступ». Начиная с версии 0.0.14, Xoop подписывается одним и тем же самоподписанным сертификатом. Xoop не прошёл нотаризацию Apple.
 
 В Linux требуется X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 

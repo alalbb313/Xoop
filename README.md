@@ -11,7 +11,7 @@
 
 Hover over a window and hold the trigger keys. Move the pointer around the ring to preview a layout, then release the keys to snap the window into place.
 
-| Platform | Download · [v0.0.13](https://github.com/alalbb313/Xoop/releases/latest) | Default trigger |
+| Platform | Download · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | Default trigger |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Left Shift</kbd> + <kbd>Left ⌘</kbd> |
 | **Windows** | Installer　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Portable ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Left Shift</kbd> + <kbd>Left Win</kbd> |
@@ -30,7 +30,7 @@ The interface follows your system language. Switch between 19 languages in <stro
 
 If you choose the DMG, drag Xoop into Applications and open it from there.
 
-On macOS, allow Xoop in System Settings → Privacy & Security → Accessibility. Releases after 0.0.13 will use the same self-signed certificate. Apple has not notarized Xoop.
+On macOS, allow Xoop in System Settings → Privacy & Security → Accessibility. Starting with 0.0.14, Xoop uses the same self-signed certificate. Apple has not notarized Xoop.
 
 Linux requires X11.　Debian / Ubuntu (x64) · `sudo apt install ./xoop-linux-x86_64.deb`
 
