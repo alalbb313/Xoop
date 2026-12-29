@@ -629,9 +629,24 @@ mod tests {
         doc.rows[0].metrics.raw_ink = 13.;
         doc.rows[1].metrics.raw_ink = 15.;
         doc.fit_source_at(&fonts, 1.25);
-        let text = "an especially long translation that needs more room than the original pair of boxes and must remain selectable.";
+        // Some system fonts can fit the original sentence into two slots
+        // after the new layout borrows the blank space to their right.
+        // Force an overflow even at the minimum readable Latin size.
+        let sentence = "an especially long translation that needs more room than the original pair of boxes and must remain selectable.";
+        let font = face(false, false, 11. * 1.25);
+        let advance = fonts.measure(font, sentence);
+        assert!(advance.is_finite() && advance > 0.);
+        let page = src.width() as f32;
+        let copies = (3. * page / advance).ceil() as usize;
+        let paragraph = vec![sentence; copies].join(" ");
+        let text = paragraph.as_str();
+        assert!(fonts.measure(font, text) > 2. * page);
         let inline = doc.translated_with_fonts(text, &fonts, false).unwrap();
-        assert!(inline.rows.len() > 2 && inline.rows.iter().all(|l| !l.metrics.wide));
+        assert!(
+            inline.rows.len() > 2,
+            "Expected overflow beyond the two original rows"
+        );
+        assert!(inline.rows.iter().all(|l| !l.metrics.wide));
         assert_eq!(inline.all_text(), text);
         let mut reader = doc.translated_with_fonts(text, &fonts, true).unwrap();
         assert_eq!(reader.rows.len(), 1);

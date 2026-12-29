@@ -1053,27 +1053,34 @@ mod tests {
             // clipboard listener has never been enabled.
             click(&mut ctx, &mut frame, &mut client, 529., 238.);
             assert!(owner.borrow().cfg.tools.clipboard.remember_size);
-            click(&mut ctx, &mut frame, &mut client, 580., 284.);
-            assert!(
-                owner
-                    .borrow()
-                    .ui
-                    .tools
-                    .menu
-                    .is_some_and(|m| m.row == OptionRow::Position)
-            );
-            owner.borrow_mut().ui.tools.close_menu();
-            ctx.frame(&mut frame, &mut client);
+            for (id, row) in [
+                ("clipboard-position", OptionRow::Position),
+                ("clipboard-page-size", OptionRow::PageSize),
+            ] {
+                let p = client.view.control_center(id);
+                click_at(&mut ctx, &mut frame, &mut client, p.x, p.y);
+                assert!(
+                    owner.borrow().ui.tools.menu.is_some_and(|m| m.row == row),
+                    "{id}"
+                );
+                owner.borrow_mut().ui.tools.close_menu();
+                ctx.frame(&mut frame, &mut client);
+            }
             assert!(!owner.borrow().cfg.tools.history);
             assert!(!owner.borrow().cfg.tools.allows(ToolAction::Clipboard));
             assert!(owner.borrow().cfg.tools.allows(ToolAction::Translate));
             click(&mut ctx, &mut frame, &mut client, 580., 161.);
             assert!(owner.borrow().cfg.tools.allows(ToolAction::Clipboard));
             assert!(!owner.borrow().cfg.tools.clipboard.persist);
-            click(&mut ctx, &mut frame, &mut client, 343., 407.);
+            let p = client.view.control_center(tr("双击输出"));
+            click_at(&mut ctx, &mut frame, &mut client, p.x, p.y);
             assert!(owner.borrow().cfg.tools.clipboard.double_click);
-            click(&mut ctx, &mut frame, &mut client, 343., 361.);
-            assert!(owner.borrow().ui.tools.menu_open());
+            let p = client.view.control_center(tr("保存到本机"));
+            click_at(&mut ctx, &mut frame, &mut client, p.x, p.y);
+            assert!(matches!(
+                owner.borrow().ui.tools.clip_prompt,
+                Some(clipboard::Prompt::Storage(true, _))
+            ));
             assert!(!owner.borrow().cfg.tools.clipboard.persist);
             // Navigating away cancels the confirmation without starting storage.
             click(&mut ctx, &mut frame, &mut client, 362., 114.);

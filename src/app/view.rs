@@ -204,6 +204,31 @@ impl Div {
 pub struct Surface {
     events: EventState,
     scrolls: HashMap<ElementId, ScrollHandle>,
+    #[cfg(test)]
+    visible_centers: HashMap<ElementId, Point>,
+}
+
+#[cfg(test)]
+impl Surface {
+    // Retain only coordinates, not the frame's widgets or event handlers.
+    fn measure_controls(&mut self, node: &Div) {
+        if let Some(id) = &node.id {
+            let bounds = node.bounds.intersect(node.clip);
+            if bounds.size.width > 0. && bounds.size.height > 0. {
+                self.visible_centers.insert(id.clone(), bounds.center());
+            }
+        }
+        for child in &node.children {
+            self.measure_controls(child);
+        }
+    }
+
+    pub(super) fn control_center(&self, id: &str) -> Point {
+        *self
+            .visible_centers
+            .get(&ElementId::from(id))
+            .unwrap_or_else(|| panic!("Control is not visible: {id}"))
+    }
 }
 
 pub fn surface(
@@ -224,6 +249,11 @@ pub fn surface(
         ui.canvas(width, height).track_pointer().paint(|p| {
             root.layout(p, viewport, &mut state.scrolls, scale);
         });
+        #[cfg(test)]
+        {
+            state.visible_centers.clear();
+            state.measure_controls(&root);
+        }
         dispatch_and_present(ui, root, &mut state.events, w, app);
         state.events.present_overlay(ui);
     });
