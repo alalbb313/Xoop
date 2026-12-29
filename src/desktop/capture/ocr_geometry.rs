@@ -317,7 +317,7 @@ mod tests {
                 quad: None,
             })
         };
-        let sample = |gap| {
+        let sample = |gap: f32| {
             merge_fragments(
                 "Title\nLeft one\nRight one\nLeft two\nRight two".into(),
                 vec![
