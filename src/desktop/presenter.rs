@@ -16,11 +16,96 @@ const OFF: i8 = 2;
 // Wheel messages pass through the aperture, never reaching CPUI. Keep only
 // the most recent direction until the next frame.
 static WHEEL: AtomicI8 = AtomicI8::new(OFF);
+const LENS_OFF: i8 = i8::MIN;
+static LENS_STEPS: AtomicI8 = AtomicI8::new(LENS_OFF);
+
 pub(crate) fn wheel(delta: i16) {
+    overlay_wheel(delta);
+    // Count native notches once, whether the board owns the pointer or
+    // passes it through. CPUI also reports these events while focused.
     if delta != 0 {
+        let step = delta.signum() as i8;
+        let _ = LENS_STEPS.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            (n != LENS_OFF).then(|| (n + step).clamp(-16, 16))
+        });
+    }
+}
+
+pub(super) fn overlay_wheel(delta: i16) {
+    if delta != 0 {
+        super::mouse_badge::wheel(delta);
         let _ = WHEEL.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
             (v != OFF).then_some(delta.signum() as i8)
         });
+    }
+}
+
+fn lens_modifier(chord: Option<Binding>) -> u16 {
+    let mods = chord.map_or(0, |c| c.mods);
+    if mods & MOD_CONTROL != 0 {
+        VK_CONTROL
+    } else if mods & MOD_ALT != 0 {
+        VK_MENU
+    } else if mods & MOD_SHIFT != 0 {
+        VK_SHIFT
+    } else {
+        VK_CONTROL
+    }
+}
+
+pub(super) fn lens_modifier_down(chord: Option<Binding>) -> bool {
+    let vk = lens_modifier(chord);
+    #[cfg(windows)]
+    let down = unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
+    #[cfg(unix)]
+    let down = super::key_down(vk);
+    down
+}
+
+#[derive(Default)]
+pub(super) struct LensWheel(bool);
+
+impl LensWheel {
+    pub(super) fn sample(&mut self, visible: bool, chord: Option<Binding>) -> i8 {
+        if !visible {
+            self.stop();
+            return 0;
+        }
+        self.0 = true;
+        let steps = LENS_STEPS.swap(0, Ordering::Relaxed);
+        if matches!(steps, LENS_OFF | 0) {
+            return 0;
+        }
+        // Query only the configured modifier and only on a wheel event.
+        // The native callbacks must not block on an X11 round trip.
+        if lens_modifier_down(chord) { steps } else { 0 }
+    }
+
+    fn stop(&mut self) {
+        if self.0 {
+            LENS_STEPS.store(LENS_OFF, Ordering::Relaxed);
+            self.0 = false;
+        }
+    }
+}
+
+impl Drop for LensWheel {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[test]
+fn magnifier_wheel_uses_the_bound_modifier_and_defaults_to_control() {
+    for (binding, vk) in [
+        (None, VK_CONTROL),
+        (Binding::session(MOD_CONTROL, 0), VK_CONTROL),
+        (Binding::session(MOD_ALT, 0), VK_MENU),
+        (Binding::session(MOD_SHIFT, 0), VK_SHIFT),
+        (Binding::session(MOD_SHIFT, VK_F4), VK_SHIFT),
+        (Binding::session(0, VK_F7), VK_CONTROL),
+    ] {
+        assert_eq!(lens_modifier(binding), vk);
     }
 }
 

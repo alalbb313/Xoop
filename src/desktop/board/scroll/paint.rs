@@ -158,7 +158,9 @@ impl Board {
     }
     fn sync_aperture(&mut self, bar: &Toolbar, geo: Layout, view: View) -> bool {
         let s = self.scroll.as_mut().unwrap();
-        let open = (s.active() && !s.held).then_some(s.area);
+        // Only page scrolling should pass input to the underlying window.
+        // In offset mode the overlay owns the wheel across the entire screen.
+        let open = (s.live.active() && !s.held).then_some(s.area);
         let controls = [bar.bounds(), geo.side];
         #[cfg(unix)]
         {
@@ -199,7 +201,10 @@ impl Board {
         let s = self.scroll.as_mut()?;
         s.held = ptr.is_some_and(|p| {
             if bar.contains(p) {
-                cfg!(target_os = "linux") && !s.excluded && overlaps_capture(geo.main, bar.bounds())
+                cfg!(target_os = "linux")
+                    && s.live.active()
+                    && !s.excluded
+                    && overlaps_capture(geo.main, bar.bounds())
             } else {
                 geo.hit_side(p, s.editing)
             }
@@ -225,14 +230,19 @@ impl Board {
         let s = self.scroll.as_ref()?;
         let crop = s.inspect.crop(s.extent(self.full()));
         let visible = !s.active() || s.held;
-        let sampling_root = cfg!(target_os = "linux") && !visible && !s.excluded;
+        let offsetting = s.offset.is_some();
+        let sampling_root = cfg!(target_os = "linux") && !visible && !s.excluded && !offsetting;
         let show_side = !sampling_root || !overlaps_capture(geo.main, geo.side);
         let show_bar = !sampling_root || !overlaps_capture(geo.main, bar.bounds());
         ui.container(Style::stack().fill()).children(|ui| {
             // DWM composites the actual scrolling application through the
             // translucent mask. Only inspection paints a main document view.
             overlay(ui, Rect::new(0., 0., w, h), |p| {
-                shade_outside(p, Rect::new(0., 0., w, h), geo.main, DIM)
+                shade_outside(p, Rect::new(0., 0., w, h), geo.main, DIM);
+                if offsetting && !visible {
+                    // Fully transparent pixels in a layered HWND are click-through.
+                    p.rect(geo.main, Color::hex(0).alpha(1. / 255.));
+                }
             });
             if visible {
                 self.scroll_surface(ui, geo.main, geo.page, 0.);
@@ -263,7 +273,9 @@ impl Board {
                 };
                 c.paint(|p| {
                     let gap = if sampling_root { -2. } else { -1. };
-                    outline(p, geo.main.inset(gap, gap), 2., self.capture_border);
+                    if !offsetting || visible {
+                        outline(p, geo.main.inset(gap, gap), 2., self.capture_border);
+                    }
                     if visible {
                         trims(
                             p,

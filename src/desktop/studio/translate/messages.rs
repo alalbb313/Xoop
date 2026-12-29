@@ -5,11 +5,12 @@ use cpui::{Color, CursorIcon, Rect};
 
 const COPY_FEEDBACK: Duration = Duration::from_millis(1200);
 
-fn source(ui: &mut Ui<'_>, text: &str) {
+fn source(ui: &mut Ui<'_>, text: &str, width: f32) {
     let theme = ui.theme();
     ui.row().w_fill().justify_end().children(|ui| {
         ui.column()
-            .max_w(280)
+            .min_w(0)
+            .max_w(width)
             .rounded(9)
             .bg(theme.accent)
             .px(8)
@@ -63,7 +64,10 @@ fn copy_button(ui: &mut Ui<'_>, show: bool, copied: bool) -> bool {
 }
 
 impl Panel {
-    pub(super) fn output(&mut self, ui: &mut Ui<'_>) -> Result<()> {
+    pub(super) fn output(&mut self, ui: &mut Ui<'_>, editor_width: f32) -> Result<()> {
+        // Keep the copy action outside the text measure, even in a narrow
+        // popup, and use the extra line length when the panel is widened.
+        let width = (editor_width - 76.).clamp(80., 660.);
         if self.active().is_none() && self.bubbles.is_empty() {
             ui.row().fill().center().children(|ui| {
                 if let Some(message) = self.recognition_error.as_deref() {
@@ -106,7 +110,7 @@ impl Panel {
                         .map(|(s, t)| (s, t))
                         .chain(std::iter::once((&entry.source, &entry.translated)));
                     for (i, (question, answer)) in messages.enumerate() {
-                        source(ui, question);
+                        source(ui, question, width);
                         let copied = self
                             .copied
                             .is_some_and(|(index, t)| index == i && t.elapsed() < COPY_FEEDBACK);
@@ -117,7 +121,8 @@ impl Panel {
                             .gap(8)
                             .children_with_response(|ui| {
                                 ui.column()
-                                    .max_w(280)
+                                    .min_w(0)
+                                    .max_w(width)
                                     .rounded(9)
                                     .bg_muted()
                                     .px(8)
@@ -162,10 +167,11 @@ impl Panel {
                 }
                 for (i, bubble) in self.bubbles.iter().enumerate() {
                     ui.key(("pending-translation", i), |ui| {
-                        source(ui, &bubble.entry.source);
+                        source(ui, &bubble.entry.source, width);
                         if !bubble.entry.translated.is_empty() {
                             ui.column()
-                                .max_w(280)
+                                .min_w(0)
+                                .max_w(width)
                                 .rounded(9)
                                 .bg_muted()
                                 .px(8)

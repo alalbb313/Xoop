@@ -6,6 +6,7 @@ mod export;
 pub(crate) use export::{Finish, StillFormat};
 mod history;
 mod hotkeys;
+pub(crate) mod modifier_tap;
 mod rack;
 #[cfg(target_os = "macos")]
 pub(crate) use capture::recording_client_at;
@@ -15,6 +16,7 @@ pub(crate) use hotkeys::{Binding, DemoKey, HOTKEYS};
 use hotkeys::{Keys, defaults};
 pub(crate) use rack::RackConfig;
 mod capture;
+mod mouse_badge;
 pub(crate) mod presenter;
 mod qr;
 pub(crate) mod runtime;
@@ -211,6 +213,7 @@ impl CanvasBackground {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct ClipboardConfig {
+    pub page_size: i32,
     pub persist: bool,
     pub encrypt: bool,
     pub days: i32,
@@ -229,6 +232,7 @@ pub(crate) struct ClipboardConfig {
 impl Default for ClipboardConfig {
     fn default() -> Self {
         Self {
+            page_size: 100,
             persist: false,
             encrypt: false,
             days: -1,
@@ -248,6 +252,11 @@ impl Default for ClipboardConfig {
 
 impl ClipboardConfig {
     pub fn normalized(mut self) -> Self {
+        self.page_size = match self.page_size {
+            -1 | 3334.. => -1,
+            10..=3333 => self.page_size,
+            _ => 100,
+        };
         if !(1..=3333).contains(&self.days) {
             self.days = -1;
         }
@@ -290,6 +299,7 @@ pub(crate) struct ToolsConfig {
     pub demo_edge: u8,
     pub demo_trail: u8,
     pub demo_click: u8,
+    pub mouse_state: u8,
     pub demo_color: u32,
     pub capture_border_color: u32,
     pub auto_qr: bool,
@@ -297,6 +307,7 @@ pub(crate) struct ToolsConfig {
     pub pin_wheel_action: u8,
     pub pin_auto_fit: bool,
     pub pin_double_click: u8,
+    pub pin_border_radius: u8,
     pub pin_copy_ocr: bool,
     pub ocr_preference: u8,
     pub ocr_reflow: bool,
@@ -305,6 +316,7 @@ pub(crate) struct ToolsConfig {
     pub ocr_auto_copy: bool,
     pub translate_copy_image: bool,
     pub translation_history: bool,
+    pub find_window: bool,
     pub find_elements: bool,
     pub remember_tool_style: bool,
     pub tool_style: board::ToolStyle,
@@ -324,12 +336,13 @@ pub(crate) struct ToolsConfig {
     pub video_fps: u8,
     pub video_mic_disabled: bool,
     pub video_encoder: u8,
+    /// Software video encoding workers. Zero delegates to the encoder.
+    pub video_threads: u8,
     pub video_hardware: bool,
     pub video_bitrate: u8,
     pub video_through: bool,
     pub video_key_overlay: u8,
     pub video_exclude_toolbar: bool,
-    pub video_peek: bool,
     pub gif_quality: u8,
     pub gif_fps: u8,
     pub taskbar: bool,
@@ -363,6 +376,7 @@ impl Default for ToolsConfig {
             demo_edge: 0,
             demo_trail: 2,
             demo_click: 2,
+            mouse_state: 2,
             demo_color: 0x0FDC78,
             capture_border_color: DEFAULT_CAPTURE_BORDER,
             auto_qr: true,
@@ -370,6 +384,7 @@ impl Default for ToolsConfig {
             pin_wheel_action: 0,
             pin_auto_fit: true,
             pin_double_click: 0,
+            pin_border_radius: 6,
             pin_copy_ocr: false,
             ocr_preference: 0,
             ocr_reflow: false,
@@ -378,6 +393,7 @@ impl Default for ToolsConfig {
             ocr_auto_copy: true,
             translate_copy_image: false,
             translation_history: false,
+            find_window: true,
             find_elements: true,
             remember_tool_style: false,
             tool_style: Default::default(),
@@ -393,12 +409,12 @@ impl Default for ToolsConfig {
             video_fps: 0,
             video_mic_disabled: false,
             video_encoder: 0,
+            video_threads: 0,
             video_hardware: true,
             video_bitrate: 1,
             video_through: false,
             video_key_overlay: 2,
             video_exclude_toolbar: true,
-            video_peek: false,
             gif_quality: 1,
             gif_fps: 1,
             taskbar: false,
@@ -431,7 +447,9 @@ mod demo_bindings {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Keys, D::Error> {
         let map = BTreeMap::<String, Option<Binding>>::deserialize(d)?;
         Ok(DemoKey::ALL.map(|k| match map.get(k.id()) {
-            Some(v) => v.and_then(|b| Binding::session(b.mods, b.vk)),
+            Some(v) => v
+                .filter(|b| b.vk != 0 || k == DemoKey::Magnifier)
+                .and_then(|b| Binding::session(b.mods, b.vk)),
             None => k.default_binding(),
         }))
     }
@@ -558,7 +576,35 @@ pub(crate) const ACTIONS: &[(Action, &str)] = &[
     (Action::RackToggle, "显示或隐藏晾衣架"),
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureLookup {
+    Manual,
+    Window,
+    Elements,
+}
+
 impl ToolsConfig {
+    // Element inspection refines a window hit. Never run the picker when
+    // its parent setting is off, even for an inconsistent imported profile.
+    pub(crate) fn capture_lookup(&self) -> CaptureLookup {
+        if !self.find_window {
+            CaptureLookup::Manual
+        } else if self.find_elements {
+            CaptureLookup::Elements
+        } else {
+            CaptureLookup::Window
+        }
+    }
+
+    pub(crate) fn toggle_window_lookup(&mut self) {
+        self.find_window = !self.find_window;
+        self.find_elements = false;
+    }
+
+    pub(crate) fn toggle_element_lookup(&mut self) {
+        self.find_elements = self.find_window && !self.find_elements;
+    }
+
     pub fn remembered_style(&self, demo: bool) -> board::ToolStyle {
         if demo {
             self.demo_tool_style.unwrap_or(self.tool_style)
@@ -594,6 +640,12 @@ impl ToolsConfig {
             ToolbarKind::Pin => &mut self.pin_toolbar,
         }
     }
+    pub(crate) fn encoder_threads(&self) -> u8 {
+        match self.video_threads {
+            n @ 1..=64 => n,
+            _ => 0,
+        }
+    }
     pub fn recording_index(&self) -> usize {
         if self.mp4 {
             3
@@ -613,7 +665,6 @@ impl ToolsConfig {
         self.mp4 = index == 3;
     }
 
-    #[cfg(unix)]
     pub(crate) fn tray_mask(&self) -> u32 {
         ACTIONS
             .iter()
@@ -669,6 +720,10 @@ impl Desktop {
 
     pub fn take_tool_style(&mut self) -> Option<(bool, board::ToolStyle)> {
         self.studio.take_tool_style()
+    }
+
+    pub fn take_tool_color(&mut self) -> Option<(ToolbarKind, u32)> {
+        self.studio.take_tool_color()
     }
 
     pub fn take_translation_pair(&mut self) -> Option<(usize, usize)> {
@@ -985,6 +1040,17 @@ impl Desktop {
             }
         }
         self.studio.finish_capture_update(app);
+        if let Some(chord) = modifier_tap::sync(self.studio.tap_binding(), app.waker())
+            && self.studio.demo_shortcut(chord)
+        {
+            app.waker().wake();
+        }
+        let (scene, recording) = self.studio.pointer_scene();
+        mouse_badge::sync(
+            app,
+            cfg.capture_enabled && (cfg.mouse_state == 0 || cfg.mouse_state == 1 && scene),
+            recording,
+        );
         #[cfg(target_os = "macos")]
         crate::platform::set_recording_handle(self.studio.recording_handle());
         // A capture requested in this update must also prevent a queued
@@ -994,18 +1060,26 @@ impl Desktop {
         self.studio.sync_history(app, rack_available);
     }
     pub fn ui(&mut self, ui: &mut Ui<'_>, ping_host: &str) -> bool {
-        speed::ui(ui, ping_host, &self.speed_peaks)
+        mouse_badge::ui(ui, self.studio.picker_lens())
+            || speed::ui(ui, ping_host, &self.speed_peaks)
             || self.rack.ui(ui, self.studio.envelope_editing())
             || self.studio.ui(ui)
     }
     pub fn blocks_window_management(&self) -> bool {
         self.studio.blocks_window_management()
     }
+    pub(crate) fn needs_pointer_observer(&self) -> bool {
+        self.config.capture_enabled
+            && (self.config.mouse_state == 0
+                || self.studio.pointer_scene().0
+                || self.studio.tap_binding().is_some())
+    }
     #[cfg(any(windows, target_os = "linux"))]
     pub fn recording_window(&self) -> Option<(usize, [i32; 4])> {
         self.studio.recording_window()
     }
     pub fn shutdown(&mut self) {
+        modifier_tap::clear();
         #[cfg(target_os = "macos")]
         crate::platform::set_recording_handle(None);
         self.keys.clear();
@@ -1147,6 +1221,29 @@ mod tests {
     }
 
     #[test]
+    fn element_lookup_requires_window_lookup_and_stays_off_after_reenabling() {
+        use CaptureLookup::*;
+        let mut cfg = ToolsConfig::default();
+        assert_eq!(cfg.capture_lookup(), Elements);
+        let window: fn(&mut ToolsConfig) = ToolsConfig::toggle_window_lookup;
+        let elements: fn(&mut ToolsConfig) = ToolsConfig::toggle_element_lookup;
+        for (toggle, expected) in [
+            (window, Manual),
+            (elements, Manual),
+            (window, Window),
+            (elements, Elements),
+            (elements, Window),
+            (window, Manual),
+        ] {
+            toggle(&mut cfg);
+            cfg = serde_json::from_value(serde_json::to_value(cfg).unwrap()).unwrap();
+            assert_eq!(cfg.capture_lookup(), expected);
+            assert_eq!(cfg.find_window, expected != Manual);
+            assert_eq!(cfg.find_elements, expected == Elements);
+        }
+    }
+
+    #[test]
     fn legacy_clipboard_profiles_stay_memory_only_and_preserve_their_shortcuts() {
         let cfg: ToolsConfig =
             serde_json::from_str(r#"{"capture_enabled":true,"history":true}"#).unwrap();
@@ -1157,6 +1254,7 @@ mod tests {
         let mut edited = cfg;
         edited.find_elements = false;
         edited.clipboard = ClipboardConfig {
+            page_size: 120,
             days: 45,
             position: 4,
             double_click: true,
@@ -1269,6 +1367,26 @@ mod tests {
         restored.capture_enabled = true;
         assert!(restored.allows(Action::RackToggle));
         assert!(!restored.taskbar);
+    }
+
+    #[test]
+    fn magnifier_inherits_double_control_but_respects_an_explicit_unbind() {
+        let slot = DemoKey::Magnifier as usize;
+        let empty: ToolsConfig = serde_json::from_str(r#"{"demo_hotkeys":{}}"#).unwrap();
+        assert_eq!(
+            empty.demo_hotkeys[slot],
+            Binding::session(
+                windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_CONTROL,
+                0
+            )
+        );
+        assert!(empty.demo_hotkeys[slot].is_some());
+        let saved: ToolsConfig =
+            serde_json::from_str(r#"{"demo_hotkeys":{"cmd_toggle_magnifier":null}}"#).unwrap();
+        assert_eq!(saved.demo_hotkeys[slot], None);
+        let reopened: ToolsConfig =
+            serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
+        assert_eq!(reopened.demo_hotkeys[slot], None);
     }
 
     #[test]

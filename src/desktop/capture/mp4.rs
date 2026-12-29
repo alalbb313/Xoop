@@ -247,6 +247,38 @@ unsafe fn create<T: Interface>(factory: impl FnOnce(Out) -> HRESULT) -> Result<T
     Ok(unsafe { T::from_raw(raw) })
 }
 
+// The sink may silently fall back to software even with hardware enabled.
+// Look at the transform it actually inserted, excluding colour converters.
+fn hardware_encoder(writer: &IMFSinkWriter, stream: u32) -> bool {
+    let Ok(chain) = writer.cast::<IMFSinkWriterEx>() else {
+        return false;
+    };
+    // SAFETY: both out parameters live through each call. windows-rs owns
+    // the returned references and releases them on every exit path.
+    unsafe {
+        for index in 0..u32::MAX {
+            let mut kind = GUID::zeroed();
+            let mut transform = None;
+            if chain
+                .GetTransformForStream(stream, index, Some(&mut kind), &mut transform)
+                .is_err()
+            {
+                break;
+            }
+            if kind == MFT_CATEGORY_VIDEO_ENCODER {
+                return transform
+                    .and_then(|encoder| encoder.GetAttributes().ok())
+                    .is_some_and(|attrs| {
+                        attrs
+                            .GetStringLength(&MFT_ENUM_HARDWARE_URL_Attribute)
+                            .is_ok()
+                    });
+            }
+        }
+    }
+    false
+}
+
 // The sink negotiates the encoder when the input type is assigned. Optional
 // codec settings must be applied at that point, before BeginWriting.
 fn tune_encoder(
@@ -271,7 +303,13 @@ fn tune_encoder(
     };
     let set = |key: &GUID, value: u32| unsafe { api.SetValue(key, &VARIANT::from(value)).is_ok() };
     let (qp, score) = quality.quantizer();
-    set(&CODECAPI_AVEncCommonQualityVsSpeed, 100);
+    if !hardware && quality.threads > 0 {
+        set(&CODECAPI_AVEncNumWorkerThreads, u32::from(quality.threads));
+    }
+    set(
+        &CODECAPI_AVEncCommonQualityVsSpeed,
+        if hardware { 100 } else { 0 },
+    );
     set(
         &CODECAPI_AVEncCommonRateControlMode,
         eAVEncCommonRateControlMode_Quality.0 as u32,
@@ -297,6 +335,7 @@ fn tune_encoder(
 }
 
 pub(in crate::desktop) struct Encoder {
+    pub(in crate::desktop) hardware: bool,
     audio: Option<u32>,
     quality: Quality,
     // Drop the writer before MFShutdown, even on early returns.
@@ -368,6 +407,7 @@ impl Encoder {
             input.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
             input.SetUINT32(&MF_MT_SAMPLE_SIZE, w * h * 3 / 2)?;
             writer.SetInputMediaType(stream, &input, None)?;
+            let hardware = hardware && hardware_encoder(&writer, stream);
             tune_encoder(&writer, stream, quality, hardware, bitrate);
             let audio = if audio {
                 let output: IMFMediaType = create(|out| (media.make_type)(out))?;
@@ -393,6 +433,7 @@ impl Encoder {
             writer.BeginWriting()?;
             Ok(Self {
                 writer,
+                hardware,
                 quality,
                 audio,
                 media,

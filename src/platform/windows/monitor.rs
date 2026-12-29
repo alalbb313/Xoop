@@ -821,6 +821,18 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
             event.flags & LLKHF_EXTENDED != 0,
         );
         let down = matches!(msg as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+        if event.flags & LLKHF_INJECTED == 0 {
+            use crate::desktop::modifier_tap::{self, Key};
+            modifier_tap::event(
+                match key {
+                    VK_LCONTROL | VK_RCONTROL => Key::Control,
+                    VK_LSHIFT | VK_RSHIFT => Key::Shift,
+                    VK_LMENU | VK_RMENU => Key::Alt,
+                    _ => Key::Other,
+                },
+                down,
+            );
+        }
         if event.flags & LLKHF_INJECTED == 0
             && route(|r| {
                 r.injected_modifiers &= !modifier_bit(key);

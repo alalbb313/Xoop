@@ -11,7 +11,7 @@
 
 Arahkan penunjuk ke jendela dan tahan tombol pemicu. Pilih tata letak pada menu lingkaran, lalu lepas tombol untuk memindahkan jendela ke posisi yang dipilih.
 
-| Platform | Unduh · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | Pemicu bawaan |
+| Platform | Unduh · [v0.0.15](https://github.com/alalbb313/Xoop/releases/latest) | Pemicu bawaan |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Shift kiri</kbd> + <kbd>⌘ kiri</kbd> |
 | **Windows** | Penginstal　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Portabel ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Shift kiri</kbd> + <kbd>Win kiri</kbd> |

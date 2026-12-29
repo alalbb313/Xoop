@@ -135,7 +135,8 @@ use windows_sys::{
 
 const POLL: Duration = Duration::from_millis(100);
 const WATCH_RETRY: Duration = Duration::from_secs(2);
-const MAX_ITEMS: usize = 50;
+// Keep the archive bounded independently of how much the popup renders.
+const MAX_ITEMS: usize = 4096;
 const MAX_LABELS: usize = 48;
 const MAX_HISTORY: usize = 48 << 20;
 const MAX_IMAGE_BYTES: usize = 34 << 20;
@@ -1274,7 +1275,6 @@ impl History {
 
     pub(super) fn ui(&mut self, ui: &mut Ui<'_>) {
         let before = (self.options.pinned, self.options.order, self.options.hidden);
-        source::file_artwork(ui, &mut self.entries);
         panel::render(self, ui);
         let after = (self.options.pinned, self.options.order, self.options.hidden);
         if after != before {
@@ -1672,10 +1672,15 @@ mod tests {
         }
         assert_eq!(history.entries.len(), MAX_ITEMS);
         assert_eq!(history.entries.back().unwrap().id, 1);
-        tx.send(Item::from_clipboard(100, Content::Text("2".into()), None))
-            .unwrap();
+        let next_id = MAX_ITEMS as u32 + 1;
+        tx.send(Item::from_clipboard(
+            next_id,
+            Content::Text("2".into()),
+            None,
+        ))
+        .unwrap();
         history.poll();
-        assert_eq!(history.entries[0].id, 100);
+        assert_eq!(history.entries[0].id, next_id);
         assert_eq!(history.entries.back().unwrap().id, 1);
         tx.send(Item::from_clipboard(
             101,

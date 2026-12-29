@@ -11,7 +11,7 @@
 
 विंडो पर पॉइंटर ले जाएँ और ट्रिगर कुंजी दबाए रखें। रिंग में कोई लेआउट चुनें और कुंजी छोड़ दें। विंडो उसी जगह आ जाएगी।
 
-| प्लैटफ़ॉर्म | डाउनलोड · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | डिफ़ॉल्ट ट्रिगर |
+| प्लैटफ़ॉर्म | डाउनलोड · [v0.0.15](https://github.com/alalbb313/Xoop/releases/latest) | डिफ़ॉल्ट ट्रिगर |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>बायाँ Shift</kbd> + <kbd>बायाँ ⌘</kbd> |
 | **Windows** | इंस्टॉलर　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>पोर्टेबल ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>बायाँ Shift</kbd> + <kbd>बायाँ Win</kbd> |

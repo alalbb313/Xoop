@@ -1,5 +1,9 @@
 //! StatusNotifierItem is separate from the taskbar's _NET_WM_ICON.
-use crate::{i18n::tr, platform::status::status_image, update::CHECK_FOR_UPDATES};
+use crate::{
+    i18n::tr,
+    platform::status::{TrayTool, status_image, tray_tools, version_label},
+    update::CHECK_FOR_UPDATES,
+};
 use anyhow::Result;
 use async_channel::Sender;
 use ksni::{Icon, MenuItem, TrayMethods, menu::StandardItem};
@@ -12,7 +16,7 @@ pub enum TrayEvent {
     Appearance(bool),
     Language,
     Tools(u32),
-    Tool(crate::desktop::Action),
+    Tool(TrayTool),
 }
 
 struct TrayItem {
@@ -79,29 +83,27 @@ impl ksni::Tray for TrayItem {
             }
             .into()
         };
-        let mut menu = vec![action(tr("设置…"), TrayEvent::Show)];
-        if self.tools != 0 {
-            let submenu = crate::desktop::ACTIONS
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| self.tools & (1 << i) != 0)
-                .map(|(_, &(tool, name))| action(tr(name), TrayEvent::Tool(tool)))
-                .collect();
-            menu.push(
-                ksni::menu::SubMenu {
-                    label: tr("桌面工具").into(),
-                    submenu,
-                    ..Default::default()
-                }
-                .into(),
-            );
-        }
-        menu.extend([
+        let submenu = tray_tools(self.tools)
+            .map(|(_, tool, name)| action(tr(name), TrayEvent::Tool(tool)))
+            .collect();
+        vec![
+            StandardItem {
+                label: version_label(),
+                enabled: false,
+                ..Default::default()
+            }
+            .into(),
+            ksni::menu::SubMenu {
+                label: tr("桌面工具").into(),
+                submenu,
+                ..Default::default()
+            }
+            .into(),
             action(tr(CHECK_FOR_UPDATES), TrayEvent::CheckUpdates),
+            action(tr("打开设置"), TrayEvent::Show),
             MenuItem::Separator,
             action(tr("退出 Xoop"), TrayEvent::Quit),
-        ]);
-        menu
+        ]
     }
 }
 
@@ -170,9 +172,10 @@ mod tests {
             }
             for &(tool, _) in crate::desktop::ACTIONS {
                 if config.allows(tool) {
-                    assert_eq!(rx.try_recv(), Ok(TrayEvent::Tool(tool)));
+                    assert_eq!(rx.try_recv(), Ok(TrayEvent::Tool(TrayTool::Action(tool))));
                 }
             }
+            assert_eq!(rx.try_recv(), Ok(TrayEvent::Tool(TrayTool::ToggleNetwork)));
             assert!(rx.is_empty());
         }
     }
@@ -183,13 +186,28 @@ mod tests {
         let mut item = TrayItem::new(tx, false).unwrap();
         item.activate(0, 0);
         assert_eq!(rx.try_recv(), Ok(TrayEvent::Show));
-        for entry in item.menu() {
-            if let MenuItem::Standard(entry) = entry {
-                (entry.activate)(&mut item);
-            }
+        let menu = item.menu();
+        let [
+            MenuItem::Standard(version),
+            MenuItem::SubMenu(tools),
+            MenuItem::Standard(updates),
+            MenuItem::Standard(settings),
+            MenuItem::Separator,
+            MenuItem::Standard(quit),
+        ] = menu.as_slice()
+        else {
+            panic!("unexpected status menu");
+        };
+        assert_eq!(version.label, version_label());
+        assert!(!version.enabled);
+        assert_eq!(tools.label, tr("桌面工具"));
+        assert_eq!(updates.label, tr("检查更新"));
+        assert_eq!(settings.label, tr("打开设置"));
+        for entry in [updates, settings, quit] {
+            (entry.activate)(&mut item);
         }
-        assert_eq!(rx.try_recv(), Ok(TrayEvent::Show));
         assert_eq!(rx.try_recv(), Ok(TrayEvent::CheckUpdates));
+        assert_eq!(rx.try_recv(), Ok(TrayEvent::Show));
         assert_eq!(rx.try_recv(), Ok(TrayEvent::Quit));
         assert!(rx.is_empty());
     }

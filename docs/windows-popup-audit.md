@@ -1,8 +1,22 @@
 # Windows 截图窗口及工具栏核对表
 
-对照 CM-idea 的[截图工具 Lite 0.1.35](https://api.github.com/repositories/1347574896/commits/dab4924202d073dc22d1964abf72fb3725410ee1)和[晾衣架 0.1.16](https://api.github.com/repositories/1434826053/commits/a7fee54f0e554d5a15560f68058e2bc5420b291a)的窗口、事件及绘制代码。截图工具的上游路径相对于 `Native/Src/`，晾衣架的上游路径相对于仓库根目录。下表区分已接入的操作与尚有差异或需要在 Windows 比对的表现。尺寸采用逻辑像素。
+对照 CM-idea 的[截图工具 Lite 0.1.36](https://api.github.com/repositories/1347574896/commits/7c1f8f8dc8e39f32ce5da3267ec6825e6e80a6ca)和[晾衣架 0.1.16](https://api.github.com/repositories/1434826053/commits/a7fee54f0e554d5a15560f68058e2bc5420b291a)的窗口、事件及绘制代码。截图工具的上游路径相对于 `Native/Src/`，晾衣架的上游路径相对于仓库根目录。下表区分已接入的操作与尚有差异或需要在 Windows 比对的表现。尺寸采用逻辑像素。
 
 本表记录源码核对结果。旧版离屏预览和现有本地测试包可能早于这些改动，实际效果仍需在 Windows 上验证。
+
+### Lite 0.1.36 回归检查
+
+| 操作 | 应观察到的结果 |
+| --- | --- |
+| 打开鼠标状态模拟，切换全局和场景模式 | 光标旁的鼠标图示跟随，右键红色，松开恢复。滚轮方向保留 300 毫秒。图示不抢焦点。 |
+| 在不同缩放比例的屏幕四角取色 | 鼠标图示应避开取色放大镜，并留在当前屏幕内。 |
+| 给截图和演示设置不同的初始颜色，只为截图开启颜色跟随 | 截图换色会更新下次主色，演示保留自己的颜色。 |
+| 长截图第一帧放置行号，立刻滚动，再试偏移 | 起始行仍在。偏移时只移动选框，普通模式滚动页面。 |
+| 贴图后移动再关闭、恢复，最后销毁 | 恢复到上次位置。销毁后无法再恢复，原始文件还在。 |
+| 剪切板每页设 10，浏览三页再搜索 | 查找全量内容，清空搜索回原处。 |
+| 在演示中按 Ctrl+C、Ctrl+V，再单独双击 Ctrl | 复制粘贴不切换放大镜，双击切换一次。 |
+| 软件录制选择 2 线程，拖动工具栏到上下边缘 | 软件编码采用线程限制，工具栏遵循演示贴边设置。 |
+| 框选多栏文本并译为英文，翻译中另建会话 | 检查阅读顺序、长行和字号。旧任务不会写入新会话。 |
 
 ### Windows 启动
 
@@ -62,7 +76,7 @@
 | 拼图、合并和标注 | `Win/WinImageEdit.cpp`、`Win/ImageEditCollage.cpp`、`Win/ImageEditMerge.cpp`、`Win/ImageEditAnnot.cpp` | [studio/collage/editor](../src/desktop/studio/collage/editor.rs)、[studio/collage/document](../src/desktop/studio/collage/document.rs)、[board/collage](../src/desktop/board/collage.rs)、[board/toolbar/collage](../src/desktop/board/toolbar/collage.rs)、[studio/collage/artboard](../src/desktop/studio/collage/artboard.rs) | 15 个底栏工具与右侧属性区内嵌在编辑器中。标注、滤镜、水印和包浆使用截图绘制代码。全尺寸合成 PNG，预览缩放不改输出。按画板位置调整标注及撤销记录。合并文档走单独的页序和导出流程。 | 撤销优先处理活动工具或选中的标注，否则先撤销布局。需实测中文组合输入、混合选择、连续更改尺寸后的像素对齐和大图导出耗时。 |
 | 拼图分割和图层 | `Win/ImageEditCollage.cpp` | [studio/collage/editor/dividers](../src/desktop/studio/collage/editor/dividers.rs)、[studio/collage/partition](../src/desktop/studio/collage/partition.rs)、[studio/collage/editor/dividers/photo](../src/desktop/studio/collage/editor/dividers/photo.rs) | 多条分割线、端点、局部换图、八方向缩放、Shift 多选和混合框选。Ctrl+C/V 或 Alt 拖动会拆分复制的组，保留各块裁剪。支持粘贴系统图片。锁定后自动重排并提示插入位置。双击普通图片或分割块后可平移、缩放、旋转和拉伸。 | 多格模板按组选择。最多导入 16 页，分割复制后最多 256 个图片容器。密集分割、锁定布局与跨图层操作需实测。 |
 | 拼图锚点和键盘 | `Win/ImageEditAnnot.cpp`、`Win/WinImageEdit.cpp:846–998` | [锚点](../src/desktop/board/collage/anchor.rs)、[按键](../src/desktop/studio/collage/editor/dividers/anchor.rs)、[粘贴](../src/desktop/studio/collage/clipboard.rs) | 点左上角的锚点按钮或轻按 Ctrl，框选、拖动箭头、尺寸标注及自定义形状上的锚点。Tab 循环工具，Ctrl+X 仅清标注。 | 需核对输入焦点、拖到画布外松键与混合选择后的操作。 |
-| 拼图形状与属性 | `Tool/ToolSub.cpp:1052`、`Shape/ShapeCustom.cpp`、`Win/AnnotHost.cpp:2653–2693` | [属性面板](../src/desktop/board/toolbar/collage.rs)、[落点和撤销](../src/desktop/board/collage/trace.rs)、[曲线](../src/desktop/board/geometry/custom.rs) | 两行各四个属性按钮。自定义形状逐点落笔，Shift 绘制直线段。三点后可吸附起点闭合，右键保留开口。Delete 删除锚点，Ctrl+Z 逐步撤销。绘制中双击锚点断开切线联动，结束后双击切换相邻线段。 | 曲线用原图坐标计算，预览与导出共用路径。插值、缩放时线宽、选中手柄和输入框焦点需实测。 |
+| 拼图形状与属性 | `Tool/ToolSub.cpp:1052`、`Shape/ShapeCustom.cpp`、`Win/AnnotHost.cpp:2653–2693` | [属性面板](../src/desktop/board/toolbar/collage.rs)、[落点和撤销](../src/desktop/board/trace.rs)、[曲线](../src/desktop/board/geometry/custom.rs) | 两行各四个属性按钮。自定义形状逐点落笔，Shift 绘制直线段。三点后可吸附起点闭合，右键保留开口。Delete 删除锚点，Ctrl+Z 逐步撤销。绘制中双击锚点断开切线联动，结束后双击切换相邻线段。 | 曲线用原图坐标计算，预览与导出共用路径。插值、缩放时线宽、选中手柄和输入框焦点需实测。 |
 | 拼图背景色 | `Win/ImageEditColorPopup.cpp` | [board/palette/embedded](../src/desktop/board/palette/embedded.rs)、[studio/collage/editor](../src/desktop/studio/collage/editor.rs) | 200 × 292 的内嵌色板，距画布右缘 12。纵向跟随背景色行中心，窗口边缘保留 14。支持预设色、HEX、吸管、放大镜和 0% 到 100% 透明度。 | 窄窗口按可用空间缩小。跨屏取色和输入焦点待实测。 |
 | 晾衣架 | [晾衣架 0.1.16](https://api.github.com/repositories/1434826053/commits/a7fee54f0e554d5a15560f68058e2bc5420b291a) | [rack](../src/desktop/rack.rs) | Rust 和 CPUI 统一处理[窗口](../src/desktop/rack/surface.rs)、[主题](../src/desktop/rack/art.rs)、[卡片读写](../src/desktop/rack/cards.rs)、[鼠标和菜单](../src/desktop/rack/surface/commands.rs)。四套[主题素材及授权](../assets/windows/rack/README.md)随程序提供。 | [卡片动画](../src/desktop/rack/surface/motion.rs)在删除时预留下落区域，按物理像素合并旋转和缩放，550 毫秒后完成下落。高刷新率表现和[资源预览](../src/desktop/rack/surface/assets.rs)需实测。动图预览限制为 600 帧、64 MiB 解码像素，超出时回退到静态预览。 |
 | 信封、置物篮与文件拖放 | `src/ClipboardBubble.cpp`、`src/DragDrop.cpp` | [浮窗内容](../src/desktop/history/panel/envelope.rs)、[定位](../src/desktop/studio/floating.rs)、[文件拖放](../src/desktop/rack/surface/dropfiles.rs) | 浮窗位于各自图标下方，最大 380 × 550，包含顶部箭头，按当前屏幕工作区调整。信封展示剪贴板内容和截图，置物篮仅展示截图历史。[标签编辑](../src/desktop/history/panel/envelope/labels.rs)留在气泡内。关闭晾衣架时一起收起。卡片贴图成功后才从绳上取下。 | 检查浮窗开关与独立快捷键互不影响。目标程序若在鼠标松开前先读取文件列表，将沿用系统拖放行为。检查资源管理器、桌面、原目录、同名文件和多文件组合。 |

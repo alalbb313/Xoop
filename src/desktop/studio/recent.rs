@@ -25,6 +25,7 @@ impl Trail {
             && self.browsing()
         {
             *current = self.newer.swap_remove(0);
+            current.resume_lookup();
         }
         *self = Self::default();
     }
@@ -55,6 +56,7 @@ impl Trail {
         // A cached page may have missed changes while another page was open.
         // Refresh live preferences but keep its current tool and edits.
         current.configure_capture(cfg);
+        current.resume_lookup();
         if fresh {
             if cfg.remember_tool_style {
                 current.restore_tool_style(cfg.tool_style);
@@ -257,9 +259,15 @@ mod tests {
             false,
         )
         .unwrap();
-        current.preselect([-80, 30, 50, 45]);
         let mut trail = Trail::default();
         let mut cfg = crate::desktop::ToolsConfig::default();
+        let mut input = cpui::Input::default();
+        input.text = ",".into();
+        assert_eq!(current.recall_direction(&input), Some(true));
+        assert!(trail.navigate(&mut current, true, &history, &cfg));
+        assert!(trail.navigate(&mut current, false, &history, &cfg));
+        assert!(current.pin_selection().is_none());
+        current.preselect([-80, 30, 50, 45]);
         assert!(trail.navigate(&mut current, true, &history, &cfg));
         current.preselect([10, 10, 20, 20]);
         assert!(trail.navigate(&mut current, true, &history, &cfg));

@@ -8,7 +8,7 @@ use crate::desktop::{
     studio::reader::lines::{Caret, Document},
 };
 use anyhow::Result;
-use cpui::{AppControl, CursorIcon, Painter, Rect, Window};
+use cpui::{AppControl, Color, CursorIcon, Painter, Rect, Style, Window};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 const HINT: &str = "识别完成，文字可直接拖选复制，图片保持原样";
@@ -96,13 +96,37 @@ impl Pins {
             ui.request_repaint_after(Duration::from_millis(32));
         }
         let now = Instant::now();
-        ui.canvas(frame.size.0, frame.size.1)
-            .pointer_events_none()
-            .paint(|p| {
-                pin.view.text.paint(p, now);
-                pin.view
-                    .paint_chrome(p, frame.size, pin.view.text.pointer, now);
-            });
+        let pad = pin.view.shadow.map_or(0., |s| s.padding());
+        let (w, h) = pin.size;
+        ui.stack().fill().children(|ui| {
+            if let Some(shadow) = pin.view.shadow {
+                ui.container(Style::stack().fill().opacity(shadow.alpha))
+                    .children(|ui| {
+                        ui.canvas(frame.size.0, frame.size.1)
+                            .pointer_events_none()
+                            .paint(|p| {
+                                let r = shadow.bounds;
+                                crate::desktop::board::paint_drop_shadow(
+                                    p,
+                                    Rect::new(pad + r.x, pad + r.y, r.w, r.h),
+                                    shadow.radius,
+                                    shadow.scale,
+                                    Color::hex(shadow.color),
+                                );
+                            });
+                    });
+            }
+            if pin.view.text.ready() && pin.view.original.is_none() && !pin.ink.editing() {
+                ui.container(Style::row().absolute().left(pad).top(pad).size(w, h))
+                    .children(|ui| {
+                        ui.canvas(w, h).pointer_events_none().paint(|p| {
+                            pin.view.text.paint(p, now);
+                            pin.view
+                                .paint_chrome(p, pin.size, pin.view.text.pointer, now);
+                        });
+                    });
+            }
+        });
         true
     }
 }
@@ -110,7 +134,17 @@ impl Pins {
 impl Pin {
     pub(super) fn position_ocr(&mut self, ui: &mut Ui<'_>) {
         let visible = self.view.text.ready() && self.view.original.is_none() && !self.ink.editing();
-        let placement = visible.then(|| (self.frame(), self.view.top));
+        // Share the click-through overlay with the shadow so its transparent
+        // margin never extends the interactive bounds or offsets OCR hits.
+        let placement = (visible || self.view.shadow.is_some()).then(|| {
+            let mut frame = self.frame();
+            if let Some(shadow) = self.view.shadow {
+                let pad = shadow.padding();
+                frame.origin = (frame.origin.0 - pad, frame.origin.1 - pad);
+                frame.size = (frame.size.0 + 2. * pad, frame.size.1 + 2. * pad);
+            }
+            (frame, self.view.top)
+        });
         if self.view.text.placement != placement {
             self.view.text.placement = placement;
             ui.waker().wake();
@@ -134,7 +168,7 @@ impl Pin {
         }
         // The text geometry describes the full bitmap, never a cropped view.
         self.view.crop = None;
-        let source = self.ink.composite(b);
+        let source = self.ink.content_bitmap(b);
         let (send, receive) = mpsc::channel();
         let wake = ui.waker();
         let task = std::thread::Builder::new()

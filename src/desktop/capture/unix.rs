@@ -15,8 +15,8 @@ mod native;
 pub(in crate::desktop) use native::live_hit;
 #[cfg(target_os = "macos")]
 pub(super) use native::system_audio::SystemAudio;
-pub(super) use native::top_level_frames;
 pub(in crate::desktop) use native::{cursor_image, exclude_overlay};
+pub(super) use native::{element_frames, top_level_frames};
 
 pub(in crate::desktop) fn desktop_rect() -> [i32; 4] {
     native::monitors()
@@ -77,11 +77,22 @@ impl Capture {
     }
 }
 
-pub(in crate::desktop::capture) fn element_frames(
-    hit: WindowHit,
-    at: (i32, i32),
-) -> Vec<WindowFrame> {
-    native::element_frames(hit, at)
+// AX exposes fractional Quartz points. Enclose both edges in the frozen
+// image's integer grid without changing display, window or capture geometry.
+#[cfg(any(target_os = "macos", test))]
+fn element_bounds(x: f64, y: f64, width: f64, height: f64) -> Option<WindowFrame> {
+    let right = x + width;
+    let bottom = y + height;
+    let range = f64::from(i32::MIN)..=f64::from(i32::MAX);
+    if right <= x || bottom <= y || ![x, y, right, bottom].iter().all(|v| range.contains(v)) {
+        return None;
+    }
+    Some((
+        x.floor() as i32,
+        y.floor() as i32,
+        right.ceil() as i32,
+        bottom.ceil() as i32,
+    ))
 }
 
 pub(in crate::desktop::capture) fn monitors() -> Vec<[i32; 4]> {
@@ -116,6 +127,21 @@ pub(super) fn system_read(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fractional_control_bounds_cover_every_touched_pixel() {
+        use super::element_bounds;
+        assert_eq!(element_bounds(4.75, 2.5, 6.5, 7.5), Some((4, 2, 12, 10)));
+        assert_eq!(
+            element_bounds(-302.25, -9.75, 102.5, 14.5),
+            Some((-303, -10, -199, 5))
+        );
+        assert_eq!(element_bounds(-5., 7., 8., 9.), Some((-5, 7, 3, 16)));
+        assert!(element_bounds(1.5, 2.5, 0., 8.).is_none());
+        assert!(element_bounds(1., 2., 9., -1.).is_none());
+        assert!(element_bounds(f64::NAN, 1., 8., 9.).is_none());
+        assert!(element_bounds(1., 2., f64::INFINITY, 9.).is_none());
+    }
+
     #[test]
     #[ignore = "Requires macOS Vision or Tesseract with English data"]
     fn native_ocr_recognizes_synthetic_cpui_text_and_preserves_its_location() {

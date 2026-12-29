@@ -184,7 +184,7 @@ impl Panel {
                     .button(tr("新建翻译"))
                     .icon(IconName::Plus)
                     .w_fill()
-                    .disabled(busy)
+                    .disabled(self.sessions.loading)
                     .clicked();
                 ui.scroll().fill().pr(6).gap(4).children(|ui| {
                     for (i, e) in self.history.iter().enumerate() {
@@ -256,14 +256,16 @@ impl Panel {
                     }
                 });
             });
-        if busy {
+        if busy && !create {
             return;
         }
         if let Some(i) = remove {
             self.remove_session(i, text);
             ui.request_repaint();
         } else if clear || create {
-            let route = self.current.as_ref().unwrap().route;
+            let Some(route) = self.current.as_ref().map(|d| d.route) else {
+                return;
+            };
             text.clear();
             self.set(route, text);
             if clear {
@@ -286,6 +288,9 @@ impl Panel {
     }
 
     pub(super) fn remove_session(&mut self, i: usize, text: &mut String) {
+        if i >= self.history.len() {
+            return;
+        }
         let item = self.history.remove(i);
         self.sessions.changed(&self.history);
         match self.session {
@@ -301,9 +306,8 @@ impl Panel {
     pub(super) fn start_session(&mut self) {
         if let Some(i) = self.history.iter().position(|e| e.source.is_empty()) {
             self.session = Some(i);
-        } else {
-            self.history
-                .insert(0, self.current.as_ref().unwrap().clone());
+        } else if let Some(draft) = self.current.clone() {
+            self.history.insert(0, draft);
             self.history.truncate(30);
             self.sessions.changed(&self.history);
             self.session = Some(0);

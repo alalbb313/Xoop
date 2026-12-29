@@ -1,5 +1,5 @@
-//! Long captures are confined to the confirmed rectangle. Page movement runs
-//! independently of capture and stitching until the user takes over.
+//! Page movement runs independently of capture and stitching until the user
+//! takes over. Selection offset pauses the page driver and adds known rows.
 #[cfg(windows)]
 mod drive;
 #[cfg(unix)]
@@ -646,8 +646,12 @@ impl Long {
         self.suspend();
         let now = Instant::now();
         self.progress = Progress::new(now);
-        self.probe = self.visible_area;
-        self.settling |= self.target.is_none() && !self.visible_area;
+        // A manual scroll may already be in flight when the native aperture
+        // opens. Match the first sample against the frozen selection. Never
+        // replace that selection with a later, already-scrolled frame.
+        self.probe = self.visible_area || manual.is_some();
+        self.settling =
+            manual.is_none() && (self.settling || self.target.is_none() && !self.visible_area);
         self.visible_area = true;
         if let Some(delta) = manual {
             self.mode = Mode::Follow;
@@ -657,7 +661,41 @@ impl Long {
             self.mode = Mode::Auto;
             self.status = "运行中".into();
         }
-        self.next = now + Duration::from_millis(45);
+        self.next = now + Duration::from_millis(if manual.is_some() { 16 } else { 45 });
+    }
+
+    pub(in crate::desktop) fn offset(
+        &mut self,
+        from: u32,
+        to: u32,
+        read: impl FnOnce(u32, u32) -> Result<RgbaImage>,
+    ) -> Result<()> {
+        debug_assert!(!self.active());
+        if from == to {
+            return Ok(());
+        }
+        let page = Arc::make_mut(&mut self.page);
+        let height = page.image.height();
+        page.offset(from, to, read)?;
+        self.prepended = self.prepended.saturating_add(page.added_top);
+        self.generation = self.generation.wrapping_add(1);
+        if height != page.image.height() {
+            self.content_generation = self.generation;
+        }
+        // Resuming in the original rectangle should probe for a new seam,
+        // even when offset was used before any ordinary page scrolling.
+        self.visible_area = true;
+        self.settling = false;
+        self.awaiting_seam = false;
+        Ok(())
+    }
+
+    pub(in crate::desktop) fn resume(&mut self, auto: bool) {
+        self.run(None);
+        if !auto {
+            self.follow();
+            self.status = FOLLOW.into();
+        }
     }
     pub(in crate::desktop) fn auto(&self) -> bool {
         self.mode == Mode::Auto
@@ -780,7 +818,7 @@ mod tests {
         });
         let page = |y| image::imageops::crop_imm(&image, 0, y, 160, 180).to_image();
         let mut c = Long::new([2, 4, 160, 180], page(0));
-        c.run(Some(-120));
+        c.run(None);
         let now = Instant::now();
         c.receive(Ok(Some(capture::Page::new(page(2)).into())), now);
         assert_eq!((c.generation, c.content_generation), (1, 1));
@@ -795,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn overlay_settles_before_manual_or_automatic_motion() {
+    fn only_automatic_capture_can_replace_the_initial_frame() {
         let frame = |value| RgbaImage::from_pixel(36, 64, image::Rgba([value, value, value, 255]));
         let initial = capture::Page::new(frame(80));
         let mut frames = [0, 68, 124, 124].into_iter();
@@ -805,19 +843,27 @@ mod tests {
         assert_eq!(fresh.image, frame(124));
         assert!(settle(&initial, || Ok(frame(0))).is_err());
         assert!(settle(&initial, || Ok(frame(80))).unwrap().is_none());
-        for manual in [None, Some(-120)] {
-            let mut s = scene();
-            s.run(manual);
-            assert!(s.settling);
-            let pulse = s.queued_wheel;
-            s.receive(
-                Ok(Some(capture::Page::new(frame(86)).into())),
-                Instant::now(),
-            );
-            assert!(!s.settling);
-            assert_eq!(s.queued_wheel, pulse);
-            assert_eq!(s.page.image, frame(86));
-        }
+        let mut s = scene();
+        s.run(None);
+        assert!(s.settling);
+        s.receive(
+            Ok(Some(capture::Page::new(frame(86)).into())),
+            Instant::now(),
+        );
+        assert!(!s.settling);
+        assert_eq!(s.page.image, frame(86));
+
+        let mut manual = Long::new([2, 4, 36, 64], frame(80));
+        manual.run(Some(-120));
+        assert!(!manual.settling && manual.probe);
+        let unmatched = manual
+            .page
+            .patch(&frame(124))
+            .map_err(|e| anyhow::Error::new(Unmatched(e)));
+        assert!(unmatched.is_err());
+        manual.receive(unmatched, Instant::now());
+        assert_eq!(manual.page.image, frame(80));
+        assert_eq!(manual.take_wheel(), None);
     }
 
     #[test]
@@ -828,26 +874,23 @@ mod tests {
         let crop = |y, h| image::imageops::crop_imm(&doc, 0, y, 160, h).to_image();
         let mut c = Long::new([2, 4, 160, 180], crop(0, 180));
         c.run(Some(-120));
-        let mut frames = [0, 42].into_iter();
-        let result = settle(&c.page, || Ok(crop(frames.next().unwrap(), 180)));
-        let now = Instant::now();
-        c.receive(result.map(|page| page.map(Into::into)), now);
+        assert!(!c.settling);
+        assert_eq!(c.take_wheel(), None);
+        c.receive(c.page.patch(&crop(42, 180)), Instant::now());
         assert_eq!(c.page.image, crop(0, 222));
         assert_eq!(c.page.viewport(), 42);
-        assert_eq!(c.take_wheel(), None);
-        c.receive(Ok(None), now);
         assert_eq!(c.take_wheel(), Some(-120));
         assert_eq!(c.take_wheel(), None);
     }
 
     #[test]
-    fn burst_preserves_settle_deadline_and_samples_between_notches() {
+    fn burst_preserves_initial_probe_and_samples_between_notches() {
         let mut c = scene();
         c.run(Some(-120));
         let deadline = c.next;
         c.pending = true;
         c.run(Some(-180));
-        assert!(c.pending && c.settling);
+        assert!(c.pending && c.probe && !c.settling);
         assert_eq!(c.next, deadline);
         assert_eq!(c.take_wheel(), None);
         let now = Instant::now();

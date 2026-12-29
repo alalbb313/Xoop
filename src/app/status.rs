@@ -2,6 +2,7 @@
 //! close so the same CPUI view can be reopened from the Dock or status menu.
 use super::{CHECK_FOR_UPDATES, Settings, settings};
 use crate::i18n::tr;
+use crate::platform::status::{TrayTool, tray_tool, tray_tools, version_label};
 use anyhow::{Context as _, Result};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -37,7 +38,7 @@ struct SettingsHost {
 thread_local! {
     // Defer CPUI work until AppKit has finished dispatching the menu event.
     static TOOL_MASK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    static TOOL_PENDING: std::cell::Cell<Option<crate::desktop::Action>> = const { std::cell::Cell::new(None) };
+    static TOOL_PENDING: std::cell::Cell<Option<TrayTool>> = const { std::cell::Cell::new(None) };
     static CHECK_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static VISIBILITY: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static HIDE_DOCK_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -67,7 +68,7 @@ pub(super) fn set_tools(mask: u32) {
     }
 }
 
-pub(super) fn take_tool() -> Option<crate::desktop::Action> {
+pub(super) fn take_tool() -> Option<TrayTool> {
     TOOL_PENDING.take()
 }
 
@@ -219,8 +220,8 @@ define_class!(
         }
         #[unsafe(method(runXoopTool:))]
         fn tool(&self,sender:&NSMenuItem) {
-            if let Some(&(action,_))=crate::desktop::ACTIONS.get(sender.tag() as usize) {
-                TOOL_PENDING.set(Some(action));
+            if let Some(tool)=tray_tool(sender.tag() as usize) {
+                TOOL_PENDING.set(Some(tool));
                 HOST.with_borrow(|h|if let Some(host)=h {host.wake.wake()});
             }
         }
@@ -547,31 +548,24 @@ pub(super) fn update_menu() {
                 &NSString::from_str(key),
             )
         };
-        let version = format!("{} {}", tr("版本"), env!("CARGO_PKG_VERSION"));
-        add(&version, None, "").setEnabled(false);
-        let mask = TOOL_MASK.get();
-        if mask != 0 {
-            let name = tr("桌面工具");
-            let tools = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(name));
-            tools.setAutoenablesItems(false);
-            tools.setShowsStateColumn(false);
-            tools.setFont(Some(&NSFont::menuFontOfSize(size)));
-            for (i, &(_, label)) in crate::desktop::ACTIONS.iter().enumerate() {
-                if mask & (1 << i) == 0 {
-                    continue;
-                }
-                let entry = tools.addItemWithTitle_action_keyEquivalent(
-                    &NSString::from_str(tr(label)),
-                    Some(sel!(runXoopTool:)),
-                    &NSString::from_str(""),
-                );
-                entry.setTag(i as isize);
-                entry.setTarget(Some(&delegate));
-            }
-            add(name, None, "").setSubmenu(Some(&tools));
+        add(&version_label(), None, "").setEnabled(false);
+        let name = tr("桌面工具");
+        let tools = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(name));
+        tools.setAutoenablesItems(false);
+        tools.setShowsStateColumn(false);
+        tools.setFont(Some(&NSFont::menuFontOfSize(size)));
+        for (i, _, label) in tray_tools(TOOL_MASK.get()) {
+            let entry = tools.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str(tr(label)),
+                Some(sel!(runXoopTool:)),
+                &NSString::from_str(""),
+            );
+            entry.setTag(i as isize);
+            entry.setTarget(Some(&delegate));
         }
+        add(name, None, "").setSubmenu(Some(&tools));
         add(tr(CHECK_FOR_UPDATES), Some(sel!(checkXoopUpdates:)), "").setTarget(Some(&delegate));
-        add(tr("设置…"), Some(sel!(openXoopSettings:)), ",").setTarget(Some(&delegate));
+        add(tr("打开设置"), Some(sel!(openXoopSettings:)), ",").setTarget(Some(&delegate));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         add(tr("退出 Xoop"), Some(sel!(quitXoopFromStatus:)), "q").setTarget(Some(&delegate));
     }

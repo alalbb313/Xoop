@@ -315,6 +315,12 @@ fn layout_changes_keep_translation_and_never_recopy_or_discard_edits() {
             ..Default::default()
         };
         assert!(reader.apply_layout(1., &fonts));
+        for scale in [1.25, 1.5, 2., 1.] {
+            assert!(reader.pristine.needs_scale(scale));
+            assert!(!reader.apply_layout(scale, &fonts));
+            assert!(!reader.pristine.needs_scale(scale));
+            assert_eq!(reader.doc.all_text(), before);
+        }
         for reflow in [true, false] {
             reader.reflow = reflow;
             assert!(!reader.apply_layout(1., &fonts));

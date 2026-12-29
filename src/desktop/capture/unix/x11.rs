@@ -51,22 +51,61 @@ pub(super) fn focused() -> Option<[i32; 4]> {
     Some([r.x as i32, r.y as i32, r.w as i32, r.h as i32])
 }
 
-pub(super) fn element_frames(hit: WindowHit, (x, y): (i32, i32)) -> Vec<WindowFrame> {
+// X11 clips descendants to the parent's drawable interior. Geometry excludes
+// the child's painted border, but a pointer on that border still hits it.
+fn child_bounds(
+    clip: WindowFrame,
+    client: WindowFrame,
+    border: u16,
+    depth: u8,
+    (x, y): (i32, i32),
+) -> Option<(WindowFrame, WindowFrame)> {
+    // InputOnly event surfaces can cover real controls but paint no pixels.
+    if depth == 0 {
+        return None;
+    }
+    let (l, t, r, b) = client;
+    let visible = |pad: i32| {
+        (
+            clip.0.max(l - pad),
+            clip.1.max(t - pad),
+            clip.2.min(r + pad),
+            clip.3.min(b + pad),
+        )
+    };
+    let frame = visible(i32::from(border));
+    (frame.0 <= x && x < frame.2 && frame.1 <= y && y < frame.3).then(|| (frame, visible(0)))
+}
+
+pub(in crate::desktop::capture) fn element_frames(
+    hit: WindowHit,
+    (x, y): (i32, i32),
+    current: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(&[WindowFrame]),
+) -> (Vec<WindowFrame>, bool) {
+    if !current() {
+        return (vec![], false);
+    }
     let Ok((conn, index)) = x11rb::connect(None) else {
-        return Vec::new();
+        return (vec![], false);
     };
     let root = conn.setup().roots[index].root;
     let (Ok(x), Ok(y)) = (i16::try_from(x), i16::try_from(y)) else {
-        return vec![];
+        return (vec![], false);
     };
     let mut win = hit.hwnd as u32;
     let mut frames = vec![];
+    let at = (i32::from(x), i32::from(y));
+    let mut clip = hit.frame;
     for _ in 0..24 {
+        if !current() {
+            break;
+        }
         let Ok(request) = conn.translate_coordinates(root, win, x, y) else {
             break;
         };
         let Ok(next) = request.reply() else { break };
-        if next.child == 0 || next.child == win {
+        if !next.same_screen || next.child == 0 || next.child == win || !current() {
             break;
         }
         win = next.child;
@@ -79,10 +118,36 @@ pub(super) fn element_frames(hit: WindowHit, (x, y): (i32, i32)) -> Vec<WindowFr
         let (Ok(origin), Ok(size)) = (origin.reply(), size.reply()) else {
             break;
         };
+        if !origin.same_screen || size.root != root || !current() {
+            break;
+        }
         let (l, t) = (i32::from(origin.dst_x), i32::from(origin.dst_y));
-        frames.push((l, t, l + i32::from(size.width), t + i32::from(size.height)));
+        let client = (l, t, l + i32::from(size.width), t + i32::from(size.height));
+        let Some((frame, interior)) = child_bounds(clip, client, size.border_width, size.depth, at)
+        else {
+            break;
+        };
+        frames.push(frame);
+        progress(&frames);
+        clip = interior;
+        if at.0 < clip.0 || at.0 >= clip.2 || at.1 < clip.1 || at.1 >= clip.3 {
+            break;
+        }
     }
-    frames
+    (frames, false)
+}
+
+#[test]
+fn x11_child_bounds_respect_borders_parent_clipping_and_input_only_surfaces() {
+    let parent = (-90, 8, 320, 220);
+    let child = (-120, 10, 52, 52);
+    assert_eq!(
+        child_bounds(parent, child, 2, 24, (53, 30)),
+        Some(((-90, 8, 54, 54), (-90, 10, 52, 52)))
+    );
+    assert_eq!(child_bounds(parent, child, 2, 24, (54, 30)), None);
+    assert_eq!(child_bounds(parent, child, 2, 24, (-91, 30)), None);
+    assert_eq!(child_bounds(parent, child, 0, 0, (-20, 30)), None);
 }
 
 pub(in crate::desktop) fn exclude_overlay(_id: usize) -> bool {

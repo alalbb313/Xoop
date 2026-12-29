@@ -61,10 +61,10 @@ impl Default for SelectionStyle {
 }
 
 impl SelectionStyle {
-    pub(super) fn set_radius(&mut self, track: Rect, x: f32) {
+    pub(super) fn set_radius(&mut self, track: Rect, x: f32, max: u32) {
         let scale = track.w / 100.;
         let t = ((x - track.x) / scale - 7.) / 86.;
-        self.radius = (1. + t.clamp(0., 1.) * 255.).round() as u32;
+        self.radius = (1. + t.clamp(0., 1.) * (max - 1) as f32).round() as u32;
         self.last_radius = self.radius;
     }
     fn toggle_radius(&mut self) {
@@ -76,11 +76,10 @@ impl SelectionStyle {
         }
     }
     fn normalized(mut self) -> Self {
-        self.radius = self.radius.min(256);
         self.last_radius = if self.radius != 0 {
             self.radius
         } else if self.last_radius != 0 {
-            self.last_radius.min(256)
+            self.last_radius
         } else {
             Self::default().last_radius
         };
@@ -90,6 +89,31 @@ impl SelectionStyle {
 }
 
 impl Board {
+    fn radius_scale(&self, r: Region) -> f32 {
+        let full = self.full();
+        let size = self
+            .dock
+            .last_size
+            .unwrap_or((full.w as f32, full.h as f32));
+        let view = View::new(size, full, false, 0.);
+        self.dock.screen(size, false, view.rect(r)).scale / view.scale.0
+    }
+
+    pub(super) fn radius_limit(&self, r: Region) -> u32 {
+        // Round the logical maximum up. The renderer clamps the final arc
+        // to the physical half-side even at fractional monitor scales.
+        ((r.w.min(r.h) as f32 * 0.5 / self.radius_scale(r)).ceil() as u32).max(1)
+    }
+
+    pub(super) fn export_style(&self, r: Region) -> SelectionStyle {
+        let mut style = self.selection_style;
+        if style.radius > 0 {
+            style.radius = ((style.radius as f32 * self.radius_scale(r)).round() as u32)
+                .min(r.w.min(r.h).div_ceil(2));
+        }
+        style
+    }
+
     pub(in crate::desktop) fn restore_selection_style(&mut self, style: SelectionStyle) {
         if !self.demo && !self.file && !matches!(self.primary, Tool::Long | Tool::Record) {
             self.selection_style = style.normalized();
@@ -120,8 +144,9 @@ impl Board {
             Shadow => self.selection_style.shadow ^= true,
             Radius => self.selection_style.toggle_radius(),
             Slider(track) => {
-                self.selection_style.set_radius(track, pos.0);
-                self.drag = Some(Drag::Radius(track));
+                let max = self.radius_limit(self.selected.unwrap_or_else(|| self.full()));
+                self.selection_style.set_radius(track, pos.0, max);
+                self.drag = Some(Drag::Radius(track, max));
                 // Commit the slider once on pointer release.
                 return true;
             }
@@ -137,7 +162,7 @@ impl Board {
     }
     pub(super) fn styled(&self, r: Region) -> RgbaImage {
         let source = self.render(r);
-        let style = self.selection_style;
+        let style = self.export_style(r);
         if style.radius == 0 && !style.shadow {
             return source;
         }
@@ -261,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_style_values_are_bounded_and_other_modes_keep_clean_pixels() {
+    fn remembered_radius_is_limited_by_the_crop_instead_of_a_fixed_ceiling() {
         let saved = SelectionStyle {
             radius: 880,
             last_radius: 0,
@@ -271,12 +296,24 @@ mod tests {
         assert_eq!(
             saved.normalized(),
             SelectionStyle {
-                radius: 256,
-                last_radius: 256,
+                radius: 880,
+                last_radius: 880,
                 shadow: true,
                 color: 0x123456
             }
         );
+        let mut current = board(Action::Capture, false);
+        current.restore_selection_style(saved);
+        assert_eq!(current.export_style(current.full()).radius, 240);
+        let large = Region {
+            x: 0,
+            y: 0,
+            w: 2200,
+            h: 1700,
+        };
+        assert_eq!(current.radius_limit(large), 850);
+        assert_eq!(current.export_style(large).radius, 850);
+        assert_eq!(current.radius_limit(Region { w: 1, ..large }), 1);
         for (action, file) in [
             (Action::Long, false),
             (Action::Video, false),

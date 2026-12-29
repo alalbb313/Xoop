@@ -18,7 +18,11 @@ mod visibility;
 
 use super::{
     Action, RackPopup,
-    board::{Board, Output, background::load_image, ink::Ink},
+    board::{
+        Board, Output,
+        background::load_image,
+        ink::{Ink, PinLayers},
+    },
     capture::{self, Recorder, Shot},
     history::{self, Content, History},
 };
@@ -203,6 +207,7 @@ pub(super) struct Studio {
     recent: recent::Recent,
     trail: recent::Trail,
     toast: Option<(Instant, bool)>,
+    recording_toast: Option<toast::Saving>,
     collage: collage::Collage,
     quick: Option<QuickRequest>,
     pub(super) shortcuts: [Option<super::Binding>; 3],
@@ -241,6 +246,7 @@ enum Origin {
 enum Request {
     Pin(Content),
     Edit(RgbaImage),
+    EditPin(RgbaImage, PinLayers),
     Open(PathBuf),
     Output(Output),
     TranslateText(String),
@@ -269,6 +275,21 @@ impl Studio {
             return Some((board.demo, style));
         }
         self.collage.take_tool_style().map(|style| (false, style))
+    }
+
+    pub(super) fn take_tool_color(&mut self) -> Option<(super::ToolbarKind, u32)> {
+        use super::ToolbarKind::{Capture, Demo};
+        if let Some(board) = &mut self.board
+            && let Some(rgb) = board.take_tool_color()
+        {
+            return Some((if board.demo { Demo } else { Capture }, rgb));
+        }
+        self.ink
+            .as_mut()
+            .and_then(Ink::take_tool_color)
+            .or_else(|| self.collage.take_tool_color())
+            .or_else(|| self.pins.take_tool_color())
+            .map(|rgb| (Capture, rgb))
     }
 
     fn close_rack_popup(&mut self, app: &mut AppControl<'_>) {
@@ -482,6 +503,20 @@ impl Studio {
                 .is_some_and(|(_, job)| !matches!(job, Delayed::Capture(_)))
     }
 
+    pub(super) fn tap_binding(&self) -> Option<super::Binding> {
+        self.board.as_ref()?.tap_binding()
+    }
+
+    pub(super) fn picker_lens(&self) -> Option<cpui::Rect> {
+        self.board.as_ref()?.picker_lens
+    }
+
+    pub(super) fn pointer_scene(&self) -> (bool, bool) {
+        self.board
+            .as_ref()
+            .map_or((false, false), |board| board.pointer_scene())
+    }
+
     pub fn busy(&self) -> bool {
         self.board.is_some() || self.snapshot.is_some()
     }
@@ -555,6 +590,7 @@ impl Studio {
             "collage",
             "recent",
             "key-toast",
+            "recording-toast",
             "key-overlay",
             "video-surface",
             "tool-strip",
@@ -641,13 +677,19 @@ impl Studio {
         match request {
             // A second editor (e.g. from the collage window) must not replace
             // a selection waiting for a file picker to return.
-            Request::Edit(_) | Request::Open(_) if self.picker.is_some() => {
+            Request::Edit(_) | Request::EditPin(..) | Request::Open(_) if self.picker.is_some() => {
                 self.focus_picker();
             }
             Request::Pin(item) => self.pin_content(item, None, app),
             Request::Error(e) => self.notify(app, e),
             Request::Edit(rgba) => {
                 self.board(app, Shot { x: 0, y: 0, rgba }, Action::Edit, true)?
+            }
+            Request::EditPin(rgba, layers) => {
+                self.board(app, Shot { x: 0, y: 0, rgba }, Action::Edit, true)?;
+                if let Some(board) = &mut self.board {
+                    board.restore_pin_layers(layers);
+                }
             }
             Request::Open(path) => {
                 let shot = Shot {
@@ -703,8 +745,18 @@ impl Studio {
                     return self.dispatch(app, Request::TranslateText(text));
                 }
                 let origin = self.origin();
+                let mut document = None;
                 let pin_text = if let Output::Pin(pixels) = &output {
                     self.pins.reserve(pixels.len())?;
+                    // A translated pin already has its own rendered text. Do
+                    // not replace it with the source-language capture.
+                    if !self
+                        .reader
+                        .as_ref()
+                        .is_some_and(reader::Reader::copy_translation_image)
+                    {
+                        document = self.board.as_ref().and_then(Board::pin_document);
+                    }
                     self.reader
                         .as_mut()
                         .filter(|_| {
@@ -730,7 +782,11 @@ impl Studio {
                             Origin::Edited => None,
                         };
                         let picture = self.confirmed(pixels, origin);
-                        self.pins.image(app, picture, position, pin_text);
+                        let (source, layers) = match document {
+                            Some((source, layers)) => (bitmap(source), Some(layers)),
+                            None => (picture, None),
+                        };
+                        self.pins.image(app, source, position, pin_text, layers);
                     }
                     Output::Ocr(_) | Output::InlineTranslate(_) => {
                         unreachable!("OCR keeps the board open")
@@ -856,7 +912,7 @@ impl Studio {
                 let file = recording_path(mp4, self.gif_format)?;
                 let record = Recorder::start_with_options(rect, &file, self.demo_options)?;
                 self.recording = Some((record, Instant::now(), file));
-                self.ink = Some(Ink::new(rect));
+                self.ink = Some(Ink::new(rect, self.demo_options.toolbar));
                 self.position_recorder = Some(rect);
                 app.open_window(
                     win("record"),
@@ -878,7 +934,10 @@ impl Studio {
             self.rack_popup = None;
         }
         self.history.poll();
-        if let Some(path) = self.board.as_mut().and_then(Board::take_demo_recording) {
+        let saving = self.board.as_ref().and_then(Board::recording_save_started);
+        let recorded = self.board.as_mut().and_then(Board::take_demo_recording);
+        self.sync_recording_toast(app, saving, recorded.is_some());
+        if let Some(path) = recorded {
             super::rack::recording(&path);
             self.history.recording(&path);
         }
@@ -1172,6 +1231,10 @@ impl Studio {
         }
         if id == win("key-toast") {
             self.toast_ui(ui);
+            return true;
+        }
+        if id == win("recording-toast") {
+            self.recording_toast_ui(ui);
             return true;
         }
         if id == super::board::qr_window() {

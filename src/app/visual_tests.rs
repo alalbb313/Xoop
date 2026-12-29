@@ -25,6 +25,24 @@ pub(super) struct TestView {
     pub(super) cx: App,
     pub(super) view: Surface,
 }
+
+#[test]
+fn tray_network_toggle_only_changes_the_speed_setting() {
+    let mut cfg = Config::default();
+    cfg.tools.capture_enabled = false;
+    let owner = Settings::test_window(cfg);
+    let executor = Rc::new(LocalExecutor::new());
+    let mut cx = App::new(&owner, &executor);
+    let mut settings = owner.borrow_mut();
+    let original = settings.cfg.tools;
+    let mut expected = original;
+    expected.show_speed = !original.show_speed;
+    for tools in [expected, original] {
+        settings.tray_tool(platform::status::TrayTool::ToggleNetwork, &mut cx);
+        assert_eq!(settings.cfg.tools, tools);
+    }
+}
+
 impl cpui::App for TestView {
     fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
         let mut window = Window::new(ui);

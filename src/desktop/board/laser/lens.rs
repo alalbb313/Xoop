@@ -102,6 +102,12 @@ impl Default for Lens {
 }
 
 impl Lens {
+    pub(super) fn adjust_zoom(&mut self, steps: i8) {
+        if steps != 0 {
+            self.zoom = (self.zoom * 1.1_f32.powi(i32::from(steps))).clamp(1.2, 4.);
+        }
+    }
+
     pub(super) fn update(
         &mut self,
         ui: &mut Ui<'_>,
@@ -117,10 +123,6 @@ impl Lens {
             self.last = None;
             return;
         };
-        let input = ui.input();
-        if input.command && input.scroll != 0. {
-            self.zoom = (self.zoom * if input.scroll < 0. { 1.1 } else { 1. / 1.1 }).clamp(1.2, 4.);
-        }
         let scale = 1. / view.scale.0.max(0.01);
         let center = view.pixel(at);
         self.rect = Rect::new(
@@ -316,6 +318,19 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn zoom_follows_each_wheel_step_and_stays_within_lens_limits() {
+        let mut lens = Lens::default();
+        lens.adjust_zoom(2);
+        assert!((lens.zoom - 1.815).abs() < 0.001);
+        lens.adjust_zoom(-2);
+        assert!((lens.zoom - 1.5).abs() < 0.001);
+        lens.adjust_zoom(-16);
+        assert_eq!(lens.zoom, 1.2);
+        lens.adjust_zoom(16);
+        assert_eq!(lens.zoom, 4.);
+    }
+
     #[test]
     fn live_lens_never_covers_its_source_even_on_a_narrow_monitor_or_crop() {
         for area in [

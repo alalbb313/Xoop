@@ -27,6 +27,7 @@ pub(in crate::app) enum Slider {
     Height,
     TaskbarChannel(usize),
     TaskbarBackgroundOpacity,
+    PinBorderRadius,
 }
 impl Slider {
     fn info(self, c: &Config) -> (&'static str, u32, u32, u32, &'static str) {
@@ -49,6 +50,13 @@ impl Slider {
                 "像素",
             ),
             Border => ("边框宽度", c.border, 0, 10, "像素"),
+            PinBorderRadius => (
+                "贴图边框圆角",
+                c.tools.pin_border_radius.min(24).into(),
+                0,
+                24,
+                "像素",
+            ),
             Opacity => ("强调色不透明度", c.opacity, 0, 100, "%"),
             Delay => ("触发延迟", c.delay, 0, 1000, "秒"),
             Gap => (
@@ -103,7 +111,7 @@ impl Slider {
         }
     }
     fn track_width(self, c: &Config) -> f32 {
-        if matches!(self, Self::TaskbarChannel(_)) {
+        if matches!(self, Self::TaskbarChannel(_) | Self::PinBorderRadius) {
             return COMPACT_TRACK;
         }
         if matches!(self, Self::Side(_) | Self::ExternalBar | Self::Gap)
@@ -170,6 +178,7 @@ impl Slider {
             Animation => c.animation = 4 - n as usize,
             ExternalBar => c.external_bar = n,
             Border => c.border = n,
+            PinBorderRadius => c.tools.pin_border_radius = n as u8,
             Opacity => c.opacity = n,
             Delay => c.delay = n,
             Gap => c.gap = n,
@@ -354,6 +363,31 @@ impl Settings {
         self.toggle_with_accessory(label, on, f, None, cx)
     }
 
+    fn toggle_row(&self, label: &'static str, on: bool, accessory: Option<AnyElement>) -> Div {
+        self.row()
+            .id(label)
+            .min_h(px(38.))
+            .h_auto()
+            .py(px(8.))
+            .gap(px(8.))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .when(crate::i18n::is_rtl(), |d| d.flex_row_reverse())
+                    .child(div().min_w_0().child(label))
+                    .when_some(accessory, |d, icon| d.child(icon)),
+            )
+            .child(self.switch(on))
+    }
+
+    pub(super) fn disabled_toggle(&self, label: &'static str) -> Div {
+        // Keep the same layout without installing a hover or click handler.
+        div().child(self.toggle_row(label, false, None).opacity(0.45))
+    }
+
     pub(super) fn toggle_with_accessory(
         &self,
         label: &'static str,
@@ -364,25 +398,9 @@ impl Settings {
     ) -> Div {
         let hover = self.fill();
         div().child(
-            self.row()
-                .id(label)
-                .min_h(px(38.))
-                .h_auto()
-                .py(px(8.))
-                .gap(px(8.))
+            self.toggle_row(label, on, accessory)
                 .cursor_pointer()
                 .hover(move |d| d.bg(hover))
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(3.))
-                        .when(crate::i18n::is_rtl(), |d| d.flex_row_reverse())
-                        .child(div().min_w_0().child(label))
-                        .when_some(accessory, |d, icon| d.child(icon)),
-                )
-                .child(self.switch(on))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     if s.ui.typing.take().is_some() {
                         s.ui.query.clear();

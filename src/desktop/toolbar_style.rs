@@ -349,6 +349,11 @@ pub(crate) struct Initial {
     #[serde(skip_serializing_if = "Option::is_none")]
     laser_width: Option<u16>,
     pub cursor: bool,
+    // The color well is a separate initial property, not a remembered tool
+    // variant. Linking changes only the RGB part, never the opacity.
+    pub color: u32,
+    pub color_opacity: u8,
+    pub color_link: bool,
     #[serde(with = "caption")]
     watermark: [char; 20],
 }
@@ -408,6 +413,9 @@ impl Default for Initial {
             numbers: NUMS.map(|t| t.3),
             laser_width: None,
             cursor: false,
+            color: 0xff272c,
+            color_opacity: 100,
+            color_link: false,
             watermark: ['\0'; 20],
         }
     }

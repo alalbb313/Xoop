@@ -336,6 +336,17 @@ fn handle_input(
     state.shift = shift(flags, &state.cfg);
     if matches!(kind, Event::FlagsChanged | Event::KeyDown | Event::KeyUp) {
         let code = field(Field::KeyboardEventKeycode) as u16;
+        use crate::desktop::modifier_tap::{self, Key as TapKey};
+        let (modifier, down) = match code {
+            59 | 62 => (TapKey::Control, flags.contains(Flags::MaskControl)),
+            56 | 60 => (TapKey::Shift, flags.contains(Flags::MaskShift)),
+            58 | 61 => (TapKey::Alt, flags.contains(Flags::MaskAlternate)),
+            _ => (TapKey::Other, kind != Event::KeyUp),
+        };
+        modifier_tap::event(modifier, down);
+        if !state.cfg.enabled {
+            return false;
+        }
         if code == FN_CODE {
             let down = match kind {
                 Event::FlagsChanged => flags.contains(Flags::MaskSecondaryFn),
@@ -347,6 +358,9 @@ fn handle_input(
         if kind == Event::FlagsChanged || code == FN_CODE {
             state.check_independent(flags, point, now);
         }
+    }
+    if !state.cfg.enabled {
+        return false;
     }
     if state.cfg.trigger.contains('+')
         && matches!(kind, Event::FlagsChanged | Event::KeyDown | Event::KeyUp)

@@ -236,7 +236,10 @@ fn recorder_peek_requires_a_drag_to_the_monitor_edge() {
     b.media.mic_disabled = true;
     assert!(b.media.disabled(Button::Mic));
     assert!(!b.media.disabled(Button::Audio));
-    b.media.peek = true;
+    b.configure_capture(&crate::desktop::ToolsConfig {
+        demo_edge: 1,
+        ..Default::default()
+    });
     let size = (1040., 580.);
     b.toolbar = Some((20., 4.));
     b.settle_toolbar(size);
@@ -250,12 +253,45 @@ fn recorder_peek_requires_a_drag_to_the_monitor_edge() {
     assert!(bar.buttons.is_empty());
     b.configure_capture(&Default::default());
     assert!(!b.dock.attached && !b.dock.collapsed);
-    b.media.peek = true;
+    b.configure_capture(&crate::desktop::ToolsConfig {
+        demo_edge: 1,
+        ..Default::default()
+    });
     b.toolbar = Some((20., 120.));
     b.media.grip_moved = true;
     b.settle_toolbar(size);
     assert!(!b.dock.collapsed);
     assert_eq!(b.toolbar, Some((20., 120.)));
+}
+
+#[test]
+fn recorder_uses_demo_edge_and_returns_to_following_the_crop() {
+    let mut b = board_for(Action::Video);
+    let size = (1040., 580.);
+    b.select(Region {
+        x: 90,
+        y: 80,
+        w: 600,
+        h: 250,
+    });
+    for edge in [0, 1, 2] {
+        b.configure_capture(&crate::desktop::ToolsConfig {
+            demo_edge: edge,
+            ..Default::default()
+        });
+        b.toolbar = None;
+        let anchor = Toolbar::new(&b, size).panel;
+        b.toolbar = Some((anchor.x + 10., anchor.y - 24.));
+        b.media.grip_moved = true;
+        b.settle_toolbar(size);
+        assert_eq!(b.toolbar, None);
+        assert!(!b.dock.collapsed && !b.dock.attached);
+        b.toolbar = Some((40., 3.));
+        b.media.grip_moved = true;
+        b.settle_toolbar(size);
+        assert_eq!(b.dock.collapsed, edge == 1);
+        assert_eq!(b.toolbar.unwrap().1, [12., 0., 3.][edge as usize]);
+    }
 }
 
 #[test]

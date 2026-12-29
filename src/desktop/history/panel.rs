@@ -23,6 +23,7 @@ const GREEN: Color = Color::hex(0x2fb867);
 
 #[derive(Clone, Default)]
 struct Navigation {
+    pages: Pages,
     selected: Option<u32>,
     pointer: Option<(f32, f32)>,
     chip_drag: Option<(f32, f32)>,
@@ -48,6 +49,63 @@ struct Navigation {
     focused: bool,
     error: Option<&'static str>,
     dismiss_at: Option<Instant>,
+}
+
+#[derive(Clone, Default)]
+struct Pages {
+    count: usize,
+    step: usize,
+    offset: f32,
+    before_search: Option<(usize, f32)>,
+    filter: Filter,
+    tag: Option<String>,
+}
+
+impl Pages {
+    // A drawer or footer can change the filter after the list has been
+    // built. Compare against the last displayed list, not the frame's input.
+    fn filter_changed(&mut self, filter: Filter, tag: Option<&str>) -> bool {
+        if self.filter == filter && self.tag.as_deref() == tag {
+            return false;
+        }
+        self.filter = filter;
+        self.tag = tag.map(str::to_owned);
+        true
+    }
+
+    fn prepare(
+        &mut self,
+        size: i32,
+        reset: bool,
+        searching: bool,
+        filter_changed: bool,
+    ) -> Option<f32> {
+        let step = usize::try_from(size)
+            .unwrap_or(MAX_ITEMS)
+            .clamp(10, MAX_ITEMS);
+        if self.step != step || filter_changed {
+            self.step = step;
+            self.count = step;
+            self.offset = 0.;
+            self.before_search = None;
+            return Some(0.);
+        }
+        if !reset {
+            return None;
+        }
+        if searching {
+            self.before_search.get_or_insert((self.count, self.offset));
+        } else if let Some((count, y)) = self.before_search.take() {
+            self.count = count;
+            return Some(y);
+        }
+        self.count = step;
+        Some(0.)
+    }
+
+    fn include(&mut self, row: usize) {
+        self.count = self.count.max((row + 1).div_ceil(self.step) * self.step);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -354,9 +412,10 @@ fn drawer(ui: &mut Ui<'_>, history: &mut History, nav: &mut Navigation, which: D
 pub(super) fn render(history: &mut History, ui: &mut Ui<'_>) {
     let mut theme = ui.theme().with_accent(chrome::ACCENT).with_font_size(13.);
     theme.background = chrome::tone(ui, 0xffffff, 0x262626);
-    theme.foreground = chrome::tone(ui, 0x09090b, 0xfafafa);
-    theme.muted_foreground = chrome::tone(ui, 0x71717a, 0xa3a3a3);
-    theme.border = chrome::tone(ui, 0xe6e3e3, 0x3a3a3a);
+    theme.foreground = chrome::tone(ui, 0x0a0a0a, 0xfafafa);
+    theme.muted_foreground = chrome::tone(ui, 0x737373, 0xa1a1a1);
+    theme.border = chrome::tone(ui, 0xe5e5e5, 0x363636);
+    theme.border_strong = chrome::tone(ui, 0xd4d4d4, 0x404040);
     theme.accent_foreground = Color::hex(0xffffff);
     ui.with_theme(theme, |ui| panel(history, ui));
 }
@@ -524,7 +583,6 @@ fn panel(history: &mut History, ui: &mut Ui<'_>) {
         .gap(0)
         .children(|ui| {
             dismiss = chrome::title(ui, &nav, history, busy);
-            let old_filter = history.filter;
             let input = chrome::search(ui, &mut nav, history, layout);
             ui.row().w_fill().h(10).children(|_| {});
             if let Some(which) = nav.drawer {
@@ -570,6 +628,13 @@ fn panel(history: &mut History, ui: &mut Ui<'_>) {
                     });
                 }
             }
+            let filter_changed = nav.pages.filter_changed(history.filter, nav.tag.as_deref());
+            let reset_offset = nav.pages.prepare(
+                history.options.page_size,
+                results.reset,
+                !query.is_empty(),
+                filter_changed,
+            );
             let rows = &results.rows;
             let indexing = results.retry.is_some() && !rows.is_empty();
             if nav.indexing != indexing {
@@ -592,7 +657,7 @@ fn panel(history: &mut History, ui: &mut Ui<'_>) {
                     .text_size(12)
                     .text_color(t.danger);
             }
-            if results.reset || old_filter != history.filter {
+            if results.reset || filter_changed {
                 nav.reset_rows();
             }
             visible.extend(rows.iter().map(|&i| history.entries[i].id));
@@ -691,6 +756,12 @@ fn panel(history: &mut History, ui: &mut Ui<'_>) {
             } else {
                 None
             };
+            if let Some(row) = reveal {
+                nav.pages.include(row);
+            }
+            let loaded = rows.len().min(nav.pages.count);
+            let rows = &rows[..loaded];
+            let mut artwork = Vec::new();
             let mut first = None;
             let mut over_tags = None;
             let mut render_card = |ui: &mut Ui<'_>, row: usize| {
@@ -703,6 +774,14 @@ fn panel(history: &mut History, ui: &mut Ui<'_>) {
                 }
                 let rect = r.rect();
                 let top = if layout.joined { 90. } else { 126. };
+                // The virtual list only visits nearby rows. The multi-column
+                // scroll view also builds cards for every previously loaded page.
+                if item.format == CF_HDROP
+                    && (layout.columns == 1
+                        || (rect.h > 0. && rect.bottom() > top - 94. && rect.y < height + 94.))
+                {
+                    artwork.push(i);
+                }
                 if rect.bottom() > top && rect.y < height - 10. {
                     first = Some(first.map_or(row, |f: usize| f.min(row)));
                 }
@@ -718,11 +797,11 @@ fn panel(history: &mut History, ui: &mut Ui<'_>) {
                 if nav.preview == Some(item.id) {
                     preview_anchor = Some(y);
                 }
-                if layout.columns > 1 && reveal == Some(row) {
+                if layout.columns > 1 && reveal == Some(row) && reset_offset.is_none() {
                     ui.scroll_into_view(&r);
                 }
             };
-            if layout.columns == 1 {
+            let area = if layout.columns == 1 {
                 let list = ui
                     .list(rows.len())
                     .estimated_row_height(94.)
@@ -730,14 +809,18 @@ fn panel(history: &mut History, ui: &mut Ui<'_>) {
                     .scrollbar(cpui::Scrollbar::Auto)
                     .row_key(|row| visible[row])
                     .show(&mut render_card);
-                if let Some(row) = reveal {
+                if let Some(row) = reveal
+                    && reset_offset.is_none()
+                {
                     ui.scroll_to_row(&list, row);
                 }
+                list
             } else {
-                ui.scroll()
+                let (_, area) = ui
+                    .scroll()
                     .fill()
                     .scrollbar(cpui::Scrollbar::Auto)
-                    .children(|ui| {
+                    .children_with_response(|ui| {
                         ui.row().w_fill().gap(6).items_start().children(|ui| {
                             for col in 0..layout.columns {
                                 ui.column().w(layout.card).gap(0).children(|ui| {
@@ -750,6 +833,18 @@ fn panel(history: &mut History, ui: &mut Ui<'_>) {
                             }
                         });
                     });
+                area
+            };
+            source::file_artwork(ui, &mut history.entries, &artwork);
+            if let Some(y) = reset_offset {
+                ui.set_scroll_offset(&area, y);
+                nav.pages.offset = y;
+            } else if let Some(metrics) = ui.scroll_metrics(&area) {
+                nav.pages.offset = metrics.offset;
+                if loaded < visible.len() && metrics.max_offset() - metrics.offset < 160. {
+                    nav.pages.include(loaded);
+                    ui.request_repaint();
+                }
             }
             if let Some(row) = first {
                 nav.anchor = Some(visible[row]);
@@ -770,7 +865,7 @@ fn panel(history: &mut History, ui: &mut Ui<'_>) {
                 }
             }
             if !busy {
-                chrome::counter(ui, &mut nav, rows.len(), selected);
+                chrome::counter(ui, &mut nav, visible.len(), selected);
             }
         });
     if editing {
@@ -1022,6 +1117,68 @@ mod tests {
                 self.1 = ui.local("clipboard-nav", Navigation::default).selected;
             }
         }
+    }
+
+    #[test]
+    fn paging_restores_the_loaded_range_and_scroll_after_search() {
+        let mut pages = Pages::default();
+        assert_eq!(pages.prepare(10, false, false, false), Some(0.));
+        pages.include(10);
+        assert_eq!(pages.count, 20);
+        pages.offset = 351.;
+        assert_eq!(pages.prepare(10, true, true, false), Some(0.));
+        assert_eq!(pages.count, 10);
+        pages.offset = 20.;
+        assert_eq!(pages.prepare(10, true, true, false), Some(0.));
+        assert_eq!(pages.prepare(10, true, false, false), Some(351.));
+        assert_eq!(pages.count, 20);
+        pages.prepare(-1, false, false, false);
+        assert_eq!(pages.count, MAX_ITEMS);
+    }
+
+    #[test]
+    fn changing_categories_or_tags_discards_old_page_anchors() {
+        let mut pages = Pages::default();
+        pages.prepare(10, false, false, false);
+        pages.include(49);
+        pages.offset = 1080.;
+        pages.prepare(10, true, true, false);
+        let changed = pages.filter_changed(Filter::Files, None);
+        assert!(changed);
+        assert_eq!(pages.prepare(10, false, true, changed), Some(0.));
+        assert!(!pages.filter_changed(Filter::Files, None));
+        assert_eq!(pages.prepare(10, true, false, false), Some(0.));
+        assert_eq!(pages.count, 10);
+        pages.include(59);
+        let changed = pages.filter_changed(Filter::Files, Some("Work"));
+        assert_eq!(pages.prepare(10, false, false, changed), Some(0.));
+        assert_eq!(pages.count, 10);
+        assert!(!pages.filter_changed(Filter::Files, Some("Work")));
+        assert!(pages.filter_changed(Filter::Files, None));
+    }
+
+    #[test]
+    fn multi_column_navigation_reaches_the_last_filtered_page() {
+        let mut panel = Panel(History::default(), None);
+        panel.0.options.page_size = 10;
+        for id in 0..70 {
+            let text = if id % 2 == 0 { "visible" } else { "other" };
+            panel.0.add(Item::from_content(
+                id,
+                &Content::Text(format!("{text} {id}")),
+            ));
+        }
+        panel.0.search = "visible".into();
+        let mut ctx = cpui::Context::new(cpui::Theme::dark());
+        let mut out = cpui::Offscreen::new(940., 410., 1.).unwrap();
+        ctx.frame(&mut out, &mut panel);
+        ctx.input.push_key(Key::End);
+        ctx.frame(&mut out, &mut panel);
+        ctx.frame(&mut out, &mut panel);
+        assert_eq!(panel.1, Some(0));
+        ctx.input.push_key(Key::PageUp);
+        ctx.frame(&mut out, &mut panel);
+        assert_eq!(panel.1, Some(10));
     }
 
     #[test]

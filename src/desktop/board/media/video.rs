@@ -165,6 +165,10 @@ impl Board {
         bar: &Toolbar,
         pos: Option<Point>,
     ) -> bool {
+        if self.media.finalizing() {
+            self.media_input(ui, bar, pos);
+            return true;
+        }
         let mut consumed = false;
         if !self.media.confirm
             && !self.media.dialog
@@ -203,8 +207,29 @@ impl Board {
             }
             self.media_action(ui, action);
         }
-        let busy = consumed || self.media_input(ui, bar, pos);
-        busy || self.media.closing.is_some()
+        // A shortcut opening the discard dialog must not also dismiss it.
+        consumed || self.media_input(ui, bar, pos) || self.media.finalizing()
+    }
+
+    pub(in crate::desktop::board) fn dismiss_video_controls(
+        &mut self,
+        ui: &mut Ui<'_>,
+        view: View,
+    ) {
+        // Leave the board alive to receive the file dialog and worker result,
+        // without covering the user's desktop or retaining any input regions.
+        #[cfg(windows)]
+        {
+            self.update_video_surface(ui, view, false);
+            self.dock.keys.pass(true);
+        }
+        #[cfg(unix)]
+        {
+            let _ = view;
+            #[cfg(target_os = "linux")]
+            self.reset_recording_input();
+            ui.set_click_through(true);
+        }
     }
 
     #[cfg(any(windows, target_os = "linux", test))]

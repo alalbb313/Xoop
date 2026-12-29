@@ -11,7 +11,7 @@ work = root / "target" / "desktop-reference"
 work.mkdir(parents=True, exist_ok=True)
 cli = os.environ.get("CRAFT_CLI", "craft-anything-cli")
 sources = [
-    ("capture", "dab4924202d073dc22d1964abf72fb3725410ee1", Path(sys.argv[1]).resolve()),
+    ("capture", "7c1f8f8dc8e39f32ce5da3267ec6825e6e80a6ca", Path(sys.argv[1]).resolve()),
     ("TranslucentTB", "05bbdf57c8a185bfbb44e5f11457e45365994e82", Path(sys.argv[2]).resolve()),
 ]
 evidence = {"engine": "0.7.0", "sources": {}}

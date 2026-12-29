@@ -109,6 +109,7 @@ pub(super) struct Style {
     offset: Point,
     link: Option<links::Link>,
     lens_radius: f32,
+    lens_link: lens::Connector,
     free: [bool; 2],
     tail: Option<Point>,
 }
@@ -125,6 +126,7 @@ impl Default for Style {
             offset: (0., 0.),
             link: None,
             lens_radius: 1.,
+            lens_link: lens::Connector::Gradient,
             free: [false; 2],
             tail: None,
         }
@@ -133,9 +135,12 @@ impl Default for Style {
 #[derive(Default)]
 pub(super) struct State {
     pub(super) popup: Option<(Tool, Control)>,
+    pub(super) arrow: trace::Trace,
+    pub(super) press_scale: f32,
     pending: Option<Mark>,
     pointer: Option<Point>,
     zoom_focus: Option<usize>,
+    lens_click: Option<(usize, Point, Instant)>,
     handle_click: Option<(usize, usize, Instant)>,
     corner: Option<(usize, usize)>,
     pub(super) started: Option<Instant>,
@@ -150,7 +155,59 @@ pub(super) struct Adjustment {
     lens: Option<lens::DragPart>,
 }
 impl Board {
+    pub(super) fn starts_arrow_path(&self, m: &Mark) -> bool {
+        let eligible = matches!(m.tool, Tool::Arrow | Tool::DoubleArrow)
+            || m.tool == Tool::Line && m.style.geometry.form.is_none();
+        eligible
+            && m.style.geometry.link.is_none()
+            && m.points.first().zip(m.points.last()).is_some_and(|(a, b)| {
+                (a.0 - b.0).abs().max((a.1 - b.1).abs()) * self.geometry.press_scale <= 3.
+            })
+    }
+
+    pub(super) fn finish_arrow_path(&mut self) {
+        if self.geometry.arrow.active() {
+            std::mem::take(&mut self.geometry.arrow).finish(self, false);
+        }
+    }
+
+    pub(super) fn arrow_path_input(
+        &mut self,
+        ui: &mut Ui<'_>,
+        view: View,
+        bar: &Toolbar,
+        pointer: Option<Point>,
+    ) -> bool {
+        if !self.geometry.arrow.active() || self.drag.is_some() || self.palette {
+            return false;
+        }
+        let input = ui.input();
+        if input.keys.contains(&Key::Tab)
+            || input.keys.contains(&Key::Copy)
+            || ['c', 's', 'v', 'x']
+                .into_iter()
+                .any(|ch| input.shortcuts.contains(&cpui::Shortcut::command(ch)))
+            || Tool::shortcut(input).is_some()
+        {
+            self.finish_arrow_path();
+            return false;
+        }
+        let pointer = pointer.filter(|&pt| {
+            !bar.contains(pt) && self.selected.is_some_and(|r| inside(view.rect(r), pt))
+        });
+        let mut trace = std::mem::take(&mut self.geometry.arrow);
+        let consumed = trace.input(self, view, ui, pointer, true);
+        self.geometry.arrow = trace;
+        consumed
+    }
+
     pub(super) fn geometry_command(&mut self, tool: Tool) -> bool {
+        if tool == Tool::Undo && self.geometry.arrow.active() {
+            self.geometry.arrow.undo();
+            return true;
+        }
+        self.finish_arrow_path();
+        self.geometry.lens_click = None;
         self.geometry.pending = None;
         self.geometry.corner = None;
         let old = self.geometry.popup.take();
@@ -214,6 +271,7 @@ impl Board {
                 let g = &mut self.style.geometry;
                 g.zoom = 1.5;
                 g.lens_radius = 1.;
+                g.lens_link = lens::Connector::Gradient;
                 g.offset = (0., 0.);
                 g.form = if g.form == Some(c) { None } else { Some(c) };
                 g.ccw = None;
@@ -377,6 +435,7 @@ impl Board {
         true
     }
     pub(super) fn paint_geometry(&self, view: View, p: &mut Painter<'_>) {
+        self.geometry.arrow.draw(view, p);
         self.paint_links(view, p);
         self.paint_lens_controls(view, p);
         if let Some(m) = &self.geometry.pending {
@@ -561,6 +620,92 @@ mod tests {
         b.motion(view, z);
         assert!(b.finish(None).is_none());
     }
+
+    struct Canvas(Board);
+    impl cpui::App for Canvas {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let view = View::new(ui.window_size(), self.0.full(), false, 0.);
+            let pointer = ui.input().pointer;
+            assert!(
+                self.0
+                    .handle(ui, view, &Toolbar::default(), pointer)
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn clicked_arrows_curve_until_right_click_but_dimensions_and_loops_finish_at_b() {
+        let mut ctx = cpui::Context::new(cpui::Theme::dark());
+        let mut frame = cpui::Offscreen::new_transparent(800., 600., 1.).unwrap();
+        for (tool, form) in [
+            (Tool::Arrow, None),
+            (Tool::DoubleArrow, None),
+            (Tool::Arrow, Some(Straight)),
+            (Tool::Arrow, Some(Big)),
+            (Tool::Arrow, Some(Bars)),
+            (Tool::Arrow, Some(Fun)),
+            (Tool::Line, None),
+        ] {
+            let mut canvas = Canvas(board(tool));
+            if let Some(form) = form {
+                canvas.0.command(Tool::Shape(form));
+            }
+            drag(&mut canvas.0, (100., 150.), (101., 149.));
+            assert!(canvas.0.geometry.arrow.active());
+            ctx.input.pointer = Some((200., 270.));
+            ctx.input.pressed = true;
+            ctx.input.released = true;
+            ctx.frame(&mut frame, &mut canvas);
+            let two = form == Some(Fun) || tool == Tool::Line;
+            if !two {
+                assert_eq!(canvas.0.marks().count(), 0);
+                ctx.input.pointer = Some((345., 100.));
+                ctx.input.pressed = true;
+                ctx.input.released = true;
+                ctx.frame(&mut frame, &mut canvas);
+                ctx.input.pointer = Some((560., 300.));
+                ctx.input.secondary = true;
+                ctx.frame(&mut frame, &mut canvas);
+            }
+            assert!(!canvas.0.geometry.arrow.active());
+            let m = canvas.0.marks().next().unwrap();
+            assert_eq!(m.tool, tool);
+            assert_eq!(m.points.len(), if two { 2 } else { 3 });
+            assert_eq!(m.points[0], (100., 150.));
+            if !two {
+                assert_eq!(m.points[2], (345., 100.));
+                assert!(m.samples().len() > m.points.len());
+            }
+            assert_eq!(m.measurement().is_some(), tool == Tool::Line);
+            canvas.0.undo(false);
+            assert_eq!(canvas.0.marks().count(), 0);
+        }
+    }
+
+    #[test]
+    fn text_tool_pastes_selected_annotations_until_a_text_field_is_active() {
+        let mut canvas = Canvas(board(Tool::Text));
+        drag(&mut canvas.0, (180., 160.), (180., 160.));
+        canvas.0.text.as_mut().unwrap().label = "Selected".into();
+        canvas.0.commit_text();
+        let i = canvas.0.active_marks().next().unwrap().0;
+        canvas.0.focused = vec![i];
+        let mut ctx = cpui::Context::new(cpui::Theme::dark());
+        let mut frame = cpui::Offscreen::new_transparent(800., 600., 1.).unwrap();
+        ctx.input.push_key(Key::Copy);
+        ctx.frame(&mut frame, &mut canvas);
+        ctx.input.push_shortcut(cpui::Shortcut::command('v'));
+        ctx.frame(&mut frame, &mut canvas);
+        assert_eq!(canvas.0.marks().count(), 2);
+        canvas.0.command(Tool::Text);
+        drag(&mut canvas.0, (400., 310.), (400., 310.));
+        ctx.input.push_shortcut(cpui::Shortcut::command('v'));
+        ctx.input.text.push_str("Paste");
+        ctx.frame(&mut frame, &mut canvas);
+        assert_eq!(canvas.0.text.as_ref().unwrap().label, "Paste");
+        assert_eq!(canvas.0.marks().count(), 2);
+    }
     #[test]
     fn sides_popup_updates_path_independently_of_star_points() {
         let mut b = board(Tool::Polygon);
@@ -716,6 +861,32 @@ mod tests {
         assert!(b.marks().next().unwrap().style.geometry.zoom > 1.5);
         b.undo(false);
         assert_eq!(b.marks().next().unwrap().style.geometry.zoom, 1.5);
+    }
+
+    #[test]
+    fn double_click_only_cycles_a_detached_lens_and_undo_restores_the_connector() {
+        use lens::Connector::*;
+        let mut b = board(Tool::Line);
+        b.command(Tool::Shape(Magnifier));
+        drag(&mut b, (100., 100.), (200., 200.));
+        let i = b.active_marks().next().unwrap().0;
+        b.focused = vec![i];
+        let mode = |b: &Board| b.marks().next().unwrap().style.geometry.lens_link;
+        let double = |b: &mut Board, p| {
+            drag(b, p, p);
+            drag(b, p, p);
+        };
+        double(&mut b, (215., 150.));
+        assert_eq!(mode(&b), Gradient);
+        drag(&mut b, (215., 150.), (465., 150.));
+        let original = b.render(b.full())[(400, 150)];
+        for style in [Tangents, Edge, Gradient] {
+            double(&mut b, (400., 150.));
+            assert_eq!(mode(&b), style);
+            assert_eq!(b.render(b.full())[(400, 150)], original);
+        }
+        b.undo(false);
+        assert_eq!(mode(&b), Edge);
     }
 
     #[test]

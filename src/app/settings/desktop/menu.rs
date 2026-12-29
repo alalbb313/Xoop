@@ -3,6 +3,11 @@
 use super::*;
 
 static HEVC_WARNING: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+const VIDEO_THREADS: [u8; 4] = [0, 2, 4, 6];
+
+fn worker_count(n: u8) -> String {
+    tr("{n} 线程").replace("{n}", &n.to_string())
+}
 
 const MODES: [Option<Effect>; 6] = [
     Some(Effect::Normal),
@@ -27,11 +32,13 @@ pub(super) enum OptionRow {
     DemoTool,
     DemoTrail,
     DemoClick,
+    MouseState,
     Format,
     VideoQuality,
     VideoFps,
     VideoMic,
     VideoEncoder,
+    VideoThreads,
     VideoBitrate,
     VideoKeyOverlay,
     GifQuality,
@@ -45,6 +52,7 @@ pub(super) enum OptionRow {
     RackPosition,
     RackLimit,
     Retention,
+    PageSize,
     Output,
     Position,
     Bar(Condition),
@@ -55,6 +63,7 @@ impl OptionRow {
         use OptionRow::*;
         match self {
             Retention => "clipboard-retention",
+            PageSize => "clipboard-page-size",
             Output => "clipboard-output",
             Position => "clipboard-position",
             Bar(c) => return ("taskbar-condition", c as usize).into(),
@@ -70,11 +79,13 @@ impl OptionRow {
             DemoTool => "demo-tool",
             DemoTrail => "demo-trail",
             DemoClick => "demo-click",
+            MouseState => "mouse-state",
             Format => "capture-format",
             VideoQuality => "video-quality",
             VideoFps => "video-fps",
             VideoMic => "video-mic",
             VideoEncoder => "video-encoder",
+            VideoThreads => "video-threads",
             VideoBitrate => "video-bitrate",
             VideoKeyOverlay => "video-key-overlay",
             GifQuality => "gif-quality",
@@ -105,10 +116,12 @@ impl OptionRow {
             DemoTool => "默认工具",
             DemoTrail => "鼠标轨迹效果",
             DemoClick => "鼠标单击效果",
+            MouseState => "鼠标状态模拟",
             Format => "录制格式",
             VideoQuality | GifQuality => "质量",
             VideoMic => "麦克风",
             VideoEncoder => "编码模式",
+            VideoThreads => "编码线程",
             VideoBitrate => "编码质量",
             VideoKeyOverlay => "记录操作按键",
             VideoFps | GifFps => return "FPS",
@@ -121,6 +134,7 @@ impl OptionRow {
             RackPosition => "显示位置",
             RackLimit => "卡片数量",
             Retention => "保留时长",
+            PageSize => "每页加载条数",
             Output => "输出模式",
             Position => "呼出位置",
             Bar(c) => return c.label(),
@@ -166,8 +180,8 @@ impl OptionRow {
                 names(&["光标中心缩放", "对向边缘缩放", "调整透明度"]),
             ),
             PinDoubleClick => (
-                cfg.pin_double_click.min(1) as usize,
-                names(&["切换缩略图模式", "关闭贴图"]),
+                cfg.pin_double_click.min(2) as usize,
+                names(&["切换缩略图模式", "关闭贴图", "销毁贴图"]),
             ),
             DemoEdge => (
                 cfg.demo_edge.min(2) as usize,
@@ -180,6 +194,10 @@ impl OptionRow {
             DemoTrail => (
                 cfg.demo_trail.min(3) as usize,
                 names(&["高亮提醒", "线条跟随", "无", "局部放大"]),
+            ),
+            MouseState => (
+                cfg.mouse_state.min(2) as usize,
+                names(&["全局开启", "场景开启", "关闭"]),
             ),
             DemoClick => (
                 cfg.demo_click.min(3) as usize,
@@ -202,6 +220,17 @@ impl OptionRow {
                     cfg.video_encoder.min(2) as usize,
                     vec![tr("自动").into(), "H.264".into(), hevc],
                 )
+            }
+            VideoThreads => {
+                let count = cfg.encoder_threads();
+                let index = VIDEO_THREADS
+                    .iter()
+                    .position(|&v| v == count)
+                    .unwrap_or(VIDEO_THREADS.len());
+                let mut values = vec![tr("不限制").to_owned()];
+                values.extend(VIDEO_THREADS[1..].iter().copied().map(worker_count));
+                values.push(tr("自定义").to_owned());
+                (index, values)
             }
             VideoKeyOverlay => (
                 cfg.video_key_overlay.min(2) as usize,
@@ -260,6 +289,16 @@ impl OptionRow {
                 (r.display_screen.saturating_add(1) as usize, screens)
             }
             RackLimit => (r.max_mode as usize, names(&["跟随屏幕", "不限制"])),
+            PageSize => {
+                let n = cfg.clipboard.normalized().page_size;
+                let selected = clipboard::PAGE_SIZES
+                    .iter()
+                    .position(|v| *v == n)
+                    .unwrap_or(4);
+                let mut values = [10, 50, 100].map(clipboard::count).to_vec();
+                values.extend([tr("不限制").to_string(), tr("自定义").to_string()]);
+                (selected, values)
+            }
             Retention => {
                 let days = cfg.clipboard.normalized().days;
                 let selected = clipboard::DAYS.iter().position(|v| *v == days).unwrap_or(3);
@@ -313,12 +352,27 @@ impl OptionRow {
             DemoTool => cfg.demo_tool = i as u8,
             DemoTrail => cfg.demo_trail = i as u8,
             DemoClick => cfg.demo_click = i as u8,
+            MouseState => cfg.mouse_state = i as u8,
             Canvas => cfg.demo_background = CanvasBackground::ALL[i],
             Format => cfg.select_recording(i),
             VideoQuality => cfg.video_quality = i as u8,
             VideoFps => cfg.video_fps = i as u8,
             VideoMic => cfg.video_mic_disabled = i == 1,
             VideoEncoder => cfg.video_encoder = i as u8,
+            VideoThreads if i == VIDEO_THREADS.len() => {
+                let count = cfg.encoder_threads();
+                settings.ui.tools.clip_prompt = Some(clipboard::Prompt::Threads(
+                    if count > 0 {
+                        count.to_string()
+                    } else {
+                        String::new()
+                    },
+                    true,
+                ));
+                cx.notify();
+                return;
+            }
+            VideoThreads => cfg.video_threads = VIDEO_THREADS[i],
             VideoBitrate => cfg.video_bitrate = i as u8,
             VideoKeyOverlay => cfg.video_key_overlay = i.min(2) as u8,
             GifQuality => cfg.gif_quality = i as u8,
@@ -331,6 +385,16 @@ impl OptionRow {
             RackSize => cfg.rack.size = i as i32,
             RackPosition => cfg.rack.display_screen = i as i32 - 1,
             RackLimit => cfg.rack.max_mode = i as i32,
+            PageSize if i == 4 => {
+                let n = cfg.clipboard.normalized().page_size;
+                settings.ui.tools.clip_prompt = Some(clipboard::Prompt::PageSize(
+                    if n > 0 { n.to_string() } else { String::new() },
+                    true,
+                ));
+                cx.notify();
+                return;
+            }
+            PageSize => cfg.clipboard.page_size = clipboard::PAGE_SIZES[i],
             Retention if i == 3 => {
                 let days = cfg.clipboard.normalized().days;
                 settings.ui.tools.clip_prompt = Some(clipboard::Prompt::Days(
@@ -454,6 +518,10 @@ impl Settings {
         let hover = self.fill();
         let display = if field == OptionRow::Retention && index == 3 {
             clipboard::duration(self.cfg.tools.clipboard.days)
+        } else if field == OptionRow::VideoThreads && index == VIDEO_THREADS.len() {
+            worker_count(self.cfg.tools.encoder_threads())
+        } else if field == OptionRow::PageSize && index == 4 {
+            clipboard::count(self.cfg.tools.clipboard.page_size)
         } else {
             values[index].clone()
         };
@@ -482,7 +550,10 @@ impl Settings {
             .when(
                 matches!(
                     field,
-                    OptionRow::Retention | OptionRow::Position | OptionRow::Output
+                    OptionRow::Retention
+                        | OptionRow::Position
+                        | OptionRow::Output
+                        | OptionRow::PageSize
                 ),
                 |row| row.px(px(7.)).gap(px(2.)).text_size(px(12.)),
             )

@@ -26,7 +26,7 @@ mod windows;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::installer_helper;
 
-pub(crate) const CHECK_FOR_UPDATES: &str = "检查更新…";
+pub(crate) const CHECK_FOR_UPDATES: &str = "检查更新";
 #[cfg(windows)]
 pub(crate) const CHECK_UPDATES_ARG: &str = "--check-updates";
 

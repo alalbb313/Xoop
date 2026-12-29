@@ -200,11 +200,15 @@ impl Mark {
             }
             return;
         }
+        // Click paths retain only their knots and per-leg Shift flags.
+        // Share the flattened spline across hit testing, preview and export.
+        let curve = (self.has_bends() && !self.ticks.is_empty()).then(|| self.samples());
+        let points = curve.as_deref().unwrap_or(&self.points);
         if form == Some(Big) {
-            return big_arrow(&self.points, w, emit);
+            return big_arrow(points, w, emit);
         }
         let base = 10. + w * 2.;
-        let mut from = self.points[self.points.len() - 2];
+        let mut from = points[points.len() - 2];
         let mut scale = 1.1;
         if form == Some(Fun) && l >= 12. {
             let head = (base * 1.3).min((l * 0.16).max(14. + w));
@@ -220,14 +224,14 @@ impl Mark {
             emit(true, at(l * 0.5 + gap, 0.));
             emit(false, b);
         } else {
-            for (i, p) in self.points.iter().enumerate() {
+            for (i, p) in points.iter().enumerate() {
                 emit(i == 0, *p);
             }
         }
         let emit = target;
         if self.tool == Tool::Line || form == Some(Bars) {
             let half = (w * 2.2).max(6.);
-            for (p, q) in [(a, self.points[1]), (b, self.points[self.points.len() - 2])] {
+            for (p, q) in [(a, points[1]), (b, points[points.len() - 2])] {
                 let side = mul(normal(unit(sub(q, p))), half);
                 emit(true, sub(p, side));
                 emit(false, add(p, side));
@@ -242,7 +246,7 @@ impl Mark {
             };
             head(from, b);
             if self.tool == Tool::DoubleArrow {
-                head(self.points[1], a);
+                head(points[1], a);
             }
         }
     }

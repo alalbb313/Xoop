@@ -12,8 +12,6 @@ pub(super) use scale::SessionPeaks;
 mod shaping;
 mod skin;
 
-#[cfg(any(windows, target_os = "macos"))]
-use super::capture;
 use super::studio::win;
 use crate::{layout::Rect, platform};
 use cpui::{AppControl, Options, Ui};
@@ -265,26 +263,10 @@ impl Meter {
             platform::refresh::scale(area)
         };
         let bounds = corner(area, scale);
-        if self.mounted == Some(bounds) || platform::overlay(handle, bounds).is_err() {
-            return;
+        // The meter is part of the desktop and should appear in captures.
+        if self.mounted != Some(bounds) && platform::overlay(handle, bounds).is_ok() {
+            self.mounted = Some(bounds);
         }
-        #[cfg(windows)]
-        if self.mounted.is_none()
-            && let RawWindowHandle::Win32(window) = handle
-        {
-            capture::exclude_overlay(window.hwnd.get() as _);
-        }
-        #[cfg(target_os = "macos")]
-        if self.mounted.is_none()
-            && let RawWindowHandle::AppKit(raw) = handle
-        {
-            // SAFETY: check_mount is called with the live CPUI view on the main thread.
-            let view = unsafe { raw.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
-            if let Some(window) = view.window() {
-                capture::exclude_overlay((&*window as *const _) as usize);
-            }
-        }
-        self.mounted = Some(bounds);
     }
 }
 

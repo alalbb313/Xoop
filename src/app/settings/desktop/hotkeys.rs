@@ -54,6 +54,7 @@ fn label(i: usize) -> &'static str {
 pub(super) struct Editor {
     active: Option<usize>,
     mods: Modifiers,
+    held_modifiers: u32,
     pressed: Option<(String, Chord)>,
     pending: Option<(usize, Chord)>,
     selected: std::collections::BTreeSet<usize>,
@@ -86,6 +87,10 @@ fn legends(mods: u32, chord: Option<Chord>) -> Vec<String> {
     .map(|(_, key)| key.to_owned())
     .collect();
     keys.sort_by_key(|key| recorder::sort_key(key));
+    if chord.is_some_and(|c| c.vk == 0) {
+        keys.push("×2".to_owned());
+        return keys;
+    }
     let key = chord
         .map(|binding| Chord { mods: 0, ..binding }.label().to_lowercase())
         .unwrap_or_default();
@@ -98,8 +103,33 @@ fn legends(mods: u32, chord: Option<Chord>) -> Vec<String> {
 }
 
 fn common(c: Chord) -> bool {
-    (c.mods == MOD_CONTROL || cfg!(target_os = "macos") && c.mods == MOD_WIN)
-        && matches!(c.vk, VK_C | VK_V | VK_X | VK_Z | VK_Y | VK_A | VK_S)
+    let primary = c.mods & !MOD_SHIFT;
+    if primary != MOD_CONTROL && !(cfg!(target_os = "macos") && primary == MOD_WIN) {
+        return false;
+    }
+    if c.mods & MOD_SHIFT != 0 {
+        return matches!(c.vk, VK_Z | VK_S | VK_TAB);
+    }
+    matches!(
+        c.vk,
+        VK_C | VK_V
+            | VK_X
+            | VK_Z
+            | VK_Y
+            | VK_A
+            | VK_S
+            | VK_F
+            | VK_P
+            | VK_B
+            | VK_I
+            | VK_U
+            | VK_N
+            | VK_O
+            | VK_W
+            | VK_T
+            | VK_TAB
+            | VK_R
+    )
 }
 
 fn window_binding(cfg: &Config, chord: Chord) -> Option<&Binding> {
@@ -182,7 +212,20 @@ impl Settings {
 
     pub(in crate::app::settings) fn capture_modifiers(&mut self, mods: Modifiers, cx: &mut Cx) {
         if self.capture_recording() {
-            self.ui.tools.keys.mods = mods;
+            let editor = &mut self.ui.tools.keys;
+            // Releasing Ctrl+Shift one key at a time must not record the
+            // last modifier as a standalone double tap.
+            editor.held_modifiers |= flags(mods);
+            let released = (flags(mods) == 0).then(|| std::mem::take(&mut editor.held_modifiers));
+            if let Some(i) = editor.active
+                && session_key(i) == Some(DemoKey::Magnifier)
+                && editor.pressed.is_none()
+                && let Some(chord) = released.and_then(|bits| Chord::session(bits, 0))
+            {
+                self.commit_capture_key(i, chord, cx);
+                return;
+            }
+            editor.mods = mods;
             cx.notify();
         }
     }
@@ -298,7 +341,11 @@ impl Settings {
         if *name != event.keystroke.key {
             return true;
         }
-        let chord = *chord;
+        self.commit_capture_key(i, *chord, cx);
+        true
+    }
+
+    fn commit_capture_key(&mut self, i: usize, chord: Chord, cx: &mut Cx) {
         self.cancel_capture_key();
         if let Some(msg) = conflict(&self.cfg, i, chord) {
             self.warn_binding(i, msg, cx);
@@ -309,7 +356,6 @@ impl Settings {
             self.save(cx);
         }
         cx.notify();
-        true
     }
 
     pub(in crate::app::settings) fn capture_confirm_panel(
@@ -438,6 +484,7 @@ impl Settings {
             .child(reset);
         let mut list = self.group().child(header);
         let mut demo = self.group();
+        let mut capture = self.group();
         for i in 0..HOTKEYS.len() + DemoKey::ALL.len() {
             let row = self.hotkey_row(i, cx).when(add_target == Some(i), |row| {
                 let anchor = anchor.clone();
@@ -445,7 +492,9 @@ impl Settings {
                     anchor.set(children.last().map(|b| b.center()));
                 })
             });
-            if session_key(i).is_some() {
+            if session_key(i) == Some(DemoKey::ScrollOffset) {
+                capture = capture.child(row);
+            } else if session_key(i).is_some() {
                 if i > HOTKEYS.len() {
                     demo = demo.child(self.separator());
                 }
@@ -457,6 +506,7 @@ impl Settings {
         stack()
             .gap(px(12.))
             .child(self.section(tr("快捷键"), list))
+            .child(self.section(tr("截图"), capture))
             .child(self.section(tr("演示画布"), demo))
     }
 

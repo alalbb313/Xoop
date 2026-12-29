@@ -41,6 +41,12 @@ const FEEDBACK_URL: &str = "https://github.com/alalbb313/Xoop/issues/new";
 
 #[cfg(target_os = "windows")]
 const SHOW_SETTINGS: &str = "show-settings";
+#[cfg(windows)]
+pub(crate) const SETTINGS_ARG: &str = "--open-settings";
+#[cfg(windows)]
+pub(crate) const ABOUT_ARG: &str = "--about";
+#[cfg(windows)]
+pub(crate) const TOOLS_ARG: &str = "--desktop-tools";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Launch {
@@ -48,7 +54,18 @@ pub enum Launch {
     Demo,
     Login,
     #[cfg(windows)]
+    About,
+    #[cfg(windows)]
+    DesktopTools,
+    #[cfg(windows)]
     CheckUpdates,
+}
+
+#[cfg(windows)]
+impl Launch {
+    fn starts_in_tray(self) -> bool {
+        matches!(self, Self::Login | Self::DesktopTools)
+    }
 }
 
 pub fn launch(cfg: Config, launch: Launch) {
@@ -64,10 +81,11 @@ pub fn launch(cfg: Config, launch: Launch) {
         }
         // The first instance owns the profile's named pipe, even in the tray.
         #[cfg(target_os = "windows")]
-        let command = if launch == Launch::CheckUpdates {
-            crate::update::CHECK_UPDATES_ARG
-        } else {
-            SHOW_SETTINGS
+        let command = match launch {
+            Launch::About => ABOUT_ARG,
+            Launch::DesktopTools => TOOLS_ARG,
+            Launch::CheckUpdates => crate::update::CHECK_UPDATES_ARG,
+            _ => SHOW_SETTINGS,
         };
         #[cfg(target_os = "windows")]
         match crate::ipc::request(&[command]) {
@@ -124,6 +142,17 @@ impl Settings {
         if !self.demo {
             self.desktop.queue(action);
             cx.notify();
+        }
+    }
+    fn tray_tool(&mut self, tool: platform::status::TrayTool, cx: &mut App) {
+        use platform::status::TrayTool;
+        match tool {
+            TrayTool::Action(action) => self.tool_action(action, cx),
+            TrayTool::ToggleNetwork => {
+                self.cfg.tools.show_speed ^= true;
+                // Desktop::update reads this flag directly. Leave input hooks alone.
+                self.persist(cx);
+            }
         }
     }
     fn sync_language(&self, cx: &mut App) {
@@ -264,8 +293,8 @@ impl Settings {
                 }
                 if this
                     .update(cx, |s, cx| {
-                        if let TrayEvent::Tool(action) = event {
-                            s.tool_action(action, cx);
+                        if let TrayEvent::Tool(tool) = event {
+                            s.tray_tool(tool, cx);
                         } else if event == TrayEvent::Quit {
                             cx.quit();
                         } else if event == TrayEvent::CheckUpdates {
@@ -352,6 +381,10 @@ impl Settings {
         cx.spawn(async move |this, cx| {
             let mut last: Option<Visual> = None;
             let mut delay = 30;
+            // When window management is suspended a canvas may still need
+            // modifier taps and wheel events from a pass-through window.
+            let mut observer: Option<platform::Monitor> = None;
+            let mut retry_observer = std::time::Instant::now();
             #[cfg(target_os = "macos")]
             let mut checked_permission = std::time::Instant::now();
             #[cfg(target_os = "macos")]
@@ -410,12 +443,22 @@ impl Settings {
                                 Ok(String::new())
                             }
                             #[cfg(target_os = "windows")]
-                            [SHOW_SETTINGS] => s
-                                .tray
-                                .as_ref()
-                                .ok_or_else(|| anyhow::anyhow!("系统托盘不可用"))
-                                .and_then(|tray| tray.show())
-                                .map(|()| String::new()),
+                            [SHOW_SETTINGS | ABOUT_ARG | TOOLS_ARG] => {
+                                if args[0] == ABOUT_ARG {
+                                    s.select_page(Page::About, cx);
+                                }
+                                s.tray
+                                    .as_ref()
+                                    .ok_or_else(|| anyhow::anyhow!("系统托盘不可用"))
+                                    .and_then(|tray| {
+                                        if args[0] == TOOLS_ARG {
+                                            tray.show_tools()
+                                        } else {
+                                            tray.show()
+                                        }
+                                    })
+                                    .map(|()| String::new())
+                            }
                             _ => crate::automation::execute(&s.cfg, Some(&mut s.engine), &args),
                         };
                         if let Err(e) = s.save_completions(cx) {
@@ -463,16 +506,40 @@ impl Settings {
                         if s.monitor.take().is_some() {
                             s.engine.suspend();
                         }
+                        if !s.ready || !s.desktop.needs_pointer_observer() {
+                            observer = None;
+                        } else {
+                            #[cfg(target_os = "macos")]
+                            if observer.as_ref().is_some_and(|m| !m.is_listening()) {
+                                observer = None;
+                            }
+                            let now = std::time::Instant::now();
+                            if observer.is_none() && now >= retry_observer {
+                                let mut passive = s.cfg.clone();
+                                passive.enabled = false;
+                                passive.trigger.clear();
+                                passive.enable_gestures = false;
+                                passive.middle_click = false;
+                                #[cfg(target_os = "macos")]
+                                let opened = platform::Monitor::new(&passive, false, wake.clone());
+                                #[cfg(not(target_os = "macos"))]
+                                let opened = platform::Monitor::new(&passive, wake.clone());
+                                observer = opened.ok();
+                                if observer.is_none() {
+                                    retry_observer = now + Duration::from_secs(2);
+                                }
+                            }
+                        }
                         if s.active
                             && let Some(v) = s.custom_preview()
                         {
                             return (Some(v), 16);
                         }
-                        // No input monitor is installed here. Keep the hidden
-                        // client responsive to IPC and changes in AX permission
+                        // Keep the hidden client responsive to IPC and changes in AX permission
                         // without redrawing the entire settings tree at 20 Hz.
                         return (None, if !s.cfg.enabled || !s.ready { 200 } else { 50 });
                     }
+                    observer = None;
                     let result = (|| -> anyhow::Result<Option<Visual>> {
                         #[cfg(target_os = "windows")]
                         if s.monitor.as_ref().is_some_and(|m| m.needs_restart(&s.cfg)) {
@@ -673,6 +740,12 @@ impl Settings {
                     }
                 }
             }
+        }
+        self.persist(cx);
+    }
+
+    fn persist(&mut self, cx: &App) {
+        if !self.demo {
             self.error = self
                 .cfg
                 .save()

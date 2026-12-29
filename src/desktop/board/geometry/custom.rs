@@ -239,7 +239,7 @@ impl Mark {
         }
     }
 
-    fn samples(&self) -> Rc<[Point]> {
+    pub(super) fn samples(&self) -> Rc<[Point]> {
         PATHS.with_borrow_mut(|cache| {
             if let Some(i) = cache
                 .iter()

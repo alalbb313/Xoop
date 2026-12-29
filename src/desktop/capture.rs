@@ -151,6 +151,13 @@ pub(super) fn window_hit(x: i32, y: i32) -> Option<WindowHit> {
     FRAMES.with_borrow(|frames| hit_frame(frames.as_deref().unwrap_or_default(), x, y))
 }
 
+#[cfg(test)]
+pub(super) fn with_window_frames(frames: Vec<WindowHit>, test: impl FnOnce()) {
+    let previous = FRAMES.replace(Some(frames));
+    test();
+    FRAMES.set(previous);
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn recording_client_at(x: i32, y: i32, recorder: usize) -> Option<(i32, u32)> {
     client_below_recorder(&top_level_frames(), x, y, recorder)
@@ -986,11 +993,6 @@ fn recognize(
     let interactive = mode == orientation::Mode::Capture;
     #[cfg(xoop_ppocr)]
     if allow_ppocr(preference, interactive, tiny::supported())? {
-        let prefer_system = preference == 0
-            && matches!(
-                options.locale,
-                "ja" | "ko" | "ru" | "th" | "ar" | "uk" | "hi" | "he" | "fa" | "el"
-            );
         let system = || {
             let mut mapped = Vec::new();
             let text = system_read(
@@ -1001,30 +1003,16 @@ fn recognize(
             )?;
             Ok::<_, anyhow::Error>((text, mapped))
         };
-        // A successful yet empty result is conclusive. For system-first
-        // languages defer even checking the PP-OCR cache until needed.
-        let (text, boxes) = if prefer_system {
-            system().or_else(
-                |first| match tiny::models::acquire(preference, interactive) {
-                    Ok(Some(pack)) => tiny::read(image, &pack).map_err(|_| first),
-                    _ => Err(first),
-                },
-            )?
-        } else {
-            match tiny::models::acquire(preference, interactive) {
-                // Manual recognition honors the selected engine. Automatic
-                // requests never install models; see models::acquire.
-                Ok(Some(pack)) if preference != 0 => tiny::read(image, &pack)?,
-                Ok(Some(pack)) => {
-                    tiny::read(image, &pack).or_else(|first| system().map_err(|_| first))?
-                }
-                Ok(None) => system()?,
-                // A portable installation can be offline or read-only. Auto
-                // still works with a local system engine. Explicit model choices report
-                // their download error so the user can retry or switch.
-                Err(first) if preference == 0 => system().map_err(|_| first)?,
-                Err(error) => return Err(error),
+        // Keep manual selection strict. In Auto a damaged or unavailable
+        // model can fall back, but a successful empty read is conclusive.
+        let (text, boxes) = match tiny::models::acquire(preference, interactive) {
+            Ok(Some(pack)) if preference != 0 => tiny::read(image, &pack)?,
+            Ok(Some(pack)) => {
+                tiny::read(image, &pack).or_else(|first| system().map_err(|_| first))?
             }
+            Ok(None) => system()?,
+            Err(first) if preference == 0 => system().map_err(|_| first)?,
+            Err(error) => return Err(error),
         };
         ensure!(!text.trim().is_empty(), "未识别到文字");
         if let Some(bounds) = regions {

@@ -9,6 +9,10 @@ pub(super) struct Metrics {
     pub raw_ink: f32,
     pub raw_top: f32,
     pub ink: f32,
+    // Retain the calibration before heading/body normalization, so changing
+    // monitor scale cannot compound an earlier font or alignment correction.
+    intrinsic: Option<(f32, f32)>,
+    pub blank_right: f32,
     anchor: Option<f32>,
     pub icon_end: f32,
     pub pin_band: Option<(f32, f32)>,
@@ -36,6 +40,40 @@ pub(super) fn inset(r: Rect) -> f32 {
 pub(super) fn median(mut values: Vec<f32>) -> Option<f32> {
     let n = values.len();
     (n > 0).then(|| *values.select_nth_unstable_by(n / 2, f32::total_cmp).1)
+}
+
+// With two lines, using the larger sample directly could classify both
+// the title and the footnote as body text.
+fn ink_median(mut values: Vec<f32>) -> Option<f32> {
+    let n = values.len();
+    if n == 0 {
+        return None;
+    }
+    let (lower, mid, _) = values.select_nth_unstable_by(n / 2, f32::total_cmp);
+    let below = if n % 2 == 0 {
+        *lower.iter().max_by(|a, b| a.total_cmp(b))?
+    } else {
+        *mid
+    };
+    Some((below + *mid) * 0.5)
+}
+
+fn avg_advance(line: &Line) -> Option<f32> {
+    let units: f32 = line
+        .text
+        .chars()
+        .map(|c| {
+            if wide_char(c) {
+                1.
+            } else if c.is_whitespace() {
+                0.3
+            } else {
+                0.55
+            }
+        })
+        .sum();
+    let width = line.physical?.w;
+    (units > 0.).then(|| width / units)
 }
 
 pub(super) fn face(wide: bool, bold: bool, size: f32) -> Font {
@@ -113,7 +151,7 @@ impl Line {
         let width = (r.w - 2. * pad).max(1.);
         let height = (r.h - 2. * pad).max(1.);
         let m = &mut self.metrics;
-        let probe = 10. * dpi;
+        let probe = 32. * dpi;
         let font = |s| face(m.wide, m.bold, s);
         if self.vertical {
             let count = self.text.chars().count().max(1) as f32;
@@ -230,8 +268,35 @@ fn bullet(src: &RgbaImage, r: Rect) -> Option<f32> {
     None
 }
 
+// A neighbouring graphic may be invisible to the detector. Measure the
+// available paper once, while the original pixels are still in scope.
+fn blank_right(src: &RgbaImage, r: Rect, bg: [u8; 3], limit: f32) -> f32 {
+    let start = r.right().ceil() as u32;
+    let end = (limit.ceil() as u32).min(src.width());
+    let top = r.y.floor() as u32;
+    let bottom = (r.bottom().ceil() as u32).min(src.height());
+    for x in start..end {
+        if (top..bottom).any(|y| {
+            let [red, green, blue, alpha] = src[(x, y)].0;
+            alpha > 0
+                && [red, green, blue]
+                    .into_iter()
+                    .zip(bg)
+                    .any(|(a, b)| a.abs_diff(b) > 40)
+        }) {
+            return (x as f32 - 2.).max(r.right());
+        }
+    }
+    limit.max(r.right())
+}
+
 pub(super) fn calibrate(src: &RgbaImage, rows: &mut [Line]) {
     let size = (src.width() as f32, src.height() as f32);
+    let mut boxes = rows
+        .iter()
+        .filter_map(|row| row.physical)
+        .collect::<Vec<_>>();
+    boxes.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
     for line in rows {
         let m = &mut line.metrics;
         m.wide = line.text.chars().any(wide_char);
@@ -256,10 +321,18 @@ pub(super) fn calibrate(src: &RgbaImage, rows: &mut [Line]) {
         }
         m.bullet_x = if line.text.starts_with(MARKERS) {
             Some(line.raw[0])
+        } else if crate::desktop::studio::translate::inline::flow::item(&line.text) {
+            None
         } else {
             bullet(src, r)
         };
         let bg = [line.paper.r, line.paper.g, line.paper.b].map(|v| (v * 255.).round() as u8);
+        let start = boxes.partition_point(|b| b.x <= r.x + 0.5);
+        let limit = boxes[start..]
+            .iter()
+            .find(|b| b.bottom() > r.y && b.y < r.bottom())
+            .map_or(size.0, |b| b.x);
+        m.blank_right = blank_right(src, r, bg, limit);
         let sample = capture::ink::line(src, area, bg);
         if let Some(s) = sample.filter(|s| s.core_h >= 3.) {
             m.stroke = s.stroke_ratio;
@@ -352,6 +425,10 @@ fn alignment(rows: &mut [Line]) -> f32 {
 }
 
 impl Document {
+    pub(in crate::desktop::studio::reader) fn needs_scale(&self, dpi: f32) -> bool {
+        self.density > 0. && (self.density - dpi.max(0.5)).abs() > 0.001
+    }
+
     pub(in crate::desktop::studio::reader) fn fit_source_at(
         &mut self,
         fonts: &cpui::FontSystem,
@@ -359,10 +436,17 @@ impl Document {
     ) {
         let dpi = dpi.max(0.5);
         self.density = dpi;
+        for row in &mut self.rows {
+            let m = &mut row.metrics;
+            let (ink, left) = *m.intrinsic.get_or_insert((m.ink, m.left));
+            m.ink = ink;
+            m.left = left;
+        }
         let size = (self.source_size.0 as f32, self.source_size.1 as f32);
         self.block_left = alignment(&mut self.rows);
         // Logical paragraphs also matter for OCR providers without boxes.
-        for (paragraph, range) in self.flow().source_ranges().enumerate() {
+        let flow = self.flow();
+        for (paragraph, range) in flow.source_ranges().enumerate() {
             for line in &mut self.rows[range] {
                 line.metrics.paragraph = paragraph;
             }
@@ -377,7 +461,7 @@ impl Document {
                 })
                 .collect(),
         );
-        let Some(reference) = median(
+        let Some(reference) = ink_median(
             self.rows
                 .iter()
                 .filter(|r| r.physical.is_some())
@@ -386,6 +470,18 @@ impl Document {
         ) else {
             return;
         };
+        let normal = self
+            .rows
+            .iter()
+            .filter(|row| row.metrics.ink < reference * 1.45);
+        let column = median(
+            normal
+                .clone()
+                .filter_map(|row| row.physical.map(|r| r.w))
+                .collect(),
+        )
+        .unwrap_or(0.);
+        let typical = median(normal.filter_map(avg_advance).collect()).unwrap_or(0.);
         let mut body = Vec::new();
         let mut measured_body = 0;
         let mut headings = Vec::new();
@@ -393,7 +489,10 @@ impl Document {
             let short = row.text.encode_utf16().count() <= 40;
             let heading = row.physical.is_some_and(|r| {
                 row.metrics.ink >= reference * 1.18
-                    && (row.metrics.ink >= reference * 1.45 || (short && r.w <= size.0 * 0.45))
+                    && (row.metrics.ink >= reference * 1.45
+                        || (short
+                            && r.w <= (size.0 * 0.45).max(column * 0.80)
+                            && avg_advance(row).is_some_and(|w| w >= typical * 1.15)))
             });
             headings.push(heading);
             row.metrics.bold = row.physical.is_some_and(|r| r.h >= large)
@@ -413,10 +512,30 @@ impl Document {
         // when this same screenshot moves to a higher-density monitor.
         let raise = measured_body * 2 < body.len()
             && body.iter().filter(|&&v| v < floor).count() * 100 < body.len() * 80;
-        let mut common = median(body).unwrap_or(reference);
+        let mut common = ink_median(body).unwrap_or(reference);
         if raise {
             common = common.max(floor);
         }
+        // Keep standalone captions, version numbers and controls small,
+        // even if a longer translation can use extra blank space.
+        let paragraph_ink: Vec<_> = flow
+            .source_ranges()
+            .map(|range| {
+                ink_median(
+                    range
+                        .filter_map(|i| {
+                            let line = &self.rows[i];
+                            (!headings[i]
+                                && line.metrics.raw_ink >= 3.
+                                && !(line.metrics.bold && line.text.encode_utf16().count() <= 40))
+                                .then_some(line.metrics.ink)
+                        })
+                        .collect(),
+                )
+                .filter(|h| *h < common * 0.85)
+                .unwrap_or(common)
+            })
+            .collect();
         for (i, &heading) in headings.iter().enumerate() {
             let Some(r) = self.rows[i].physical else {
                 continue;
@@ -430,8 +549,10 @@ impl Document {
                 });
             let row = &mut self.rows[i];
             let title = heading || (row.metrics.bold && row.text.encode_utf16().count() <= 40);
-            if !title || table {
+            if table {
                 row.metrics.ink = common;
+            } else if !title {
+                row.metrics.ink = paragraph_ink[row.metrics.paragraph];
             } else if !row.metrics.wide {
                 row.metrics.ink = (row.metrics.ink - 2.).max(1.);
             }
@@ -446,6 +567,24 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn borrowed_width_stops_before_an_unrecognized_graphic_or_an_adjacent_label() {
+        let image = RgbaImage::from_fn(400, 90, |x, y| {
+            image::Rgba(if (174..190).contains(&x) && (22..32).contains(&y) {
+                [255, 0, 0, 255]
+            } else {
+                [255; 4]
+            })
+        });
+        let label = Rect::new(15., 16., 84., 24.);
+        assert_eq!(blank_right(&image, label, [255; 3], 320.), 172.);
+        assert_eq!(blank_right(&image, label, [255; 3], 123.), 123.);
+        assert_eq!(
+            blank_right(&image, Rect::new(15., 50., 84., 24.), [255; 3], 400.),
+            400.
+        );
+    }
+
     #[test]
     fn body_uses_the_median_but_a_latin_heading_does_not_get_the_extra_two_pixels() {
         let heights = [12_u32, 13, 14, 13, 30];
@@ -466,8 +605,8 @@ mod tests {
             .collect();
         let source = Document::from_ocr(&image, ("Ab\nAb\nAb\nAb\nAb".into(), boxes));
         let fonts = cpui::FontSystem::new(&crate::desktop::ocr_fonts()).unwrap();
-        for dpi in [1., 1.25, 1.5, 2.] {
-            let mut doc = source.clone();
+        let mut doc = source.clone();
+        for dpi in [1., 1.25, 1.5, 2., 1.] {
             doc.fit_source_at(&fonts, dpi);
             for (i, line) in doc.rows.iter().enumerate() {
                 let h = if i == 4 { 32.4 } else { 16.5 };
@@ -485,6 +624,25 @@ mod tests {
                 assert!((top - 8.).abs() <= 1.);
             }
         }
+    }
+
+    #[test]
+    fn isolated_small_caption_keeps_its_own_ink_height() {
+        assert_eq!(ink_median(vec![12., 24.]), Some(18.));
+        let image = RgbaImage::from_pixel(400, 300, image::Rgba([255; 4]));
+        let bounds = [0.05, 0.16, 0.27, 0.78].map(|top| Some([0.05, top, 0.8, top + 0.09]));
+        let mut doc = Document::from_ocr(
+            &image,
+            ("Line A\nLine B\nLine C\nv1".into(), bounds.to_vec()),
+        );
+        for (row, raw) in doc.rows.iter_mut().zip([13., 12., 14., 7.]) {
+            row.metrics.raw_ink = raw;
+            row.metrics.ink = compensated(raw, false);
+        }
+        let fonts = cpui::FontSystem::new(&crate::desktop::ocr_fonts()).unwrap();
+        doc.fit_source_at(&fonts, 1.5);
+        assert_eq!(doc.rows[3].metrics.ink, compensated(7., false));
+        assert!(doc.rows[0].metrics.ink > doc.rows[3].metrics.ink);
     }
 
     #[test]

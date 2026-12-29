@@ -17,7 +17,9 @@ const TOOLS: [Tool; 8] = [
 pub(crate) struct Ink {
     rect: [i32; 4],
     tool: Tool,
-    color: usize,
+    color: palette::Tone,
+    marker_percent: u8,
+    pending_rgb: Option<u32>,
     strokes: Vec<Mark>,
     pending: Option<Mark>,
     track: motion::Track,
@@ -27,11 +29,13 @@ pub(crate) struct Ink {
 }
 
 impl Ink {
-    pub fn new(rect: [i32; 4]) -> Self {
+    pub fn new(rect: [i32; 4], style: crate::desktop::ToolbarStyle) -> Self {
         Self {
             rect,
             tool: Tool::Cursor,
-            color: 0,
+            color: palette::Tone::initial(style),
+            marker_percent: style.initial.info(12).1 as u8,
+            pending_rgb: None,
             strokes: Vec::new(),
             pending: None,
             track: motion::Track::default(),
@@ -45,6 +49,18 @@ impl Ink {
         self.rect
     }
 
+    pub(in crate::desktop) fn take_tool_color(&mut self) -> Option<u32> {
+        self.pending_rgb.take()
+    }
+
+    fn tone(&self) -> palette::Tone {
+        let mut tone = self.color;
+        if self.tool == Tool::Marker {
+            tone.percent = self.marker_percent;
+        }
+        tone
+    }
+
     pub fn active(&self) -> bool {
         self.tool != Tool::Cursor
     }
@@ -56,7 +72,10 @@ impl Ink {
                 self.strokes.pop();
             }
             Tool::Eraser => self.strokes.clear(),
-            Tool::Ink(i) => self.color = i as usize % COLORS.len(),
+            Tool::Ink(i) => {
+                self.color.rgb = COLORS[i as usize % COLORS.len()];
+                self.pending_rgb = Some(self.color.rgb);
+            }
             _ if TOOLS.contains(&tool) => self.tool = tool,
             _ => {}
         }
@@ -67,8 +86,8 @@ impl Ink {
             self.pending = Some(Mark {
                 style: Default::default(),
                 tool: self.tool,
-                color: COLORS[self.color],
-                opacity: None,
+                color: self.color.rgb,
+                opacity: Some(self.tone().alpha()),
                 ticks: Vec::new(),
                 seed: 0,
                 points: vec![p],
@@ -132,11 +151,15 @@ impl Ink {
             }
             let color = ui.canvas(28., 28.).aria_label(tr("颜色")).paint(|p| {
                 dot(p, (14., 14.), 10., Color::hex(0x909090));
-                dot(p, (14., 14.), 9., Color::hex(COLORS[self.color]));
+                dot(p, (14., 14.), 9., self.tone().color());
             });
             ui.tooltip(&color, tr("颜色"));
             if color.clicked() {
-                clicked = Some(Tool::Ink(((self.color + 1) % COLORS.len()) as _));
+                let next = COLORS
+                    .iter()
+                    .position(|&rgb| rgb == self.color.rgb)
+                    .map_or(0, |i| (i + 1) % COLORS.len());
+                clicked = Some(Tool::Ink(next as _));
             }
         });
         if let Some(tool) = clicked {
@@ -299,6 +322,78 @@ struct Baseline {
     initial_watermark: bool,
 }
 
+// Only retain the selected source pixels, never the original full desktop or
+// its undo branch. Marks stay editable in the new image's pixel coordinates.
+pub(in crate::desktop) struct PinLayers {
+    marks: Vec<Mark>,
+    watermark: watermark::Style,
+    frame: SelectionStyle,
+}
+
+impl Board {
+    pub(in crate::desktop) fn pin_document(&self) -> Option<(RgbaImage, PinLayers)> {
+        if self.tool == Tool::Patina {
+            return None;
+        }
+        let (crop, frame) = if self.scroll.is_some() {
+            (self.scroll_crop(), SelectionStyle::default())
+        } else {
+            let crop = self.selected?;
+            (crop, self.export_style(crop))
+        };
+        if !frame.shadow
+            && frame.radius == 0
+            && self.watermark.style.text.is_empty()
+            && self.marks().next().is_none()
+        {
+            return None;
+        }
+        let full = self.full();
+        let view = View::new((full.w as f32, full.h as f32), full, false, 0.);
+        let selected = view.rect(crop);
+        let marks = self
+            .marks()
+            .filter(|m| {
+                // A highlight darkens the entire image outside its shape.
+                let extent = match m.tool {
+                    Tool::Highlight => return true,
+                    Tool::Text => m.text_extent(),
+                    _ => m.preview_bounds(view, 1.),
+                };
+                let overlap = selected.intersect(extent);
+                overlap.w > 0. && overlap.h > 0.
+            })
+            .cloned()
+            .map(|mut m| {
+                for (x, y) in &mut m.points {
+                    *x -= crop.x as f32;
+                    *y -= crop.y as f32;
+                }
+                m
+            })
+            .collect();
+        let layers = PinLayers {
+            marks,
+            watermark: self.watermark.style.clone(),
+            frame,
+        };
+        Some((self.base_crop(crop), layers))
+    }
+
+    pub(in crate::desktop) fn restore_pin_layers(&mut self, layers: PinLayers) {
+        self.edits = layers.marks.into_iter().map(Edit::Mark).collect();
+        self.rebind_pasted(0);
+        self.selection_style = layers.frame;
+        if !layers.watermark.text.is_empty() {
+            // Re-tile on the receiving image, excluding any export shadow.
+            self.watermark.style = layers.watermark;
+            self.initial_watermark = true;
+        }
+        self.show_cursor = false;
+        self.tool = Tool::Move;
+    }
+}
+
 pub(crate) struct PinInk {
     editor: Option<Box<Board>>,
     baseline: Option<Baseline>,
@@ -320,12 +415,41 @@ impl Default for PinInk {
 }
 
 impl PinInk {
+    pub(in crate::desktop) fn take_tool_color(&mut self) -> Option<u32> {
+        self.editor.as_deref_mut()?.take_tool_color()
+    }
+
+    pub(in crate::desktop) fn from_layers(source: &Bitmap, layers: PinLayers) -> Self {
+        let mut b = Board::from_source(source.clone(), (0, 0), Action::Capture, true);
+        b.restore_pin_layers(layers);
+        Self {
+            editor: Some(Box::new(b)),
+            ..Default::default()
+        }
+    }
+
+    pub(in crate::desktop) fn document(&self) -> Option<(RgbaImage, PinLayers)> {
+        self.editor.as_deref()?.pin_document()
+    }
+
+    pub(in crate::desktop) fn frame_style(&self) -> (u32, Option<u32>) {
+        self.editor.as_ref().map_or((0, None), |b| {
+            let style = b.selection_style;
+            (style.radius, style.shadow.then_some(style.color))
+        })
+    }
+
+    pub(in crate::desktop) fn needs_export(&self) -> bool {
+        self.has_marks() || self.frame_style() != (0, None)
+    }
+
     pub fn configure(&mut self, style: crate::desktop::ToolbarStyle) {
         self.appearance = style;
         if self.editing()
             && let Some(b) = self.editor.as_mut()
         {
             b.appearance = style;
+            b.colors.configure(style);
             if !Toolbar::pin_canvas(b).available(b.tool) {
                 b.command(Tool::Move);
             }
@@ -394,6 +518,11 @@ impl PinInk {
         };
         let b = self.editor.as_mut().unwrap();
         b.cancel_drag();
+        if apply {
+            b.finish_arrow_path();
+        } else {
+            b.geometry.arrow = Default::default();
+        }
         b.commit_text();
         b.finish_watermark();
         if !apply {
@@ -537,6 +666,7 @@ impl PinInk {
                             b.command(Tool::Move);
                         }
                         Tool::Save => {
+                            b.finish_arrow_path();
                             b.commit_text();
                             b.finish_watermark();
                             return Some(PinAction::Save);
@@ -574,6 +704,7 @@ impl PinInk {
             ui.waker().wake();
         }
         if ui.shortcut_pressed(cpui::Shortcut::command('s')) {
+            b.finish_arrow_path();
             b.commit_text();
             b.finish_watermark();
             return Some(PinAction::Save);
@@ -609,6 +740,7 @@ impl PinInk {
             return None;
         }
         if !self.drawing_on_pin
+            && !b.geometry.arrow.active()
             && !ui.input().pressed
             && !ui.input().secondary
             && ui.input().scroll == 0.
@@ -668,7 +800,7 @@ impl PinInk {
     pub fn pixels(&mut self, image: &Bitmap) -> RgbaImage {
         if let Some(b) = self.editor.as_mut() {
             b.source = image.clone();
-            b.render(b.full())
+            b.styled(b.full())
         } else {
             let (w, h) = image.size();
             RgbaImage::from_raw(w, h, image.rgba().to_vec()).expect("validated CPUI bitmap")
@@ -676,11 +808,34 @@ impl PinInk {
     }
 
     pub fn composite(&mut self, source: &Bitmap) -> Bitmap {
-        if !self.has_marks() {
+        if !self.needs_export() {
             return source.clone();
         }
         let image = self.pixels(source);
         Bitmap::from_rgba(image.width(), image.height(), image.into_raw()).expect("RGBA pin")
+    }
+
+    pub(in crate::desktop) fn content_bitmap(&mut self, source: &Bitmap) -> Bitmap {
+        // OCR and pixel transforms use the content rectangle without shadow padding.
+        if !self.has_marks() {
+            return source.clone();
+        }
+        let b = self.editor.as_mut().unwrap();
+        b.source = source.clone();
+        let image = b.render(b.full());
+        Bitmap::from_rgba(image.width(), image.height(), image.into_raw()).expect("RGBA pin")
+    }
+
+    pub(in crate::desktop) fn transformed(&mut self, image: &Bitmap) {
+        // The bitmap transform commits the old vector layers. Keep the
+        // original frame independent so its border still hugs the content.
+        let frame = self.editor.as_ref().map(|b| b.selection_style);
+        self.editor = frame.filter(|f| f.shadow || f.radius != 0).map(|frame| {
+            let mut b = Board::from_source(image.clone(), (0, 0), Action::Capture, true);
+            b.selection_style = frame;
+            b.tool = Tool::Move;
+            Box::new(b)
+        });
     }
 }
 #[cfg(test)]
@@ -736,6 +891,62 @@ mod tests {
         assert!(!app.0.editing());
         assert_eq!(app.0.composite(&poster).rgba(), marked.as_raw());
         assert_eq!(poster.rgba()[0..4], [9, 8, 7, 33]);
+    }
+
+    #[test]
+    fn capture_to_pin_to_editor_keeps_layers_off_the_source_and_padding_outside() {
+        let source = Bitmap::from_rgba(160, 100, [9, 8, 7, 255].repeat(160 * 100)).unwrap();
+        let mut b = Board::from_source(source, (0, 0), Action::Capture, false);
+        b.select(Region {
+            x: 30,
+            y: 20,
+            w: 100,
+            h: 60,
+        });
+        assert!(b.pin_document().is_none());
+        let mut ink = Ink::new([0, 0, 160, 100], Default::default());
+        ink.select(Tool::Pen);
+        ink.begin((50., 45.));
+        ink.finish();
+        b.record(Edit::Mark(ink.strokes.pop().unwrap()));
+        ink.begin((4., 4.));
+        ink.finish();
+        b.record(Edit::Mark(ink.strokes.pop().unwrap()));
+        b.watermark.style.text = "test".into();
+        b.watermark.style.size = 32;
+        b.watermark.style.angle = 60;
+        b.selection_style.shadow = true;
+        b.selection_style.radius = 20;
+        let (raw, layers) = b.pin_document().unwrap();
+        assert_eq!(raw.dimensions(), (100, 60));
+        assert!(raw.pixels().all(|px| px.0 == [9, 8, 7, 255]));
+        let poster = Bitmap::from_rgba(100, 60, raw.into_raw()).unwrap();
+        let mut pin = PinInk::from_layers(&poster, layers);
+        assert_eq!(pin.frame_style(), (20, Some(0)));
+        pin.start(&poster, true, 100);
+        let editor = pin.editor.as_mut().unwrap();
+        assert_eq!(editor.marks().next().unwrap().points[0], (20., 25.));
+        editor.command(Tool::Watermark);
+        assert_eq!(editor.watermark.style, b.watermark.style);
+        editor.watermark.style.text = "changed".into();
+        pin.finish(false);
+        let (raw, layers) = pin.document().unwrap();
+        let mut imported = Board::new(
+            Shot {
+                x: 0,
+                y: 0,
+                rgba: raw,
+            },
+            Action::Edit,
+            true,
+        )
+        .unwrap();
+        imported.restore_pin_layers(layers);
+        assert_eq!(imported.marks().count(), 1);
+        assert_eq!(imported.watermark.style, b.watermark.style);
+        assert_eq!(imported.styled(imported.full()).dimensions(), (140, 100));
+        imported.undo(false);
+        assert!(imported.marks().next().is_none());
     }
 
     #[test]
@@ -847,7 +1058,7 @@ mod tests {
                 self.0.ui(ui);
             }
         }
-        let mut layer = Surface(Ink::new([2, 10, 360, 240]));
+        let mut layer = Surface(Ink::new([2, 10, 360, 240], Default::default()));
         let mut screen = cpui::Offscreen::new_transparent(360., 240., 1.).unwrap();
         let mut cx = cpui::Context::new(cpui::Theme::dark());
         layer.0.select(Tool::Pen);
@@ -879,7 +1090,7 @@ mod tests {
 
     #[test]
     fn cursor_passes_through_and_tool_changes_leave_completed_strokes_visible() {
-        let mut ink = Ink::new([-819, 30, 960, 540]);
+        let mut ink = Ink::new([-819, 30, 960, 540], Default::default());
         assert_eq!(ink.rect(), [-819, 30, 960, 540]);
         ink.begin((2., 1.));
         assert!(ink.pending.is_none());

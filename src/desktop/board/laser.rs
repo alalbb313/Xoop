@@ -14,7 +14,8 @@ const NONE: u8 = 2;
 pub(super) struct Laser {
     lines: VecDeque<Trail>,
     drawing: bool,
-    clicks: VecDeque<(Point, Instant)>,
+    clicks: VecDeque<(Point, Instant, u32)>,
+    pub(super) mouse_state: bool,
     follow: Option<Trail>,
     trail: u8,
     click: u8,
@@ -28,6 +29,7 @@ pub(super) struct Laser {
     #[cfg(windows)]
     cursor_shape: usize,
     lens: Lens,
+    wheel: crate::desktop::presenter::LensWheel,
     recording: bool,
     scale: f32,
 }
@@ -38,6 +40,7 @@ impl Default for Laser {
             lines: Default::default(),
             drawing: false,
             clicks: Default::default(),
+            mouse_state: false,
             follow: None,
             trail: NONE,
             click: NONE,
@@ -51,6 +54,7 @@ impl Default for Laser {
             #[cfg(windows)]
             cursor_shape: 0,
             lens: Default::default(),
+            wheel: Default::default(),
             recording: false,
             scale: 1.,
         }
@@ -153,7 +157,7 @@ impl Laser {
         if !matches!(self.click, 1 | 3) {
             return 1.;
         }
-        let Some((_, at)) = self.clicks.back() else {
+        let Some((_, at, _)) = self.clicks.back() else {
             return 1.;
         };
         let k = fraction(now, *at, ZOOM);
@@ -163,14 +167,15 @@ impl Laser {
             1. + 0.8 * (k * std::f32::consts::PI).sin()
         }
     }
-    fn ripples(&self, now: Instant) -> impl Iterator<Item = (Point, f32, f32, f32)> + '_ {
-        self.clicks.iter().filter_map(move |&(pos, at)| {
+    fn ripples(&self, now: Instant) -> impl Iterator<Item = (Point, f32, f32, f32, u32)> + '_ {
+        self.clicks.iter().filter_map(move |&(pos, at, rgb)| {
             let k = fraction(now, at, RIPPLE);
             (k < 1. && matches!(self.click, 0 | 3)).then_some((
                 pos,
                 8. + 42. * k,
                 5. - 3. * k,
                 (1. - k) * 0.5,
+                rgb,
             ))
         })
     }
@@ -214,6 +219,14 @@ fn fraction(now: Instant, start: Instant, life: Duration) -> f32 {
 }
 
 impl Board {
+    pub(super) fn lens_wheel_active(&self) -> bool {
+        self.laser.magnifying()
+            && !self.media.modal()
+            && crate::desktop::presenter::lens_modifier_down(
+                self.dock.shortcuts[crate::desktop::DemoKey::Magnifier as usize],
+            )
+    }
+
     pub(in crate::desktop) fn set_demo_effects(&mut self, trail: u8, click: u8, rgb: u32) {
         let fx = &mut self.laser;
         // The F3 startup lens is independent of the recording trail.
@@ -229,45 +242,11 @@ impl Board {
     }
 
     fn demo_input(&self, ui: &Ui<'_>, view: View, pointer: Option<Point>) -> (Option<Point>, u8) {
-        #[cfg(windows)]
-        if self.mounted != 0 {
-            use windows_sys::Win32::{
-                Foundation::POINT,
-                UI::{
-                    Input::KeyboardAndMouse::{
-                        GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
-                    },
-                    WindowsAndMessaging::GetCursorPos,
-                },
-            };
-            let mut cursor = POINT::default();
-            if unsafe { GetCursorPos(&mut cursor) } != 0 {
-                let pos = view.screen((
-                    (cursor.x - self.origin.0) as f32,
-                    (cursor.y - self.origin.1) as f32,
-                ));
-                let buttons = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
-                    .into_iter()
-                    .enumerate()
-                    .fold(0, |mask, (i, key)| {
-                        if unsafe { GetAsyncKeyState(key as i32) } < 0 {
-                            mask | (1 << i)
-                        } else {
-                            mask
-                        }
-                    });
-                return (Some(pos), buttons);
-            }
-        }
-        #[cfg(unix)]
         if self.mounted != 0
-            && let Some((x, y, left, right, middle)) = crate::platform::desktop_pointer()
+            && let Some((x, y, buttons)) = crate::desktop::mouse_badge::sample()
         {
             let point = view.screen(((x - self.origin.0) as f32, (y - self.origin.1) as f32));
-            return (
-                Some(point),
-                u8::from(left) | (u8::from(right) << 1) | (u8::from(middle) << 2),
-            );
+            return (Some(point), buttons);
         }
         (
             pointer,
@@ -317,14 +296,19 @@ impl Board {
             if let Some(p) = pos {
                 fx.sample_follow(body.unwrap_or(p), now);
                 if fx.click != NONE && buttons & !fx.pressed != 0 {
-                    fx.clicks.push_back((p, now));
+                    let rgb = if fx.mouse_state && buttons & !fx.pressed & 2 != 0 {
+                        0xff383c
+                    } else {
+                        fx.rgb
+                    };
+                    fx.clicks.push_back((p, now, rgb));
                     if fx.clicks.len() > 8 {
                         fx.clicks.pop_front();
                     }
                 }
             }
             fx.clicks
-                .retain(|(_, t)| now.saturating_duration_since(*t) < RIPPLE);
+                .retain(|(_, t, _)| now.saturating_duration_since(*t) < RIPPLE);
         } else {
             fx.clicks.clear();
             fx.follow = None;
@@ -386,15 +370,21 @@ impl Board {
         };
         #[cfg(not(target_os = "linux"))]
         let (lens_origin, lens_live) = (self.origin, self.live && !recording);
+        let lens_position = body.filter(|&p| magnify && inside(lens_view.bounds, p));
+        let wheel = fx.wheel.sample(
+            lens_position.is_some() && !self.media.modal(),
+            self.dock.shortcuts[crate::desktop::DemoKey::Magnifier as usize],
+        );
+        fx.lens.adjust_zoom(wheel);
         fx.lens.update(
             ui,
-            if magnify { body } else { None },
+            lens_position,
             lens_view,
             lens_origin,
             lens_live,
             lens_bitmap,
         );
-        for ((x, y), r, width, alpha) in fx.ripples(now) {
+        for ((x, y), r, width, alpha, rgb) in fx.ripples(now) {
             let pad = r + width * 0.5 + 1.;
             overlay(ui, Rect::new(x - pad, y - pad, pad * 2., pad * 2.), |p| {
                 let mut path = Path::new();
@@ -402,7 +392,7 @@ impl Board {
                 p.stroke_path(
                     &path,
                     cpui::StrokeStyle::new(width),
-                    Color::hex(fx.rgb).alpha(alpha),
+                    Color::hex(rgb).alpha(alpha),
                 );
             });
         }
@@ -467,7 +457,7 @@ impl Board {
         }
         fx.lens.composite(image, scale, origin);
         if let Some(mut dst) = sk::PixmapMut::from_bytes(image.as_mut(), w, h) {
-            for ((x, y), r, width, alpha) in fx.ripples(now) {
+            for ((x, y), r, width, alpha, rgb) in fx.ripples(now) {
                 if let Some(path) = sk::PathBuilder::from_circle(
                     x * scale - origin.0,
                     y * scale - origin.1,
@@ -479,7 +469,7 @@ impl Board {
                     };
                     dst.stroke_path(
                         &path,
-                        &paint(fx.rgb, alpha),
+                        &paint(rgb, alpha),
                         &stroke,
                         sk::Transform::identity(),
                         None,
@@ -568,8 +558,11 @@ mod tests {
         fx.toggle_magnifier();
         assert!(!fx.magnifying());
         let t = Instant::now();
-        fx.clicks.push_back(((52., 32.), t));
-        assert_eq!(fx.ripples(t).next(), Some(((52., 32.), 8., 5., 0.5)));
+        fx.clicks.push_back(((52., 32.), t, 0xff383c));
+        assert_eq!(
+            fx.ripples(t).next(),
+            Some(((52., 32.), 8., 5., 0.5, 0xff383c))
+        );
         assert_eq!(fx.zoom(t + ZOOM / 2), 1.8);
         assert_eq!(fx.zoom(t + ZOOM), 1.);
         assert!(fx.ripples(t + RIPPLE).next().is_none());

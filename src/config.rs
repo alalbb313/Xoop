@@ -660,6 +660,12 @@ impl Config {
                 .into();
         }
         let mut cfg = Self::deserialize(&raw)?;
+        // Older profiles only had find_elements. Preserve manual selection
+        // when that switch was off, and let an explicit parent switch win.
+        if raw["tools"].get("find_window").is_none() {
+            cfg.tools.find_window = cfg.tools.find_elements;
+        }
+        cfg.tools.find_elements &= cfg.tools.find_window;
         // Upgrade existing profiles once. An existing assignment wins, and a
         // shortcut the user later removes must stay removed on the next launch.
         #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -1068,6 +1074,29 @@ mod tests {
         assert!(!system_location(Path::new(
             "/home/test/Xoop.app/Contents/MacOS/Xoop"
         )));
+    }
+
+    #[test]
+    fn window_lookup_migrates_the_old_switch_and_normalizes_disabled_children() {
+        for (tools, window, elements) in [
+            (r#"{}"#, true, true),
+            (r#"{"find_elements":false}"#, false, false),
+            (r#"{"find_elements":true}"#, true, true),
+            (
+                r#"{"find_window":false,"find_elements":true}"#,
+                false,
+                false,
+            ),
+            (r#"{"find_window":true,"find_elements":false}"#, true, false),
+        ] {
+            let cfg = Config::from_profile(&format!(r#"{{"tools":{tools}}}"#)).unwrap();
+            assert_eq!(
+                (cfg.tools.find_window, cfg.tools.find_elements),
+                (window, elements)
+            );
+            let saved = serde_json::to_string(&cfg).unwrap();
+            assert_eq!(Config::from_profile(&saved).unwrap().tools, cfg.tools);
+        }
     }
 
     #[test]
@@ -1497,6 +1526,8 @@ mod tests {
         let mut current = expected.clone();
         let tools = &mut current.tools;
         tools.capture_enabled = false;
+        tools.find_window = false;
+        tools.find_elements = false;
         tools.recall = false;
         tools.ocr_reflow = true;
         tools.translation = Some((0, 1));

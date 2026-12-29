@@ -326,7 +326,6 @@ impl History {
         let clipboard = state.popup == RackPopup::Envelope;
         if clipboard && self.watch_enabled() {
             self.poll();
-            source::file_artwork(ui, &mut self.entries);
             ui.request_repaint_after(Duration::from_millis(180));
         }
         state.load(self, recent);
@@ -1421,6 +1420,7 @@ impl Envelope {
                 }
                 let mut hover_id = None;
                 let mut footer_id = None;
+                let mut artwork = Vec::new();
                 let list = ui
                     .list(rows.len())
                     .estimated_row_height(118.)
@@ -1429,6 +1429,11 @@ impl Envelope {
                     .show(|ui, i| {
                         let row = rows[i];
                         let item = row.item(h, self);
+                        if let Row::Saved(index) = row
+                            && item.format == CF_HDROP
+                        {
+                            artwork.push(index);
+                        }
                         let (action, card, part) = self.card(ui, item);
                         if let Some(op) = action {
                             choice = Some((row, op));
@@ -1458,6 +1463,7 @@ impl Envelope {
                             preview_anchor = Some((row, y, None));
                         }
                     });
+                source::file_artwork(ui, &mut h.entries, &artwork);
                 if self.hovered_footer != footer_id {
                     self.hovered_footer = footer_id;
                     ui.request_repaint();

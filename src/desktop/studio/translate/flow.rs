@@ -44,7 +44,7 @@ fn append(dst: &mut String, next: &str) {
     dst.push_str(next);
 }
 
-fn item(text: &str) -> bool {
+pub(in crate::desktop::studio) fn item(text: &str) -> bool {
     if text.starts_with(['•', '·', '●', '○', '▪', '◦', '※', '◆', '◇', '■', '□'])
         || text.starts_with("- ")
         || text.starts_with("* ")
@@ -145,8 +145,12 @@ impl Row {
         let aligned = offset.abs() <= 0.85 * h || indented;
         let short = a.w <= b.w * 0.8;
         let shared = overlap / a.w.min(b.w).max(1.);
+        // Typeset paragraphs often wrap on a full-width sentence ending.
+        // Start afresh only for a short last line, a new indent, or a
+        // separate language block (e.g. a bilingual instruction card).
         if short && a.x <= column + 0.5 * h && indented && shared >= 0.4
-            || closes(&prev.text) && aligned
+            || closes(&prev.text)
+                && (short || indented || prev.text.chars().any(cjk) != self.text.chars().any(cjk))
         {
             return false;
         }
@@ -332,6 +336,19 @@ mod tests {
         assert_eq!(paragraphs[1].rows, [3..4, 4..5]);
         assert_eq!(paragraphs[0].text, "请仔细阅读这些信息。");
         assert_eq!(paragraphs[1].text, "Read the instructions carefully.");
+    }
+
+    #[test]
+    fn a_sentence_ending_at_the_column_edge_does_not_split_a_continuation() {
+        let flow = layout(&[
+            ("这里是第一行内容。", 0., 0., 200.),
+            ("这里是同一段的下一句。", 0., 26., 195.),
+            ("下一段另起一行。", 16., 52., 190.),
+        ]);
+        assert_eq!(
+            flow.input(),
+            "这里是第一行内容。这里是同一段的下一句。\n下一段另起一行。"
+        );
     }
 
     #[test]

@@ -28,6 +28,7 @@ unsafe extern "C" {
     static kCGWindowNumber: &'static NSString;
     static kCGWindowOwnerPID: &'static NSString;
     static kCGWindowLayer: &'static NSString;
+    static kCGWindowAlpha: &'static NSString;
     static kCGWindowBounds: &'static NSString;
     static kCGColorSpaceSRGB: &'static NSString;
     fn CGColorSpaceCreateWithName(name: &NSString) -> *mut CFType;
@@ -109,6 +110,15 @@ pub(in crate::desktop::capture) fn top_level_frames() -> Vec<WindowHit> {
             ) else {
                 continue;
             };
+            // On-screen lists can include fully transparent animation or
+            // tracking windows above the actual client. Keep translucent ones.
+            let alpha: *mut AnyObject = msg_send![dict,objectForKey:kCGWindowAlpha];
+            if let Some(alpha) = alpha.as_ref() {
+                let opacity: f64 = msg_send![alpha, doubleValue];
+                if opacity <= 0. {
+                    continue;
+                }
+            }
             let bounds: *mut AnyObject = msg_send![dict,objectForKey:kCGWindowBounds];
             let mut r = CGRect::default();
             if bounds.is_null() || !CGRectMakeWithDictionaryRepresentation(bounds.cast(), &mut r) {
@@ -160,16 +170,44 @@ pub(super) fn focused() -> Option<[i32; 4]> {
     Some([x, y, r - x, b - y])
 }
 
-pub(super) fn element_frames(hit: WindowHit, at: (i32, i32)) -> Vec<WindowFrame> {
+fn control_at(r: CGRect, x: f32, y: f32) -> Option<WindowFrame> {
+    let (left, top, width, height) = (r.origin.x, r.origin.y, r.size.width, r.size.height);
+    // Outward rounding can make two adjacent controls cover the same pixel.
+    // Test the actual hit point first, then enclose the entire chosen control.
+    if !(left..left + width).contains(&f64::from(x)) || !(top..top + height).contains(&f64::from(y))
+    {
+        return None;
+    }
+    element_bounds(left, top, width, height)
+}
+
+#[test]
+fn adjacent_fractional_controls_share_pixels_but_not_hit_points() {
+    let left = CGRect::new(CGPoint::new(-20., 2.), CGSize::new(10.25, 16.));
+    let right = CGRect::new(CGPoint::new(-9.75, 2.), CGSize::new(9.75, 16.));
+    assert_eq!(control_at(left, -10.5, 6.5), Some((-20, 2, -9, 18)));
+    assert_eq!(control_at(left, -9.5, 6.5), None);
+    assert_eq!(control_at(right, -9.5, 6.5), Some((-10, 2, 0, 18)));
+    assert_eq!(control_at(right, -9.5, 18.), None);
+}
+
+pub(in crate::desktop::capture) fn element_frames(
+    hit: WindowHit,
+    at: (i32, i32),
+    current: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(&[WindowFrame]),
+) -> (Vec<WindowFrame>, bool) {
     use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
     use objc2_core_foundation::{CFString, ConcreteType};
-    fn attr<T: ConcreteType>(n: &AXUIElement, k: &str) -> Option<CFRetained<T>> {
+    fn attr<T: ConcreteType>(n: &AXUIElement, k: &str, retry: &mut bool) -> Option<CFRetained<T>> {
         let mut p = ptr::null();
         // SAFETY: Copy methods return retained objects. Verify exact type.
         unsafe {
-            if n.copy_attribute_value(&CFString::from_str(k), NonNull::from(&mut p))
-                != AXError::Success
-            {
+            let status = n.copy_attribute_value(&CFString::from_str(k), NonNull::from(&mut p));
+            if status != AXError::Success {
+                // Unsupported properties are common on layout containers.
+                // Only a temporarily unresponsive provider merits another pass.
+                *retry = status == AXError::CannotComplete;
                 return None;
             }
             CFRetained::from_raw(NonNull::new(p.cast_mut())?)
@@ -177,45 +215,79 @@ pub(super) fn element_frames(hit: WindowHit, at: (i32, i32)) -> Vec<WindowFrame>
                 .ok()
         }
     }
-    if hit.pid == 0 || hit.pid == std::process::id() {
-        return vec![];
+    fn bounds(node: &AXUIElement, current: &dyn Fn() -> bool, retry: &mut bool) -> Option<CGRect> {
+        let mut frame = CGRect::default();
+        // SAFETY: AXValue checks the tag before decoding into the matching
+        // CoreGraphics output type. No attribute value escapes this worker.
+        unsafe {
+            if let Some(origin) = attr::<AXValue>(node, "AXPosition", retry)
+                && origin.value(
+                    AXValueType::CGPoint,
+                    NonNull::from(&mut frame.origin).cast(),
+                )
+                && current()
+                && let Some(size) = attr::<AXValue>(node, "AXSize", retry)
+                && size.value(AXValueType::CGSize, NonNull::from(&mut frame.size).cast())
+            {
+                return Some(frame);
+            }
+            // Some accessibility proxies supply only a combined frame.
+            if !*retry
+                && current()
+                && let Some(rect) = attr::<AXValue>(node, "AXFrame", retry)
+                && rect.value(AXValueType::CGRect, NonNull::from(&mut frame).cast())
+            {
+                return Some(frame);
+            }
+        }
+        None
+    }
+    if hit.pid == 0 || hit.pid == std::process::id() || !current() {
+        return (vec![], false);
     }
     let mut frames = vec![];
+    let mut retry = false;
     // Query the owner of the frozen window directly, never the selector.
     unsafe {
         let app = AXUIElement::new_application(hit.pid as i32);
         app.set_messaging_timeout(0.08);
         let mut item = ptr::null();
-        if app.copy_element_at_position(at.0 as f32, at.1 as f32, NonNull::from(&mut item))
-            != AXError::Success
-        {
-            return vec![];
+        // Resolve fractional edges at the centre of the captured pixel, not
+        // its upper-left corner which may still belong to an adjacent control.
+        let (x, y) = (at.0 as f32 + 0.5, at.1 as f32 + 0.5);
+        let status = app.copy_element_at_position(x, y, NonNull::from(&mut item));
+        if status != AXError::Success {
+            return (vec![], status == AXError::CannotComplete && current());
         }
         let Some(p) = NonNull::new(item.cast_mut()) else {
-            return vec![];
+            return (vec![], false);
         };
         let mut node = CFRetained::from_raw(p);
         for _ in 0..16 {
-            node.set_messaging_timeout(0.08);
-            let mut pos = CGPoint::default();
-            let mut size = CGSize::default();
-            if let (Some(origin), Some(dim)) = (
-                attr::<AXValue>(&node, "AXPosition"),
-                attr::<AXValue>(&node, "AXSize"),
-            ) && origin.value(AXValueType::CGPoint, NonNull::from(&mut pos).cast())
-                && dim.value(AXValueType::CGSize, NonNull::from(&mut size).cast())
-            {
-                let [x, y, w, h] = rect(CGRect::new(pos, size));
-                frames.push((x, y, x.saturating_add(w), y.saturating_add(h)));
+            if !current() {
+                return (vec![], false);
             }
-            let Some(parent) = attr::<AXUIElement>(&node, "AXParent") else {
+            node.set_messaging_timeout(0.08);
+            if let Some(rect) = bounds(&node, current, &mut retry)
+                && let Some(frame) = control_at(rect, x, y)
+                && current()
+                && frames.first() != Some(&frame)
+            {
+                // AX starts at the leaf. Publish it before asking the app
+                // for its parents, keeping every partial path outermost first.
+                frames.insert(0, frame);
+                progress(&frames);
+            }
+            if retry || !current() {
+                break;
+            }
+            let Some(parent) = attr::<AXUIElement>(&node, "AXParent", &mut retry) else {
                 break;
             };
             node = parent;
         }
     }
-    frames.reverse();
-    frames
+    (frames, retry && current())
 }
 
 static EXCLUDED: Mutex<Vec<u32>> = Mutex::new(Vec::new());

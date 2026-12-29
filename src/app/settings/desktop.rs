@@ -27,6 +27,7 @@ enum CapturePage {
 pub(super) enum ToolColor {
     Border,
     Mouse,
+    Initial(crate::desktop::ToolbarKind),
 }
 
 impl ToolColor {
@@ -35,6 +36,7 @@ impl ToolColor {
         match self {
             Self::Border => cfg.tools.capture_border_color = value,
             Self::Mouse => cfg.tools.demo_color = value,
+            Self::Initial(kind) => cfg.tools.bar_style_mut(kind).initial.color = value,
         }
     }
 }
@@ -73,6 +75,7 @@ pub(super) struct ToolUi {
     toolbar_kind: crate::desktop::ToolbarKind,
     initial_open: bool,
     initial_tool: Option<crate::desktop::Property>,
+    initial_color: bool,
     initial_form: Option<u8>,
 }
 
@@ -347,6 +350,9 @@ impl Settings {
     }
 
     pub(super) fn desktop_tools_page(&self, cx: &mut Cx) -> Div {
+        if let Some(prompt @ clipboard::Prompt::Threads(..)) = &self.ui.tools.clip_prompt {
+            return self.clipboard_prompt(prompt, cx);
+        }
         let capture = match self.ui.tools.tab {
             Tab::Capture(CapturePage::Hotkeys) => return column().child(self.capture_hotkeys(cx)),
             Tab::Capture(CapturePage::Toolbar) => {
@@ -418,11 +424,23 @@ impl Settings {
                 )]);
                 let capture = self.rows([
                     self.toggle(
-                        tr("查找窗口元素"),
-                        cfg.find_elements,
-                        |c| c.tools.find_elements ^= true,
+                        tr("识别程序窗口"),
+                        cfg.find_window,
+                        |c| c.tools.toggle_window_lookup(),
                         cx,
-                    ),
+                    )
+                    .tooltip(tr("自动选中鼠标下的窗口。关闭后也会关闭「识别窗口元素」。")),
+                    if cfg.find_window {
+                        self.toggle(
+                            tr("识别窗口元素"),
+                            cfg.find_elements,
+                            |c| c.tools.toggle_element_lookup(),
+                            cx,
+                        )
+                        .tooltip(tr("在窗口内识别控件，滚动鼠标滚轮可切换层级。"))
+                    } else {
+                        self.disabled_toggle(tr("识别窗口元素"))
+                    },
                     self.toggle(
                         tr("记住工具样式"),
                         cfg.remember_tool_style,
@@ -536,6 +554,7 @@ impl Settings {
                                 cx,
                             ),
                             self.tool_choice(OptionRow::PinDoubleClick, cx),
+                            self.slider(Slider::PinBorderRadius, cx),
                             self.toggle(
                                 tr("贴图时复制识别文字"),
                                 cfg.pin_copy_ocr,
@@ -558,6 +577,8 @@ impl Settings {
                             ),
                             self.tool_choice(OptionRow::DemoTrail, cx),
                             self.tool_choice(OptionRow::DemoClick, cx),
+                            self.tool_choice(OptionRow::MouseState, cx)
+                                .tooltip(tr("在光标旁显示按键和滚轮状态。场景开启仅用于演示和录屏。")),
                             self.tool_color(ToolColor::Mouse, cx),
                         ]),
                     ))
@@ -574,30 +595,26 @@ impl Settings {
                                     self.tool_choice(OptionRow::GifFps, cx),
                                     self.tool_choice(OptionRow::VideoMic, cx),
                                     self.tool_choice(OptionRow::VideoEncoder, cx),
+                                    self.tool_choice(OptionRow::VideoThreads, cx)
+                                        .tooltip(tr("仅对软件编码生效。线程越少，CPU 占用越低，编码速度越慢。")),
+                                    self.tool_choice(OptionRow::VideoBitrate, cx),
                                     self.toggle(
                                         tr("硬件加速"),
                                         cfg.video_hardware,
                                         |c| c.tools.video_hardware ^= true,
                                         cx,
                                     ),
-                                    self.tool_choice(OptionRow::VideoBitrate, cx),
+                                    self.tool_choice(OptionRow::VideoKeyOverlay, cx).tooltip(tr("仅在录制中启用鼠标穿透时显示快捷键、控制键和鼠标操作。普通文字不会显示。")),
                                     self.toggle(
                                         tr("鼠标穿透"),
                                         cfg.video_through,
                                         |c| c.tools.video_through ^= true,
                                         cx,
                                     ),
-                                    self.tool_choice(OptionRow::VideoKeyOverlay, cx).tooltip(tr("仅在录制中启用鼠标穿透时显示快捷键、控制键和鼠标操作。普通文字不会显示。")),
                                     self.toggle(
                                         tr("排除工具栏"),
                                         cfg.video_exclude_toolbar,
                                         |c| c.tools.video_exclude_toolbar ^= true,
-                                        cx,
-                                    ),
-                                    self.toggle(
-                                        tr("工具栏贴边隐藏"),
-                                        cfg.video_peek,
-                                        |c| c.tools.video_peek ^= true,
                                         cx,
                                     ),
                                 ]),
@@ -728,6 +745,11 @@ impl Settings {
                 tr("鼠标效果颜色"),
                 self.cfg.tools.demo_color,
             ),
+            ToolColor::Initial(kind) => (
+                "initial-color",
+                tr("初始颜色"),
+                self.cfg.tools.bar_style(kind).initial.color,
+            ),
         };
         let color = value & 0xFF_FFFF;
         let hover = self.fill();
@@ -744,21 +766,22 @@ impl Settings {
                 self.selector_pill(format!("#{color:06X}"))
                     .child(div().size(px(14.)).rounded(px(4.)).bg(rgb(color))),
             )
-            .on_click(cx.listener(move |s, _, _, cx| {
-                #[cfg(target_os = "linux")]
-                s.open_tool_color(target, color, cx);
-                #[cfg(target_os = "macos")]
-                let owner = 0usize;
-                #[cfg(windows)]
-                let owner =
-                    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
-                #[cfg(not(target_os = "linux"))]
-                if let Some(value) = crate::desktop::pick_color(owner as usize, color) {
-                    target.set(&mut s.cfg, value);
-                    s.save(cx)
-                }
-                cx.notify()
-            }))
+            .on_click(cx.listener(move |s, _, _, cx| s.select_tool_color(target, color, cx)))
+    }
+
+    fn select_tool_color(&mut self, target: ToolColor, color: u32, cx: &mut Cx) {
+        #[cfg(target_os = "linux")]
+        self.open_tool_color(target, color, cx);
+        #[cfg(target_os = "macos")]
+        let owner = 0usize;
+        #[cfg(windows)]
+        let owner = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
+        #[cfg(not(target_os = "linux"))]
+        if let Some(value) = crate::desktop::pick_color(owner as usize, color) {
+            target.set(&mut self.cfg, value);
+            self.save(cx)
+        }
+        cx.notify()
     }
     fn taskbar_color(&self, cx: &mut Cx) -> Div {
         let color = u32::from_be_bytes(self.cfg.tools.bar.color);
@@ -812,6 +835,33 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_colors_are_independent_per_canvas_and_keep_their_opacity() {
+        use crate::desktop::ToolbarKind::{Capture, Demo};
+        let mut cfg = Config::default();
+        let legacy: crate::desktop::ToolsConfig =
+            serde_json::from_str(r#"{"toolbar":{"initial":{"cursor":true}}}"#).unwrap();
+        assert!(legacy.toolbar.initial.cursor);
+        assert_eq!(legacy.toolbar.initial.color, 0xff272c);
+        assert_eq!(legacy.toolbar.initial.color_opacity, 100);
+        assert!(!legacy.toolbar.initial.color_link);
+        cfg.tools.toolbar.initial.color_link = true;
+        cfg.tools.toolbar.initial.color_opacity = 45;
+        ToolColor::Initial(Capture).set(&mut cfg, 0x40123456);
+        ToolColor::Initial(Demo).set(&mut cfg, 0x010203);
+        let saved: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        let capture = saved.tools.toolbar.initial;
+        let demo = saved.tools.demo_toolbar.initial;
+        assert_eq!(
+            (capture.color, capture.color_opacity, capture.color_link),
+            (0x123456, 45, true)
+        );
+        assert_eq!(
+            (demo.color, demo.color_opacity, demo.color_link),
+            (0x010203, 100, false)
+        );
+    }
 
     #[test]
     fn border_and_mouse_colors_round_trip_independently() {
@@ -978,9 +1028,20 @@ mod tests {
             assert!(!owner.borrow().cfg.tools.history);
             click(&mut ctx, &mut frame, &mut client, 580., 422.);
             assert!(owner.borrow().cfg.tools.recall);
-            assert!(owner.borrow().cfg.tools.find_elements);
-            click(&mut ctx, &mut frame, &mut client, 580., 521.);
-            assert!(!owner.borrow().cfg.tools.find_elements);
+            assert!(owner.borrow().cfg.tools.find_window && owner.borrow().cfg.tools.find_elements);
+            for (x, y, window, elements) in [
+                (580., 521., false, false),
+                // Neither the disabled switch nor its label can enable lookup.
+                (580., 553., false, false),
+                (310., 553., false, false),
+                (580., 521., true, false),
+                (580., 553., true, true),
+                (580., 553., true, false),
+            ] {
+                click(&mut ctx, &mut frame, &mut client, x, y);
+                let tools = owner.borrow().cfg.tools;
+                assert_eq!((tools.find_window, tools.find_elements), (window, elements));
+            }
             assert!(owner.borrow().cfg.tools.capture_enabled && owner.borrow().cfg.tools.recall);
             click(&mut ctx, &mut frame, &mut client, 510., 114.);
             assert_eq!(

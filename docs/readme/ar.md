@@ -11,7 +11,7 @@
 
 ضع المؤشر فوق نافذة واضغط مطولًا على مفتاح التنشيط. أشر إلى تخطيط في القائمة الدائرية ثم حرّر المفتاح لتستقر النافذة في مكانها.
 
-| المنصة | تنزيل · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | مفتاح التنشيط الافتراضي |
+| المنصة | تنزيل · [v0.0.15](https://github.com/alalbb313/Xoop/releases/latest) | مفتاح التنشيط الافتراضي |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح ⌘ الأيسر</kbd> |
 | **Windows** | المثبّت　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>محمول ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>مفتاح Shift الأيسر</kbd> + <kbd>مفتاح Win الأيسر</kbd> |

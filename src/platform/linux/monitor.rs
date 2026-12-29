@@ -361,7 +361,24 @@ impl<'a> Router<'a> {
             began: 0,
             released: None,
         };
-        if cfg.enabled {
+        if !cfg.enabled {
+            // Passive presentation feedback. Do not bind shortcuts or take
+            // any passive key/button grabs away from the active application.
+            let conn = &this.x.conn;
+            conn.xinput_xi_query_version(2, 0)?.reply()?;
+            conn.xinput_xi_select_events(
+                this.x.root,
+                &[xi::EventMask {
+                    deviceid: 1,
+                    mask: vec![
+                        XIEventMask::RAW_KEY_PRESS
+                            | XIEventMask::RAW_KEY_RELEASE
+                            | XIEventMask::RAW_BUTTON_PRESS,
+                    ],
+                }],
+            )?
+            .check()?;
+        } else {
             let conn = &this.x.conn;
             let version = conn
                 .xinput_xi_query_version(2, 4)?
@@ -412,6 +429,9 @@ impl<'a> Router<'a> {
     }
 
     fn bind(&mut self) -> Result<()> {
+        if !self.cfg.enabled {
+            return Ok(());
+        }
         let x = &self.x;
         let conn = &x.conn;
         // Only this connection's passive grabs are removed.
@@ -736,6 +756,19 @@ impl<'a> Router<'a> {
     }
 
     fn trigger_change(&mut self, code: u8, down: bool, time: u32) -> Result<()> {
+        use crate::desktop::modifier_tap::{self, Key};
+        modifier_tap::event(
+            match self.x.keysyms[code as usize] {
+                0xffe1 | 0xffe2 => Key::Shift,
+                0xffe3 | 0xffe4 => Key::Control,
+                0xffe9 | 0xffea => Key::Alt,
+                _ => Key::Other,
+            },
+            down,
+        );
+        if !self.cfg.enabled {
+            return Ok(());
+        }
         if !down {
             self.chord.release(code.into(), time, 400);
             if self.chord.independent & modifier_symbol(self.x.keysyms[code as usize]) != 0 {

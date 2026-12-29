@@ -2,9 +2,9 @@
   "engine": "0.7.0",
   "sources": {
     "capture": {
-      "revision": "dab4924202d073dc22d1964abf72fb3725410ee1",
+      "revision": "7c1f8f8dc8e39f32ce5da3267ec6825e6e80a6ca",
       "files": {
-        "Native/Src/Setting.cpp": "ffd6f3543c55fffbba2eb904b79fd3f3f5dc3dfb3bca2fa804421c32c2835635"
+        "Native/Src/Setting.cpp": "26b51c385c3aeb852042d736b20cff84cac9f63ec45486704045bc4638d5b349"
       }
     },
     "TranslucentTB": {

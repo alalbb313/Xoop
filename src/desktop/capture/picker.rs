@@ -25,20 +25,24 @@ mod native {
             &mut self,
             query: Query,
             current: impl Fn() -> bool,
-            _progress: impl FnMut(&[WindowFrame]),
+            mut progress: impl FnMut(&[WindowFrame]),
         ) -> Response {
-            let path = if let Some(hit) = query.hit
+            let mut out = Response {
+                query,
+                path: vec![query.root],
+                retry: false,
+            };
+            if let Some(hit) = query.hit
                 && current()
             {
-                tree::path(query.root, unix::element_frames(hit, query.at), query.at)
-            } else {
-                vec![query.root]
-            };
-            Response {
-                query,
-                path,
-                retry: false,
+                let (frames, retry) =
+                    unix::element_frames(hit, query.at, &current, &mut |frames| {
+                        progress(&tree::path(query.root, frames.iter().copied(), query.at));
+                    });
+                out.path = tree::path(query.root, frames, query.at);
+                out.retry = retry;
             }
+            out
         }
     }
 }
@@ -84,7 +88,7 @@ pub(in crate::desktop) struct Picker {
     query: Option<Query>,
     monitor: Option<WindowFrame>,
     deadline: Option<Instant>,
-    last_sent: Option<Instant>,
+    last_sent: Option<(Instant, Query)>,
     path: Vec<WindowFrame>,
     level: usize,
     lock: Option<WindowFrame>,
@@ -102,17 +106,19 @@ impl Picker {
         }
         if fine != self.level {
             self.lock = self.path.get(fine.max(self.level)).copied();
-            self.deadline = None;
+            // Cancel retries but keep the first lookup for a newly entered
+            // sibling, even if it is still waiting for the next frame.
+            if self.query.is_some_and(|q| q.attempt > 0) {
+                self.deadline = None;
+            }
         }
         self.path.get(self.level).copied()
     }
 
     fn track(&mut self, hit: Option<WindowHit>, root: WindowFrame, point: Point, now: Instant) {
         let same = self.query.is_some_and(|q| q.hit == hit && q.root == root);
-        if same
-            && (self.lock.is_some_and(|r| contains(r, point))
-                || self.query.is_some_and(|q| q.at == point))
-        {
+        let locked = same && self.lock.is_some_and(|r| contains(r, point));
+        if same && self.query.is_some_and(|q| q.at == point) {
             return;
         }
         let seq = self.query.map_or(1, |q| q.seq.wrapping_add(1));
@@ -123,7 +129,6 @@ impl Picker {
             root,
             attempt: 0,
         });
-        self.lock = None;
         if same {
             // Moving within a button must not first blow the highlight up
             // to the entire window. Keep the deepest enclosing ancestor.
@@ -139,10 +144,14 @@ impl Picker {
         if self.path.is_empty() {
             self.path.push(root);
         }
-        self.level = self.path.len() - 1;
+        // Preserve the wheel selection while refreshing its descendants.
+        if !locked {
+            self.lock = None;
+            self.level = self.path.len() - 1;
+        }
         self.deadline = Some(if same {
             self.last_sent
-                .map_or(now, |last| last + Duration::from_millis(16))
+                .map_or(now, |(last, _)| last + Duration::from_millis(16))
         } else {
             now
         });
@@ -150,22 +159,51 @@ impl Picker {
 
     fn result(&mut self, response: Response, now: Instant) {
         let Response { query, path, retry } = response;
-        if self.query != Some(query) || self.lock.is_some() {
+        let Some(active) = self.query else { return };
+        let exact = active == query;
+        // The pointer can advance between two submissions. Reuse a ready
+        // child only if it encloses both points in the same window.
+        if !exact
+            && (self.last_sent.is_none_or(|(_, sent)| sent != query)
+                || active.hit != query.hit
+                || active.root != query.root
+                || self.lock.is_some())
+        {
             return;
         }
         // A slower partial pass or failed provider cannot widen a good hit.
         if let Some(&leaf) = path.last()
             && path.first() == Some(&query.root)
             && nested(query.root, leaf, query.at) == Some(leaf)
-            && self
-                .path
-                .last()
-                .is_none_or(|old| tree::area(leaf) <= tree::area(*old))
+            && contains(leaf, active.at)
+            && self.path.last().is_none_or(|&old| {
+                // Leaf-first providers publish the same control again on
+                // each pixel of motion. Don't drop its known wheel levels
+                // while the parent lookups are still in flight.
+                if leaf == old {
+                    exact && path.len() >= self.path.len()
+                } else if exact {
+                    tree::area(leaf) <= tree::area(old)
+                } else {
+                    nested(old, leaf, active.at) == Some(leaf)
+                }
+            })
         {
-            self.path = path;
-            self.level = self.path.len() - 1;
+            if let Some(lock) = self.lock {
+                // A partial hit can precede its ancestors. Keep the same
+                // rectangle selected even when its index changes.
+                if path.contains(&lock)
+                    && let Some(level) = path.iter().position(|&r| r == self.path[self.level])
+                {
+                    self.path = path;
+                    self.level = level;
+                }
+            } else {
+                self.path = path;
+                self.level = self.path.len() - 1;
+            }
         }
-        if retry && query.attempt < REFINE_LIMIT {
+        if exact && self.lock.is_none() && retry && query.attempt < REFINE_LIMIT {
             self.deadline = Some(now + DWELL);
             self.query = Some(Query {
                 attempt: query.attempt + 1,
@@ -187,12 +225,7 @@ impl Picker {
         ui: &mut cpui::Ui<'_>,
         point: Point,
         scroll: f32,
-        find_elements: bool,
     ) -> Option<WindowFrame> {
-        if !find_elements {
-            self.cancel();
-            return None;
-        }
         let hit = window_hit(point.0, point.1);
         #[cfg(windows)]
         if !self.monitor.is_some_and(|m| contains(m, point)) {
@@ -233,7 +266,7 @@ impl Picker {
                     }
                     if let Some(worker) = &self.worker {
                         worker.send(query);
-                        self.last_sent = Some(now);
+                        self.last_sent = Some((now, query));
                     } else if query.attempt < REFINE_LIMIT {
                         // A just-closed capture may still be releasing COM
                         // references. Retry without waiting on this frame.
@@ -325,6 +358,99 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(picker.choose(0.), None);
+    }
+
+    #[test]
+    fn wheel_preserves_the_parent_but_never_returns_to_a_departed_button() {
+        let mut picker = state();
+        controls(&mut picker);
+        let bar = (-400, 20, 200, 90);
+        let next = (105, 31, 175, 60);
+        let now = Instant::now();
+        assert_eq!(picker.choose(-1.), Some(bar));
+        assert_eq!(picker.choose(-1.), Some(root().frame));
+        picker.track(Some(root()), root().frame, (121, 33), now);
+        assert_eq!(picker.path, [root().frame, bar]);
+        assert_eq!(picker.choose(0.), Some(root().frame));
+        picker.result(
+            Response {
+                query: picker.query.unwrap(),
+                path: vec![root().frame, bar, next],
+                retry: false,
+            },
+            now,
+        );
+        assert_eq!(picker.choose(0.), Some(root().frame));
+        assert_eq!(picker.choose(1.), Some(bar));
+        assert_eq!(picker.choose(1.), Some(next));
+    }
+
+    #[test]
+    fn partial_refresh_inside_a_control_keeps_its_nearest_parent() {
+        let mut picker = state();
+        controls(&mut picker);
+        let now = Instant::now();
+        picker.track(Some(root()), root().frame, (-24, 35), now);
+        picker.result(
+            Response {
+                query: picker.query.unwrap(),
+                path: vec![root().frame, (-80, 31, 20, 60)],
+                retry: false,
+            },
+            now,
+        );
+        assert_eq!(picker.choose(-1.), Some((-400, 20, 200, 90)));
+    }
+
+    #[test]
+    fn late_ancestors_keep_the_selected_control_at_its_new_depth() {
+        let mut picker = state();
+        let button = (-80, 31, 20, 60);
+        picker.result(
+            Response {
+                query: picker.query.unwrap(),
+                path: vec![root().frame, button],
+                retry: false,
+            },
+            Instant::now(),
+        );
+        assert_eq!(picker.choose(-1.), Some(root().frame));
+        assert_eq!(picker.choose(1.), Some(button));
+        controls(&mut picker);
+        assert_eq!(picker.choose(0.), Some(button));
+        assert_eq!(picker.choose(-1.), Some((-400, 20, 200, 90)));
+    }
+
+    #[test]
+    fn a_ready_result_between_submissions_must_contain_both_points() {
+        let button = (-80, 31, 20, 60);
+        let now = Instant::now();
+        let other = WindowHit {
+            hwnd: 123,
+            ..root()
+        };
+        for (hit, at, expected) in [
+            (root(), (-26, 36), button),
+            (root(), (20, 36), root().frame),
+            (other, (-26, 36), root().frame),
+        ] {
+            let mut picker = state();
+            let query = picker.query.unwrap();
+            picker.last_sent = Some((now, query));
+            picker.track(Some(hit), hit.frame, at, now);
+            let scheduled = picker.deadline;
+            picker.result(
+                Response {
+                    query,
+                    path: vec![root().frame, button],
+                    retry: true,
+                },
+                now,
+            );
+            assert_eq!(picker.choose(0.), Some(expected));
+            assert_eq!(picker.deadline, scheduled);
+            assert_eq!(picker.query.unwrap().attempt, 0);
+        }
     }
 
     #[test]

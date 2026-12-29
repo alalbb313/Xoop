@@ -1,7 +1,7 @@
 //! Capture selection, whiteboard and image editor. Drawing commands live in
 //! source pixel coordinates. Only display and pointer input use logical units.
 use super::{
-    Action,
+    Action, CaptureLookup,
     capture::{self, Shot},
 };
 use std::time::{Duration, Instant};
@@ -33,8 +33,10 @@ pub(super) use scan::qr_window;
 mod scroll;
 pub(super) use scroll::Wheel;
 mod selection;
+pub(super) use selection::shadow as paint_drop_shadow;
 mod stroke;
 pub(crate) mod toolbar;
+mod trace;
 mod typography;
 pub(in crate::desktop) use typography::draw_ocr_run;
 mod watermark;
@@ -183,6 +185,18 @@ impl View {
     }
 }
 
+// Converting a logical cursor back to image pixels at fractional DPI can
+// put an exact edge just below its integer coordinate. Only correct floating
+// point noise, so adjacent controls still share a half-open boundary.
+fn hit_pixel(value: f32) -> i32 {
+    let nearest = value.round();
+    if (value - nearest).abs() <= 2. * f32::EPSILON * value.abs().max(1.) {
+        nearest as i32
+    } else {
+        value.floor() as i32
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tool {
     Type(typography::Control),
@@ -245,6 +259,7 @@ enum Tool {
     Record,
     Long,
     Scroll,
+    ScrollOffset,
     ScrollEdit,
     Video(media::Control),
     Cancel,
@@ -570,7 +585,7 @@ impl Board {
             typography::Kind::Letter,
             typography::Kind::Emoji,
         ][self.current_form(Prop::Number) as usize];
-        self.colors.marker_percent = Some(d.info(12).1 as u8);
+        self.colors.configure(self.appearance);
         self.watermark.style.size = d.value(Prop::Watermark) as u16;
         for t in Prop::ALL {
             if t == Prop::Cursor {
@@ -737,6 +752,7 @@ impl Tool {
             Self::Record => "开始录屏",
             Self::Long => "长截图",
             Self::Scroll => "开始滚动",
+            Self::ScrollOffset => "偏移",
             Self::ScrollEdit => "编辑",
             Self::Video(control) => control.label(),
             Self::Cancel => "取消",
@@ -1020,7 +1036,7 @@ enum Drag {
     Annotation(usize, Mark, Point, Option<usize>),
     Marquee(Point, Point, Point),
     Group(editing::Group),
-    Radius(Rect),
+    Radius(Rect, u32),
     Draw(Mark, usize),
     Erase(Option<Point>),
     Button(Tool),
@@ -1047,7 +1063,7 @@ pub(super) struct Board {
     backdrop: background::Slides,
     pub(super) live: bool,
     pub(super) auto_qr: bool,
-    pub(super) find_elements: bool,
+    lookup: CaptureLookup,
     scan: scan::Scan,
     scroll: Option<std::boxed::Box<scroll::Session>>,
     scroll_wheel: scroll::Wheel,
@@ -1086,6 +1102,7 @@ pub(super) struct Board {
     exit_after_copy: bool,
     copy_error: Option<String>,
     info: std::cell::Cell<Option<selection::InfoBar>>,
+    pub(super) picker_lens: Option<Rect>,
     number: Option<selection::NumberEdit>,
     focused: Vec<usize>,
     group_sizes: Vec<(usize, Mark)>,
@@ -1168,7 +1185,7 @@ impl Board {
             backdrop: Default::default(),
             live: false,
             auto_qr: false,
-            find_elements: true,
+            lookup: CaptureLookup::Elements,
             scan: Default::default(),
             scroll: None,
             scroll_wheel: Default::default(),
@@ -1213,6 +1230,7 @@ impl Board {
             exit_after_copy: false,
             copy_error: None,
             info: std::cell::Cell::new(None),
+            picker_lens: None,
             number: None,
             focused: vec![],
             group_sizes: vec![],
@@ -1345,7 +1363,6 @@ impl Board {
 
     pub(super) fn recall_direction(&self, input: &cpui::Input) -> Option<bool> {
         if self.primary != Tool::Copy
-            || self.selected.is_none()
             || self.demo
             || self.pin.is_some()
             || self.drag.is_some()
@@ -1373,6 +1390,16 @@ impl Board {
         }
     }
 
+    pub(super) fn resume_lookup(&mut self) {
+        if !self.file && self.selected.is_none() {
+            // The pointer and the native control under it can both have changed.
+            self.picker.cancel();
+            self.hover_point = None;
+            self.hover = None;
+            self.hover_display = None;
+        }
+    }
+
     pub(super) fn closing_image(&mut self) -> Option<RgbaImage> {
         if self.ordinary_selection() {
             self.pin_selection()
@@ -1382,6 +1409,7 @@ impl Board {
     }
 
     pub(super) fn pin_selection(&mut self) -> Option<RgbaImage> {
+        self.finish_arrow_path();
         if self.scroll.is_some() {
             self.hold_scroll();
             self.commit_text();
@@ -1401,12 +1429,26 @@ impl Board {
         }
     }
 
+    pub(in crate::desktop) fn pointer_scene(&self) -> (bool, bool) {
+        let recording = self.media.recording();
+        let prepared = self.primary == Tool::Record && self.selected.is_some() && !self.file;
+        (self.demo || prepared || recording, recording)
+    }
+
     // Apply to both new and open selections without resetting the active tool,
     // edits, or the encoder settings frozen at the start of recording.
     pub(super) fn configure_capture(&mut self, cfg: &super::ToolsConfig) {
         self.auto_qr = cfg.auto_qr;
-        self.find_elements = cfg.find_elements;
+        let lookup = cfg.capture_lookup();
+        if self.lookup != lookup {
+            self.lookup = lookup;
+            self.picker.cancel();
+            self.hover_point = None;
+            self.hover = None;
+            self.hover_display = None;
+        }
         self.configure_recording(cfg);
+        self.laser.mouse_state = cfg.mouse_state < 2;
         self.set_demo_effects(
             cfg.demo_trail.min(3),
             cfg.demo_click.min(3),
@@ -1430,6 +1472,7 @@ impl Board {
         } else {
             capture
         };
+        self.colors.configure(self.appearance);
     }
     fn screen_only(&self) -> bool {
         self.primary == Tool::Long && !self.scroll_editing()
@@ -1539,9 +1582,8 @@ impl Board {
         result
     }
 
-    fn render_until(&self, r: Region, limit: usize, filters: &mosaic::Cache) -> RgbaImage {
+    fn base_crop(&self, r: Region) -> RgbaImage {
         let mut result = self.frame_crop(r);
-        let stride = r.w as usize * 4;
         if self.show_cursor
             && let Some((x, y, pixels)) = &self.cursor
         {
@@ -1552,6 +1594,12 @@ impl Board {
                 i64::from(*y) - i64::from(self.origin.1) - i64::from(r.y),
             );
         }
+        result
+    }
+
+    fn render_until(&self, r: Region, limit: usize, filters: &mosaic::Cache) -> RgbaImage {
+        let mut result = self.base_crop(r);
+        let stride = r.w as usize * 4;
         let watermark = self.watermark.pattern(self.full(), false);
         if watermark.is_none()
             && !self
@@ -1727,6 +1775,7 @@ impl Board {
         if tool == Tool::Watermark && !self.initial_watermark {
             self.initial_watermark = true;
             let before = self.watermark.style.clone();
+            self.watermark.style.rgb = self.colors.tool(Tool::Watermark).rgb;
             self.watermark.style.text = self.appearance.initial.text();
             self.record_watermark(before);
         }
@@ -1818,6 +1867,7 @@ impl Board {
                 self.enter_capture_mode(Record);
             }
             Long | Scroll => self.toggle_scroll(),
+            ScrollOffset => self.toggle_scroll_offset(),
             ScrollEdit => self.edit_scroll(),
             Video(_) => (),
             Cancel
@@ -1851,6 +1901,11 @@ impl Board {
                     self.arrow_pick = if tool == Line { Line } else { Arrow };
                 }
                 if tool.annotation() {
+                    if self.tool.slot() != tool.slot()
+                        || self.tool.width_index() != tool.width_index()
+                    {
+                        self.colors.activate(tool);
+                    }
                     self.style = self.styles[tool.width_index()];
                     if matches!(tool, Marker | DoubleArrow)
                         || matches!(self.tool, Marker | DoubleArrow) && tool == self.tool.slot()
@@ -2123,6 +2178,7 @@ impl Board {
                     }
                 }
                 self.geometry.started = Some(Instant::now());
+                self.geometry.press_scale = view.scale.0;
                 self.pen_straight = false;
                 let mut mark = Mark {
                     style: self.style,
@@ -2255,8 +2311,8 @@ impl Board {
             Some(Drag::Toolbar(offset)) => {
                 self.toolbar = Some((pos.0 - offset.0, pos.1 - offset.1))
             }
-            Some(Drag::Radius(track)) => {
-                self.selection_style.set_radius(*track, pos.0);
+            Some(Drag::Radius(track, max)) => {
+                self.selection_style.set_radius(*track, pos.0, *max);
             }
             Some(Drag::PatinaSize(x, _)) => {
                 self.patina.size =
@@ -2414,11 +2470,10 @@ impl Board {
                 let target = if moved {
                     Region::between(a, b)
                 } else {
+                    let (x, y) = (hit_pixel(b.0), hit_pixel(b.1));
                     self.hover.filter(|r| {
-                        b.0 >= r.x as f32
-                            && b.1 >= r.y as f32
-                            && b.0 < (r.x + r.w) as f32
-                            && b.1 < (r.y + r.h) as f32
+                        (r.x..r.x + r.w).contains(&(x as u32))
+                            && (r.y..r.y + r.h).contains(&(y as u32))
                     })
                 };
                 if let Some(r) = target.filter(|r| {
@@ -2445,9 +2500,13 @@ impl Board {
                 }
             }
             Drag::Draw(mark, _) if mark.tool.filter() && !mark.valid_filter() => (),
+            Drag::Draw(mark, budget) if self.starts_arrow_path(&mark) => {
+                self.last_click = None;
+                self.geometry.arrow = trace::Trace::arrow(mark, budget);
+            }
             Drag::Draw(mark, _) => self.finish_shape(mark),
             Drag::Geometry(d) => self.finish_geometry(d, false),
-            Drag::Radius(_) => self.selection_dirty = true,
+            Drag::Radius(..) => self.selection_dirty = true,
             Drag::Marquee(a, b, scale) => self.marquee(a, b, scale),
             Drag::Group(group) => self.commit_group(group),
             Drag::Watermark(_, _, before) => self.record_watermark(before),
@@ -2480,19 +2539,19 @@ impl Board {
     }
 
     fn highlight(&mut self, ui: &mut Ui<'_>, view: View, pos: Point) {
-        if !self.find_elements {
-            if self.hover_point.take().is_some() {
-                self.picker.cancel();
-            }
-            self.hover = None;
-            self.hover_display = None;
+        if self.lookup == CaptureLookup::Manual || self.file || self.selected.is_some() {
             return;
         }
-        if self.file
-            || self.selected.is_some()
-            || self.drag.is_some()
-            || (self.hover_point == Some(pos) && ui.input().scroll == 0. && !self.picker.active())
-        {
+        // A click can start before the worker has found the button. Drain
+        // refinements at the press point until it becomes a manual drag.
+        let (pos, scroll) = match &self.drag {
+            None => (pos, ui.input().scroll),
+            Some(Drag::Crop(_, _, false)) if self.picker.active() => {
+                (self.hover_point.unwrap_or(pos), 0.)
+            }
+            _ => return,
+        };
+        if self.hover_point == Some(pos) && scroll == 0. && !self.picker.active() {
             return;
         }
         self.hover_point = Some(pos);
@@ -2502,14 +2561,17 @@ impl Board {
         let local =
             |x: i32, y: i32| full.clamp((x.saturating_sub(ox) as f32, y.saturating_sub(oy) as f32));
         let point = (
-            ox.saturating_add(at.0 as i32),
-            oy.saturating_add(at.1 as i32),
+            ox.saturating_add(hit_pixel(at.0)),
+            oy.saturating_add(hit_pixel(at.1)),
         );
-        let scroll = ui.input().scroll;
-        self.hover = self
-            .picker
-            .pick(ui, point, scroll, self.find_elements)
-            .and_then(|(l, t, r, b)| Region::between(local(l, t), local(r, b)));
+        let target = match self.lookup {
+            // Use the entire frozen window, even if it straddles displays.
+            // Empty desktop has no window to select. Never start the worker.
+            CaptureLookup::Window => capture::window_hit(point.0, point.1).map(|w| w.frame),
+            CaptureLookup::Elements => self.picker.pick(ui, point, scroll),
+            CaptureLookup::Manual => None,
+        };
+        self.hover = target.and_then(|(l, t, r, b)| Region::between(local(l, t), local(r, b)));
     }
     // Like WinCap's drag path, sample the current physical cursor, not a
     // possibly stale queued WM_MOUSEMOVE. Preserve the actual button events.
@@ -2586,6 +2648,9 @@ impl Board {
         } else {
             pointer
         };
+        if self.arrow_path_input(ui, view, bar, pointer) {
+            return None;
+        }
         let input = ui.input();
         let hit = pointer.and_then(|pt| bar.hit(pt));
         let key = |key| input.keys.contains(&key);
@@ -2732,6 +2797,7 @@ impl Board {
             && !input.down
             && !input.command
             && input.scroll != 0.
+            && !self.lens_wheel_active()
             && let (Some(pos), Some(area)) = (pointer, self.selected)
             && !bar.contains(pos)
             && self.info.get().is_none_or(|b| b.hit(pos).is_none())
@@ -2833,9 +2899,7 @@ impl Board {
                     if !self.copy_selected() {
                         return self.command(Tool::Copy);
                     }
-                } else if input.shortcuts.contains(&cpui::Shortcut::command('v'))
-                    && self.tool != Tool::Text
-                {
+                } else if input.shortcuts.contains(&cpui::Shortcut::command('v')) {
                     self.paste_selected();
                 } else if input.shortcuts.contains(&cpui::Shortcut::command('s')) {
                     return self.command(Tool::Save);
@@ -3107,7 +3171,11 @@ impl Board {
     pub(super) fn ui(&mut self, ui: &mut Ui<'_>) -> Option<Output> {
         #[cfg(unix)]
         if ui.input().scroll != 0. {
-            crate::desktop::presenter::wheel(if ui.input().scroll < 0. { 120 } else { -120 });
+            crate::desktop::presenter::overlay_wheel(if ui.input().scroll < 0. {
+                120
+            } else {
+                -120
+            });
         }
         self.language_widths = None;
         self.ui_with_input(ui, InputOwner::Editor)
@@ -3125,6 +3193,7 @@ impl Board {
     }
 
     fn ui_with_input(&mut self, ui: &mut Ui<'_>, owner: InputOwner) -> Option<Output> {
+        self.picker_lens = None;
         #[cfg(windows)]
         let _pass = self.bar_host.pass();
         let interactive = matches!(owner, InputOwner::Editor | InputOwner::ReaderToolbar);
@@ -3142,7 +3211,7 @@ impl Board {
                 self.dock.screens = dock::native::screens(self.origin, view.scale);
                 self.dock.last_size = Some(size);
             }
-            if self.demo || self.primary == Tool::Record && self.selected.is_some() {
+            if self.has_session() {
                 #[cfg(windows)]
                 self.dock
                     .keys
@@ -3201,6 +3270,10 @@ impl Board {
         };
         if self.media.exit {
             return Some(Output::Cancel);
+        }
+        if self.primary == Tool::Record && self.media.finalizing() {
+            self.dismiss_video_controls(ui, view);
+            return None;
         }
         let inspect = !self.media.confirm
             && self.auto_qr
@@ -3378,7 +3451,7 @@ impl Board {
                         | Drag::TextStroke(..)
                         | Drag::Watermark(..)
                         | Drag::PatinaSize(..)
-                        | Drag::Radius(_)
+                        | Drag::Radius(..)
                 )
             ) {
                 if self.demo || self.media.confirm {
@@ -3899,14 +3972,81 @@ mod tests {
     }
 
     #[test]
+    fn fractional_scale_hits_the_correct_side_of_a_shared_edge() {
+        for dpi in [1.25, 1.5, 1.75, 2.25] {
+            let view = View::new(
+                (800. / dpi, 600. / dpi),
+                Region {
+                    x: 0,
+                    y: 0,
+                    w: 800,
+                    h: 600,
+                },
+                false,
+                0.,
+            );
+            for x in 1..800 {
+                assert_eq!(hit_pixel(view.pixel((x as f32 / dpi, 0.)).0), x);
+                assert_eq!(hit_pixel(view.pixel(((x as f32 - 0.1) / dpi, 0.)).0), x - 1);
+            }
+        }
+    }
+
+    #[test]
+    fn window_only_selects_a_frozen_window_without_element_or_desktop_fallback() {
+        let frame = capture::WindowHit {
+            frame: (-2500, -180, -1840, 100),
+            hwnd: 2,
+            pid: 3,
+        };
+        capture::with_window_frames(vec![frame], || {
+            let mut app = Harness(board(Action::Capture), None);
+            let mut cfg = crate::desktop::ToolsConfig::default();
+            cfg.toggle_element_lookup();
+            app.0.configure_capture(&cfg);
+            let mut ctx = cpui::Context::new(cpui::Theme::dark());
+            let mut target = cpui::Offscreen::new(800., 600., 1.).unwrap();
+            ctx.input.pointer = Some((50., 50.));
+            ctx.frame(&mut target, &mut app);
+            assert!(app.0.hover.is_none());
+            ctx.input.pointer = Some((150., 120.));
+            for scroll in [0., -60., 60.] {
+                ctx.input.scroll = scroll;
+                ctx.frame(&mut target, &mut app);
+                assert_eq!(
+                    app.0.hover,
+                    Some(Region {
+                        x: 60,
+                        y: 60,
+                        w: 660,
+                        h: 280
+                    })
+                );
+                assert!(!app.0.picker.active());
+            }
+            for down in [true, false] {
+                ctx.input.pressed = down;
+                ctx.input.down = down;
+                ctx.input.released = !down;
+                ctx.frame(&mut target, &mut app);
+            }
+            assert_eq!(app.0.screen_rect(), Some([-2500, -180, 660, 280]));
+        });
+    }
+
+    #[test]
     fn disabling_element_lookup_clears_an_old_hit_but_keeps_manual_selection() {
         let mut app = Harness(board(Action::Capture), None);
         let mut ctx = cpui::Context::new(cpui::Theme::dark());
         let mut target = cpui::Offscreen::new(800., 600., 1.).unwrap();
-        app.0.find_elements = false;
         app.0.hover = Some(app.0.full());
         app.0.hover_point = Some((150., 120.));
         ctx.input.pointer = app.0.hover_point;
+        app.0.configure_capture(&crate::desktop::ToolsConfig {
+            find_window: false,
+            find_elements: false,
+            ..Default::default()
+        });
         for down in [true, false] {
             ctx.input.pressed = down;
             ctx.input.down = down;
@@ -3921,7 +4061,7 @@ mod tests {
     #[test]
     fn magnified_source_has_no_seams_above_the_pointer_at_fractional_dpi() {
         let mut app = Harness(board(Action::Capture), None);
-        app.0.find_elements = false;
+        app.0.lookup = CaptureLookup::Manual;
         let mut ctx = cpui::Context::new(cpui::Theme::dark());
         let mut target = cpui::Offscreen::new(640., 480., 1.25).unwrap();
         ctx.input.pointer = Some((360., 320.));

@@ -81,6 +81,19 @@ fn video_output(
     } else {
         cmd.args(["-preset", "veryfast", "-crf"])
             .arg(quality.quantizer().0.to_string());
+        if quality.threads > 0 {
+            cmd.arg("-threads:v").arg(quality.threads.to_string());
+            if name == "libx265" {
+                // x265 creates a separate pool for wavefront processing.
+                // Reserve one worker for frame encoding and bound that pool too.
+                let pool = match quality.threads {
+                    1 => "none".to_owned(),
+                    n => (n - 1).to_string(),
+                };
+                cmd.arg("-x265-params")
+                    .arg(format!("pools={pool}:frame-threads=1"));
+            }
+        }
     }
 }
 
@@ -163,6 +176,7 @@ fn linux_encoder(
 }
 
 pub(in crate::desktop) struct Encoder {
+    pub(in crate::desktop) hardware: bool,
     child: RefCell<Child>,
     audio: audio::Tracks,
     paused: Cell<bool>,
@@ -231,6 +245,7 @@ impl Encoder {
             .spawn()
             .context("录屏启动失败")?;
         Ok(Self {
+            hardware: hw,
             child: RefCell::new(child),
             audio,
             paused: Cell::new(false),
@@ -383,6 +398,24 @@ mod tests {
         quality.codec = Some(Codec::Hevc);
         assert!(encoder_for(quality, true, software, |_| None).is_err());
         assert!(encoder_for(quality, true, Some(" V..... hevc_videotoolbox"), |_| None).is_err());
+    }
+
+    #[test]
+    fn explicit_worker_limits_are_only_applied_to_software_video() {
+        let mut quality = Quality::video(2, 0);
+        for (threads, hardware, name, limited) in [
+            (0, false, "libx264", false),
+            (4, true, "h264_videotoolbox", false),
+            (4, false, "libx264", true),
+            (4, false, "libx265", true),
+        ] {
+            quality.threads = threads;
+            let mut cmd = Command::new("ffmpeg");
+            video_output(&mut cmd, name, hardware, quality, 1920, 1080);
+            let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+            assert_eq!(args.windows(2).any(|a| a == ["-threads:v", "4"]), limited);
+            assert_eq!(args.contains(&"pools=3:frame-threads=1"), name == "libx265");
+        }
     }
 
     #[test]

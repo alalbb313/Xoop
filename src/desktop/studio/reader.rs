@@ -253,9 +253,12 @@ impl Reader {
         }
         // The source shown while waiting for setup or after an error uses
         // the same layout as OCR, but must never auto-copy as a translation.
+        let scale = screen_scale(ui);
         if self.revealed.is_some()
-            && (self.fresh || self.reflow != self.applied_reflow && ui.input().preedit.is_empty())
-            && self.apply_layout(screen_scale(ui), ui.font_system())
+            && (self.fresh
+                || (self.reflow != self.applied_reflow || self.pristine.needs_scale(scale))
+                    && ui.input().preedit.is_empty())
+            && self.apply_layout(scale, ui.font_system())
         {
             self.copy(ui, CopyIntent::Automatic);
         }
@@ -278,11 +281,17 @@ impl Reader {
     // to the current session and must survive preference changes.
     fn apply_layout(&mut self, scale: f32, fonts: &cpui::FontSystem) -> bool {
         let fresh = std::mem::take(&mut self.fresh);
-        if !fresh {
+        let resized = self.pristine.needs_scale(scale);
+        if !fresh || resized {
             if self.doc.edited || self.drag.is_some() {
                 return false;
             }
-            self.doc = if let Some(text) = &self.translation_text {
+            if resized {
+                self.pristine.fit_source_at(fonts, scale);
+            }
+            self.doc = if !self.showing_source
+                && let Some(text) = &self.translation_text
+            {
                 let Some(doc) = self
                     .pristine
                     .translated_with_fonts(text, fonts, self.reflow)
@@ -341,7 +350,7 @@ impl Reader {
         Some(PinText::Ready { document, text })
     }
 
-    fn copy_translation_image(&self) -> bool {
+    pub(super) fn copy_translation_image(&self) -> bool {
         self.translate_image
             && !self.hidden
             && !self.showing_source

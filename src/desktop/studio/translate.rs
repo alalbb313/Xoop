@@ -126,6 +126,8 @@ pub(super) struct Panel {
     preferred: Option<Route>,
     preference_changed: bool,
     current: Option<Entry>,
+    draft_id: u64,
+    manual_source: bool,
     missing: u64,
     job: Option<Job>,
     history: Vec<Entry>,
@@ -272,6 +274,8 @@ impl Panel {
     }
     fn set(&mut self, route: Route, text: &str) {
         self.finish_bubbles();
+        self.draft_id = self.draft_id.wrapping_add(1);
+        self.manual_source = false;
         self.background.clear();
         self.lookup = None;
         self.job = None;
@@ -347,7 +351,7 @@ impl Panel {
 
     fn commit(&mut self, mut entry: Entry) {
         self.lookup = None;
-        if let Some(i) = self.session.take() {
+        if let Some(i) = self.session.take().filter(|&i| i < self.history.len()) {
             let previous = self.history.remove(i);
             entry.previous = previous.previous;
             if !previous.source.is_empty() {
@@ -387,7 +391,11 @@ impl Panel {
         let install = job.install;
         let token = job.stop.clone();
         self.job = None;
-        let draft = self.current.as_ref().unwrap();
+        let Some(draft) = self.current.as_ref() else {
+            self.outgoing = None;
+            self.remove_bubble(&token);
+            return;
+        };
         self.missing = services::missing(self.provider, draft.route, &draft.source);
         let mut entry = self.outgoing.take().unwrap_or_else(|| draft.clone());
         match result {
@@ -639,6 +647,9 @@ impl Panel {
                     *route = prev;
                     route.swap();
                 }
+                if route.0 != prev.0 {
+                    self.manual_source = true;
+                }
             });
         });
         self.languages_open = open;
@@ -652,7 +663,7 @@ impl Panel {
     }
     pub(super) fn ui(&mut self, ui: &mut Ui<'_>, text: &mut String) -> Result<()> {
         if self.current.is_none() {
-            self.set(self.preferred.unwrap_or_else(|| initial(text)), text);
+            self.set(language::for_capture(text, self.preference()), text);
             // Only Alt+C / an explicit screenshot translation reaches here.
             // Provider switches and history browsing never auto-send a draft.
             if self.missing == 0 && !text.trim().is_empty() && text.chars().count() <= 5000 {
@@ -720,7 +731,7 @@ impl Panel {
                                 .column()
                                 .fill()
                                 .overflow_hidden()
-                                .children_with_response(|ui| self.output(ui));
+                                .children_with_response(|ui| self.output(ui, editor_width));
                             output = result;
                             // The toolbar, input and resize edges remain usable while
                             // history is open. A click in the reading area dismisses it.
@@ -748,13 +759,17 @@ impl Panel {
                                 .p(7)
                                 .children(|ui| {
                                     ui.with_theme(area, |ui| {
-                                        let input = ui
-                                            .textarea(text)
-                                            .autofocus()
-                                            .placeholder(tr("请输入要翻译的文本，回车发送…"))
-                                            .w_fill()
-                                            .h((height * 0.22).clamp(62., 140.))
-                                            .response();
+                                        let input =
+                                            ui.key(("translation-input", self.draft_id), |ui| {
+                                                ui.textarea(text)
+                                                    .autofocus()
+                                                    .placeholder(tr(
+                                                        "请输入要翻译的文本，回车发送…",
+                                                    ))
+                                                    .w_fill()
+                                                    .h((height * 0.22).clamp(62., 140.))
+                                                    .response()
+                                            });
                                         self.focused = input.focused();
                                         ui.row().w_fill().items_center().gap(4).children(|ui| {
                                             self.provider_menu(ui, editor_width);
@@ -762,7 +777,9 @@ impl Panel {
                                                 && icon(ui, "粘贴", IconName::Clipboard, false)
                                                 && let Some(s) = ui.clipboard_text()
                                             {
-                                                *text = s;
+                                                ui.replace_text(&input, 0..text.len(), &s);
+                                                ui.focus(&input);
+                                                ui.request_repaint();
                                             }
                                             let no_source =
                                                 text.trim().is_empty() && self.active().is_none();
@@ -798,6 +815,18 @@ impl Panel {
                                                 .as_ref()
                                                 .is_some_and(|e| e.source != *text)
                                             {
+                                                if !self.manual_source
+                                                    && self.provider == 0
+                                                    && count <= 5000
+                                                    && !text.trim().is_empty()
+                                                {
+                                                    route = language::for_capture(
+                                                        text,
+                                                        self.preference(),
+                                                    );
+                                                    // Inference must not overwrite the saved source on every keystroke.
+                                                    previous = route;
+                                                }
                                                 self.edit(route, text);
                                             }
                                             let disabled = text.trim().is_empty()
@@ -1033,6 +1062,23 @@ mod tests {
             install: false,
         });
         (send, stop)
+    }
+    #[test]
+    fn starting_a_new_conversation_discards_an_inflight_result() {
+        let mut panel = Panel::default();
+        let route = Route(8, 0);
+        panel.set(route, "Guten Morgen");
+        let (send, stop) = pending(&mut panel);
+        panel.schedule_bubble(&panel.current.clone().unwrap());
+        let id = panel.draft_id;
+        panel.set(route, "");
+        panel.start_session();
+        assert_ne!(panel.draft_id, id);
+        assert!(stop.load(Ordering::Relaxed));
+        assert!(send.send(Ok(("late reply".into(), false))).is_err());
+        panel.poll();
+        assert!(panel.bubbles.is_empty());
+        assert!(panel.active().is_none());
     }
     #[test]
     fn new_text_cancels_the_old_worker_and_never_uses_its_result() {

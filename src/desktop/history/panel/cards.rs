@@ -494,7 +494,7 @@ pub(super) fn card(
         .map_or(0., |(_, until)| {
             flash(until.saturating_duration_since(now).as_secs_f32() * 1000.)
         });
-    let bg = chrome::tone(ui, 0xf6f5f5, 0x1e1e1e);
+    let bg = chrome::tone(ui, 0xf5f5f5, 0x171717);
     let edge = if checked.is_some() {
         chrome::ACCENT
     } else if item.pinned {

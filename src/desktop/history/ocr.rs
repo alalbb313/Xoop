@@ -2,7 +2,7 @@
 use super::{CF_DIBV5, Filter, Item, decode_dib};
 use crate::desktop::capture::{OcrOptions, ocr_revision};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -76,6 +76,7 @@ pub(super) struct Index {
     preference: Option<(OcrOptions, usize)>,
     // One entry per live image. Empty strings cache completed misses.
     texts: HashMap<u32, String>,
+    live: HashSet<u32>,
     pending: Option<(u32, Receiver<ResultText>)>,
     query: String,
     needle: String,
@@ -103,13 +104,23 @@ impl Index {
     }
 
     pub fn retain(&mut self, items: &VecDeque<Item>) {
-        let live = |id| {
+        if self.texts.is_empty() && self.pending.is_none() {
+            return;
+        }
+        self.live.clear();
+        self.live.extend(
             items
                 .iter()
-                .any(|entry| entry.id == id && entry.format == CF_DIBV5)
-        };
-        self.texts.retain(|id, _| live(*id));
-        if self.pending.as_ref().is_some_and(|(id, _)| !live(*id)) {
+                .filter(|entry| entry.format == CF_DIBV5)
+                .map(|entry| entry.id),
+        );
+        let live = &self.live;
+        self.texts.retain(|id, _| live.contains(id));
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(id, _)| !live.contains(id))
+        {
             self.pending = None;
         }
     }
@@ -279,6 +290,26 @@ mod tests {
         assert_eq!(typed.retry, Some(DEBOUNCE));
         assert!(index.pending.is_none());
         assert_eq!(normalize(&"a".repeat(25_000)).len(), MAX_CHARS);
+    }
+
+    #[test]
+    fn retaining_live_images_discards_text_ids_and_stale_pending_work() {
+        let mut items = VecDeque::from([
+            image(2),
+            Item::from_content(1, &Content::Text("text".into())),
+        ]);
+        let mut index = Index::default();
+        index.texts.insert(1, "old".into());
+        index.texts.insert(2, "live".into());
+        let (tx, rx) = mpsc::sync_channel(1);
+        index.pending = Some((3, rx));
+        index.retain(&items);
+        assert_eq!(index.texts.len(), 1);
+        assert_eq!(index.texts[&2], "live");
+        assert!(tx.send(ResultText::Indexed(String::new())).is_err());
+        items.clear();
+        index.retain(&items);
+        assert!(index.texts.is_empty());
     }
 
     #[test]

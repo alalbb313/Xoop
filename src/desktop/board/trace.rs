@@ -1,5 +1,5 @@
-//! ImageEdit's point-by-point pen. A draft belongs to this editor and its
-//! hover segment is never part of export, rubber-band selection or history.
+//! Point-by-point construction shared by arrows, dimensions and custom shapes.
+//! The hover segment never enters export, rubber-band selection or history.
 use super::*;
 
 #[derive(Clone)]
@@ -66,6 +66,21 @@ pub(super) struct Trace {
 }
 
 impl Trace {
+    pub(super) fn arrow(mut mark: Mark, budget: usize) -> Self {
+        mark.points.truncate(1);
+        mark.ticks.clear();
+        let two =
+            mark.tool == Tool::Line || mark.style.geometry.form == Some(geometry::Control::Fun);
+        Self {
+            draft: Some(Draft {
+                mark,
+                tail_break: false,
+            }),
+            limit: if two { 2 } else { budget.min(4096) },
+            ..Self::default()
+        }
+    }
+
     pub(super) fn active(&self) -> bool {
         self.draft.is_some()
     }
@@ -92,7 +107,10 @@ impl Trace {
         let Some(d) = self.draft.as_mut() else {
             return;
         };
-        if b.tool != Tool::Box || b.style.geometry.form != Some(geometry::Control::Custom) {
+        if !d.mark.custom()
+            || b.tool != Tool::Box
+            || b.style.geometry.form != Some(geometry::Control::Custom)
+        {
             return;
         }
         if self.width != b.width {
@@ -109,9 +127,9 @@ impl Trace {
     pub(super) fn finish(&mut self, b: &mut Board, close: bool) {
         self.sync(b, self.scale);
         if let Some(mut d) = self.draft.take()
-            && d.mark.points.len() >= 3
+            && d.mark.points.len() >= if d.mark.custom() { 3 } else { 2 }
         {
-            if close {
+            if close && d.mark.custom() {
                 d.append(d.mark.points[0], false, true);
             }
             b.record(Edit::Mark(d.mark));
@@ -164,7 +182,10 @@ impl Trace {
                 let p = view.pixel(pt);
                 let from = view.pixel(h.press);
                 let points = &mut self.draft.as_mut().unwrap().mark.points;
-                let next = (h.origin.0 + p.0 - from.0, h.origin.1 + p.1 - from.1);
+                let next = b
+                    .selected
+                    .unwrap_or_else(|| b.full())
+                    .clamp((h.origin.0 + p.0 - from.0, h.origin.1 + p.1 - from.1));
                 if !points.iter().enumerate().any(|(i, &other)| {
                     i != h.index && distance(view.screen(next), view.screen(other)) < 1.5
                 }) {
@@ -180,7 +201,7 @@ impl Trace {
             && self
                 .draft
                 .as_ref()
-                .is_some_and(|d| d.mark.points.len() >= 3)
+                .is_some_and(|d| d.mark.custom() && d.mark.points.len() >= 3)
         {
             self.finish(b, true);
         }
@@ -198,8 +219,11 @@ impl Trace {
         let d = self.draft.as_ref().unwrap();
         let len = d.mark.points.len();
         let start = d.mark.points[0];
-        let closing = len >= 2 && distance(view.screen(start), pt) <= 12.;
-        let hit = d.nearby(view, pt, 9.).or_else(|| closing.then_some(0));
+        let custom = d.mark.custom();
+        let closing = custom && len >= 2 && distance(view.screen(start), pt) <= 12.;
+        let hit = d
+            .nearby(view, pt, if self.limit == 2 { 3. } else { 9. })
+            .or_else(|| closing.then_some(0));
         self.preview = None;
         if pressed {
             let now = Instant::now();
@@ -235,8 +259,11 @@ impl Trace {
                     .as_mut()
                     .unwrap()
                     .append(view.pixel(pt), straight, false);
+                if !custom && len + 1 == self.limit {
+                    self.finish(b, false);
+                }
             }
-        } else if hit == Some(0) && len >= 3 {
+        } else if custom && hit == Some(0) && len >= 3 {
             self.preview = Some((start, false, true));
         } else if hit.is_none() && len < self.limit {
             self.preview = Some((view.pixel(pt), straight, false));
@@ -256,7 +283,10 @@ impl Trace {
         pointer: Option<Point>,
         keys: bool,
     ) -> bool {
-        if b.tool != Tool::Box || b.style.geometry.form != Some(geometry::Control::Custom) {
+        let drawing_arrow = self.draft.as_ref().is_some_and(|d| !d.mark.custom());
+        if !drawing_arrow
+            && (b.tool != Tool::Box || b.style.geometry.form != Some(geometry::Control::Custom))
+        {
             if self.active() {
                 self.finish(b, false);
             }

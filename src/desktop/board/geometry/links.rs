@@ -155,6 +155,7 @@ impl Board {
         g.offset = (0., 0.);
         g.zoom = 1.5;
         g.lens_radius = 1.;
+        g.lens_link = lens::Connector::Gradient;
         if let Some((i, edge)) = self.hover_link(at, view)
             && dist(edge, at) * view.scale.0 <= 9.
             && let Edit::Mark(source) = &self.edits[i]
@@ -272,6 +273,7 @@ impl Board {
             return false;
         }
         if !m.has_bends()
+            || !m.ticks.is_empty()
             || m.points.len() >= 5
             || m.points.iter().any(|&p| dist(p, at) * view.scale.0 <= 6.5)
         {
@@ -301,6 +303,9 @@ impl Board {
                 let d = dist(b, origin);
                 if d < 3. && dist(a, b) + dist(b, c) <= dist(a, c) + 1.5 {
                     m.points.remove(k);
+                    if k < m.ticks.len() {
+                        m.ticks.remove(k);
+                    }
                 }
             }
         }
@@ -321,7 +326,7 @@ impl Board {
             }
             for (_, pt) in m
                 .mid_grips()
-                .filter(|_| m.points.len() < 5 && self.drag.is_none())
+                .filter(|_| m.ticks.is_empty() && m.points.len() < 5 && self.drag.is_none())
             {
                 let at = view.screen(pt);
                 let hot = self

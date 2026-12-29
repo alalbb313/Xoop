@@ -3,6 +3,7 @@ mod jump_list;
 
 use super::*;
 use crate::i18n::tr;
+use crate::platform::status::{TrayTool, tray_tool, tray_tools, version_label};
 use raw_window_handle::HasWindowHandle;
 use std::{
     cell::{Cell, RefCell},
@@ -27,7 +28,9 @@ const ID: u32 = 1;
 const TRAY_EVENT: u32 = WM_APP + 1;
 const REOPEN: u32 = WM_APP + 2;
 const HIDE_MINIMIZED: u32 = WM_APP + 3;
+const OPEN_TOOLS: u32 = WM_APP + 4;
 const CHECK_UPDATES: i32 = 6;
+const TOOL_BASE: usize = 100;
 
 fn localized_wide(key: &'static str) -> Vec<u16> {
     tr(key).encode_utf16().chain([0]).collect()
@@ -43,11 +46,8 @@ pub enum TrayEvent {
     Hide,
     CheckUpdates,
     Quit,
-    Desktop,
-    Hotkeys,
-    Rack,
     Clipboard((usize, usize)),
-    Tool(crate::desktop::Action),
+    Tool(TrayTool),
     Shortcut(crate::desktop::Action),
 }
 
@@ -176,7 +176,7 @@ impl Tray {
             let count = pending
                 .iter()
                 .take(8)
-                .take_while(|e| matches!(e, TrayEvent::Tool(a) | TrayEvent::Shortcut(a) if *a != Action::Settings))
+                .take_while(|e| matches!(e, TrayEvent::Tool(TrayTool::Action(a)) | TrayEvent::Shortcut(a) if *a != Action::Settings))
                 .count()
                 .max(1);
             let events = pending.drain(..count).collect();
@@ -208,6 +208,11 @@ impl Tray {
     pub fn show(&self) -> Result<()> {
         // Activation can call back into CPUI. Defer it until IPC dispatch ends.
         checked(unsafe { PostMessageW(self.hwnd, REOPEN, 0, 0) })
+    }
+
+    pub(crate) fn show_tools(&self) -> Result<()> {
+        // Run the native popup after the IPC reply, outside the CPUI borrow.
+        checked(unsafe { PostMessageW(self.hwnd, OPEN_TOOLS, 0, 0) })
     }
 
     pub fn report_reopen_failure() {
@@ -322,7 +327,7 @@ fn restore(hwnd: HWND) {
     }
 }
 
-fn tray_menu() -> HMENU {
+fn popup_menu() -> HMENU {
     // SAFETY: Win32 copies the style and strings. The caller owns the popup.
     unsafe {
         let menu = CreatePopupMenu();
@@ -340,42 +345,54 @@ fn tray_menu() -> HMENU {
                 ..Default::default()
             },
         );
-        AppendMenuW(menu, MF_STRING, 1, localized_wide("打开设置").as_ptr());
-        let config = TOOLS.get();
-        if config.capture_enabled {
-            let tools = CreatePopupMenu();
-            if !tools.is_null() {
-                for (idx, &(action, label)) in crate::desktop::ACTIONS.iter().enumerate() {
-                    if config.allows(action) {
-                        let key = crate::desktop::HOTKEYS
-                            .iter()
-                            .position(|(id, _)| *id == action)
-                            .and_then(|i| config.hotkeys[i]);
-                        let mut text = tr(label).replace('&', "&&");
-                        if let Some(key) = key {
-                            text.push('\t');
-                            text.push_str(&key.label());
-                        }
-                        let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
-                        AppendMenuW(tools, MF_STRING, 100 + idx, text.as_ptr());
-                    }
-                }
-                AppendMenuW(tools, MF_SEPARATOR, 0, null());
-                AppendMenuW(tools, MF_STRING, 3, localized_wide("截图设置").as_ptr());
-                AppendMenuW(tools, MF_STRING, 4, localized_wide("全局热键").as_ptr());
-                AppendMenuW(tools, MF_STRING, 5, localized_wide("晾衣架").as_ptr());
-                if AppendMenuW(
-                    menu,
-                    MF_POPUP,
-                    tools as usize,
-                    localized_wide("截图").as_ptr(),
-                ) == 0
-                {
-                    DestroyMenu(tools);
-                }
-            }
-        } else {
-            AppendMenuW(menu, MF_STRING, 3, localized_wide("桌面工具").as_ptr());
+        menu
+    }
+}
+
+fn tools_menu() -> HMENU {
+    let tools = popup_menu();
+    if tools.is_null() {
+        return tools;
+    }
+    let config = TOOLS.get();
+    for (idx, tool, label) in tray_tools(config.tray_mask()) {
+        let mut text = tr(label).replace('&', "&&");
+        if let TrayTool::Action(action) = tool
+            && let Some(key) = crate::desktop::HOTKEYS
+                .iter()
+                .position(|(id, _)| *id == action)
+                .and_then(|i| config.hotkeys[i])
+        {
+            text.push('\t');
+            text.push_str(&key.label());
+        }
+        let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        // SAFETY: AppendMenuW copies the terminated label into the owned popup.
+        unsafe { AppendMenuW(tools, MF_STRING, TOOL_BASE + idx, text.as_ptr()) };
+    }
+    tools
+}
+
+fn tray_menu() -> HMENU {
+    let menu = popup_menu();
+    if menu.is_null() {
+        return menu;
+    }
+    // SAFETY: Win32 copies the strings. A successful append transfers the
+    // submenu to its parent, which is destroyed after TrackPopupMenu returns.
+    unsafe {
+        let version: Vec<u16> = version_label().encode_utf16().chain([0]).collect();
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, version.as_ptr());
+        let tools = tools_menu();
+        if !tools.is_null()
+            && AppendMenuW(
+                menu,
+                MF_POPUP,
+                tools as usize,
+                localized_wide("桌面工具").as_ptr(),
+            ) == 0
+        {
+            DestroyMenu(tools);
         }
         AppendMenuW(
             menu,
@@ -383,15 +400,16 @@ fn tray_menu() -> HMENU {
             CHECK_UPDATES as usize,
             localized_wide(crate::update::CHECK_FOR_UPDATES).as_ptr(),
         );
+        AppendMenuW(menu, MF_STRING, 1, localized_wide("打开设置").as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(menu, MF_STRING, 2, localized_wide("退出 Xoop").as_ptr());
         menu
     }
 }
 
-fn menu(hwnd: HWND) {
+fn menu(hwnd: HWND, build: fn() -> HMENU) {
     let Ok(point) = cursor() else { return };
-    let menu = tray_menu();
+    let menu = build();
     if menu.is_null() {
         restore(hwnd);
         return;
@@ -438,23 +456,13 @@ fn menu_command(hwnd: HWND, command: i32, target: (usize, usize)) {
         2 => emit(TrayEvent::Quit),
         // CPUI restores the settings window when it opens the update sheet.
         CHECK_UPDATES => emit(TrayEvent::CheckUpdates),
-        3..=5 => {
-            restore(hwnd);
-            emit(match command {
-                4 => TrayEvent::Hotkeys,
-                5 => TrayEvent::Rack,
-                _ => TrayEvent::Desktop,
-            });
-        }
-        n if n >= 100 => {
-            if let Some(&(action, _)) = crate::desktop::ACTIONS.get((n - 100) as usize) {
-                if action == crate::desktop::Action::Clipboard {
-                    emit(TrayEvent::Clipboard(target));
-                } else {
-                    emit(TrayEvent::Tool(action));
-                }
+        n if n >= TOOL_BASE as i32 => match tray_tool(n as usize - TOOL_BASE) {
+            Some(TrayTool::Action(crate::desktop::Action::Clipboard)) => {
+                emit(TrayEvent::Clipboard(target));
             }
-        }
+            Some(tool) => emit(TrayEvent::Tool(tool)),
+            None => {}
+        },
         _ => {}
     }
 }
@@ -505,10 +513,16 @@ unsafe extern "system" fn subclass(
                 restore(hwnd);
                 return 0;
             }
+            OPEN_TOOLS => {
+                if !Tray::capture_active() {
+                    menu(hwnd, tools_menu);
+                }
+                return 0;
+            }
             TRAY_EVENT if w == ID as usize => {
                 match l as u32 {
                     WM_LBUTTONUP | WM_LBUTTONDBLCLK => restore(hwnd),
-                    WM_RBUTTONUP => menu(hwnd),
+                    WM_RBUTTONUP => menu(hwnd, tray_menu),
                     _ => {}
                 }
                 return 0;
@@ -576,31 +590,35 @@ mod tests {
     #[test]
     fn only_adjacent_visibility_events_coalesce() {
         use crate::desktop::Action::{Capture, Settings, Translate};
-        use TrayEvent::{Hide, Hotkeys, Show, Tool};
+        use TrayEvent::{CheckUpdates, Hide, Show, Tool};
         for event in [
             Show,
             Hide,
             Hide,
-            Tool(Capture),
-            Tool(Capture),
-            Tool(Translate),
+            Tool(TrayTool::Action(Capture)),
+            Tool(TrayTool::Action(Capture)),
+            Tool(TrayTool::Action(Translate)),
             Hide,
             Show,
-            Hotkeys,
-            Tool(Settings),
-            Tool(Settings),
+            CheckUpdates,
+            Tool(TrayTool::Action(Settings)),
+            Tool(TrayTool::Action(Settings)),
         ] {
             emit(event);
         }
         assert_eq!(Tray::take_events(), [Hide]);
         assert_eq!(
             Tray::take_events(),
-            [Tool(Capture), Tool(Capture), Tool(Translate)]
+            [
+                Tool(TrayTool::Action(Capture)),
+                Tool(TrayTool::Action(Capture)),
+                Tool(TrayTool::Action(Translate))
+            ]
         );
         assert_eq!(Tray::take_events(), [Show]);
-        assert_eq!(Tray::take_events(), [Hotkeys]);
-        assert_eq!(Tray::take_events(), [Tool(Settings)]);
-        assert_eq!(Tray::take_events(), [Tool(Settings)]);
+        assert_eq!(Tray::take_events(), [CheckUpdates]);
+        assert_eq!(Tray::take_events(), [Tool(TrayTool::Action(Settings))]);
+        assert_eq!(Tray::take_events(), [Tool(TrayTool::Action(Settings))]);
         assert!(Tray::take_events().is_empty());
     }
 
@@ -609,22 +627,22 @@ mod tests {
         use crate::desktop::Action::{Capture, Translate};
         use TrayEvent::{Hide, Quit, Show, Tool};
         for _ in 0..MAX_PENDING {
-            emit(Tool(Capture));
+            emit(Tool(TrayTool::Action(Capture)));
         }
-        emit(Tool(Translate));
+        emit(Tool(TrayTool::Action(Translate)));
         emit(Show);
         emit(Hide);
         for _ in 0..MAX_PENDING / 8 {
-            assert_eq!(Tray::take_events(), [Tool(Capture); 8]);
+            assert_eq!(Tray::take_events(), [Tool(TrayTool::Action(Capture)); 8]);
         }
         assert_eq!(Tray::take_events(), [Hide]);
         assert!(Tray::take_events().is_empty());
         for _ in 0..MAX_PENDING {
-            emit(Tool(Capture));
+            emit(Tool(TrayTool::Action(Capture)));
         }
         emit(Quit);
         emit(Show);
-        emit(Tool(Translate));
+        emit(Tool(TrayTool::Action(Translate)));
         assert_eq!(Tray::take_events(), [Quit]);
         assert!(Tray::take_events().is_empty());
     }
@@ -647,11 +665,20 @@ mod tests {
         unsafe {
             assert_ne!(GetMenuInfo(menu, &mut info), 0);
             assert_ne!(info.dwStyle & MNS_NOCHECK, 0);
-            assert_eq!(GetMenuItemCount(menu), 5);
-            assert_eq!(GetMenuItemID(menu, 0), 1);
-            assert_eq!(GetMenuItemID(menu, 1), 3);
+            assert_eq!(GetMenuItemCount(menu), 6);
+            assert_eq!(GetMenuItemID(menu, 0), 0);
+            assert_ne!(GetMenuState(menu, 0, MF_BYPOSITION) & MF_GRAYED, 0);
+            let sub = GetSubMenu(menu, 1);
+            assert!(!sub.is_null());
+            assert_eq!(GetMenuItemCount(sub), 1);
+            menu_command(null_mut(), GetMenuItemID(sub, 0) as i32, (0, 0));
+            assert_eq!(
+                Tray::take_events(),
+                [TrayEvent::Tool(TrayTool::ToggleNetwork)]
+            );
             assert_eq!(GetMenuItemID(menu, 2), CHECK_UPDATES as u32);
-            assert_eq!(GetMenuItemID(menu, 4), 2);
+            assert_eq!(GetMenuItemID(menu, 3), 1);
+            assert_eq!(GetMenuItemID(menu, 5), 2);
             DestroyMenu(menu);
         }
     }
@@ -682,11 +709,13 @@ mod tests {
                 let sub = GetSubMenu(menu, 1);
                 assert!(!sub.is_null());
                 let count = GetMenuItemCount(sub);
-                assert_eq!(GetMenuItemID(sub, count - 3), 3);
-                assert_eq!(GetMenuItemID(sub, count - 2), 4);
-                assert_eq!(GetMenuItemID(sub, count - 1), 5);
+                menu_command(null_mut(), GetMenuItemID(sub, count - 1) as i32, (11, 12));
+                assert_eq!(
+                    Tray::take_events(),
+                    [TrayEvent::Tool(TrayTool::ToggleNetwork)]
+                );
                 let mut actions = Vec::new();
-                for index in 0..count - 4 {
+                for index in 0..count - 1 {
                     let id = GetMenuItemID(sub, index);
                     menu_command(null_mut(), id as i32, (11, 12));
                     let events = Tray::take_events();
@@ -694,7 +723,7 @@ mod tests {
                         [TrayEvent::Clipboard((11, 12))] => {
                             actions.push(crate::desktop::Action::Clipboard)
                         }
-                        [TrayEvent::Tool(action)]
+                        [TrayEvent::Tool(TrayTool::Action(action))]
                             if *action != crate::desktop::Action::Clipboard =>
                         {
                             actions.push(*action)

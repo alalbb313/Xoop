@@ -1,5 +1,5 @@
 //! Native HWND fallback for embedded content, old WebViews and the desktop.
-use super::{Point, WindowFrame, WindowHit, contains, tree::area};
+use super::{Point, WindowFrame, WindowHit, contains, intersection, nested, tree::area};
 use crate::platform::{class_name, window_pid};
 use std::time::{Duration, Instant};
 use windows::{
@@ -12,7 +12,9 @@ use windows::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, POINT, RECT},
-    Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+    Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ScreenToClient,
+    },
     UI::WindowsAndMessaging::*,
 };
 
@@ -44,9 +46,68 @@ pub(super) fn current_top(hit: WindowHit) -> bool {
         && unsafe { IsWindowVisible(hwnd) != 0 && IsHungAppWindow(hwnd) == 0 }
 }
 
+// Pick among immediate siblings in native z-order at each level. A deeper
+// descendant of a covered sibling is not visible, even if its rect is smaller.
+fn child_at(parent: usize, (x, y): Point) -> Option<(WindowFrame, WindowHit)> {
+    let parent = parent as HWND;
+    let mut point = POINT { x, y };
+    let mut client = RECT::default();
+    // SAFETY: all handles are borrowed. These calls only query the window
+    // manager; they never send WM_NCHITTEST to the application or the overlay.
+    let child = unsafe {
+        if ScreenToClient(parent, &mut point) == 0 || GetClientRect(parent, &mut client) == 0 {
+            return None;
+        }
+        ChildWindowFromPointEx(parent, point, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT)
+    };
+    if child.is_null() || child == parent || unsafe { GetParent(child) != parent } {
+        return None;
+    }
+    let left = x.checked_sub(point.x)?;
+    let top = y.checked_sub(point.y)?;
+    let clip = (
+        left,
+        top,
+        left.checked_add(client.right)?,
+        top.checked_add(client.bottom)?,
+    );
+    let frame = rect(child)?;
+    let pid = window_pid(child);
+    (pid != 0 && unsafe { IsWindowVisible(child) != 0 && IsHungAppWindow(child) == 0 }).then_some((
+        clip,
+        WindowHit {
+            frame,
+            hwnd: child as usize,
+            pid,
+        },
+    ))
+}
+
+fn descend(
+    root: WindowHit,
+    point: Point,
+    mut next: impl FnMut(usize, Point) -> Option<(WindowFrame, WindowHit)>,
+) -> Option<WindowHit> {
+    let mut parent = root;
+    let mut selected = None;
+    for _ in 0..64 {
+        let Some((client, mut child)) = next(parent.hwnd, point) else {
+            break;
+        };
+        // Scroll views often leave a much larger child HWND behind a small
+        // viewport. Keep clipping as we descend, including its non-client rim.
+        let Some(visible) = nested(intersection(parent.frame, client), child.frame, point) else {
+            break;
+        };
+        child.frame = visible;
+        selected = Some(child);
+        parent = child;
+    }
+    selected
+}
+
 struct Scan {
-    root: usize,
-    children: Vec<(WindowHit, usize)>,
+    children: Vec<WindowHit>,
     start: Instant,
 }
 
@@ -60,27 +121,18 @@ unsafe extern "system" fn child(hwnd: HWND, data: LPARAM) -> i32 {
     if unsafe {
         IsWindowVisible(hwnd) == 0
             || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0
-    } || (scan.root == 0 && class_name(hwnd) != "SysListView32")
+    } || class_name(hwnd) != "SysListView32"
     {
         return 1;
     }
     if let Some(frame) = rect(hwnd) {
-        let mut depth = 0;
-        let mut parent = unsafe { GetParent(hwnd) };
-        while !parent.is_null() && parent as usize != scan.root && depth < 64 {
-            depth += 1;
-            parent = unsafe { GetParent(parent) };
-        }
         let pid = window_pid(hwnd);
         if pid != 0 {
-            scan.children.push((
-                WindowHit {
-                    frame,
-                    hwnd: hwnd as usize,
-                    pid,
-                },
-                depth,
-            ));
+            scan.children.push(WindowHit {
+                frame,
+                hwnd: hwnd as usize,
+                pid,
+            });
         }
     }
     1
@@ -100,34 +152,28 @@ pub(super) struct Anchors(Option<Scan>);
 
 impl Anchors {
     pub fn hit(&mut self, top: Option<WindowHit>, point: Point) -> Option<WindowHit> {
-        let root = top.map_or(0, |w| w.hwnd);
+        if let Some(root) = top {
+            return descend(root, point, child_at);
+        }
         if self
             .0
             .as_ref()
-            .is_none_or(|s| s.root != root || s.start.elapsed() >= Duration::from_millis(400))
+            .is_none_or(|s| s.start.elapsed() >= Duration::from_millis(400))
         {
             let mut scan = Scan {
-                root,
                 children: vec![],
                 start: Instant::now(),
             };
-            let data = (&raw mut scan) as LPARAM;
-            unsafe {
-                if root == 0 {
-                    EnumWindows(Some(desktop), data);
-                } else {
-                    EnumChildWindows(root as HWND, Some(child), data);
-                }
-            }
+            unsafe { EnumWindows(Some(desktop), (&raw mut scan) as LPARAM) };
             self.0 = Some(scan);
         }
-        let &(hit, _) = self
+        let &hit = self
             .0
             .as_ref()?
             .children
             .iter()
-            .filter(|(h, _)| contains(h.frame, point))
-            .min_by_key(|(h, d)| (std::cmp::Reverse(*d), area(h.frame)))?;
+            .filter(|h| contains(h.frame, point))
+            .min_by_key(|h| area(h.frame))?;
         let hwnd = hit.hwnd as HWND;
         (window_pid(hwnd) == hit.pid
             && rect(hwnd) == Some(hit.frame)
@@ -188,5 +234,43 @@ pub(super) fn msaa(hit: WindowHit, at: Point) -> Option<WindowFrame> {
             })?
         };
         contains(frame, at).then_some(frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(hwnd: usize, frame: WindowFrame) -> WindowHit {
+        WindowHit {
+            hwnd,
+            pid: 7,
+            frame,
+        }
+    }
+
+    #[test]
+    fn child_hits_stay_in_the_visible_ancestor_viewport() {
+        let root = window(1, (-1500, -100, -500, 600));
+        let pane = window(2, (-1300, -50, -900, 500));
+        let viewport = (-1290, -10, -910, 490);
+        let document = window(3, (-1800, -800, -300, 2400));
+        let button = window(4, (-1320, -20, -1190, 30));
+        let picker = |hwnd, _| match hwnd {
+            1 => Some((root.frame, pane)),
+            2 => Some((viewport, document)),
+            3 => Some((document.frame, button)),
+            _ => None,
+        };
+        assert_eq!(
+            descend(root, (-1250, 15), picker),
+            Some(window(4, (-1290, -10, -1190, 30)))
+        );
+        assert_eq!(
+            descend(root, (-1250, 160), picker),
+            Some(window(3, viewport))
+        );
+        assert_eq!(descend(root, (-1250, -15), picker), Some(pane));
+        assert_eq!(descend(root, (-900, 15), picker), None);
     }
 }

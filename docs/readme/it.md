@@ -11,7 +11,7 @@
 
 Porta il puntatore su una finestra e tieni premuto il tasto di attivazione. Punta a un layout nell’anello, poi rilascia il tasto per posizionare la finestra.
 
-| Piattaforma | Download · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | Tasto di attivazione predefinito |
+| Piattaforma | Download · [v0.0.15](https://github.com/alalbb313/Xoop/releases/latest) | Tasto di attivazione predefinito |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Shift sinistro</kbd> + <kbd>⌘ sinistro</kbd> |
 | **Windows** | Installazione　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Portatile ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Shift sinistro</kbd> + <kbd>Win sinistro</kbd> |

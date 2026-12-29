@@ -13,7 +13,7 @@ impl Board {
 }
 
 impl Mark {
-    fn preview_bounds(&self, view: View, scale: f32) -> Rect {
+    pub(super) fn preview_bounds(&self, view: View, scale: f32) -> Rect {
         let ((mut x, mut y), (mut right, mut bottom)) = match self.tool {
             Tool::Number => {
                 let r = self.badge_extent();

@@ -4,6 +4,11 @@ use super::*;
 
 pub(super) const POSITIONS: [u8; 5] = [0, 2, 1, 3, 4];
 pub(super) const DAYS: [i32; 5] = [7, 30, 60, -2, -1];
+pub(super) const PAGE_SIZES: [i32; 4] = [10, 50, 100, -1];
+
+pub(super) fn count(n: i32) -> String {
+    tr("{n} 条").replace("{n}", &n.to_string())
+}
 
 pub(super) fn duration(days: i32) -> String {
     tr("{n} 天").replace("{n}", &days.to_string())
@@ -11,7 +16,9 @@ pub(super) fn duration(days: i32) -> String {
 
 pub(super) enum Prompt {
     Storage(bool, bool),
+    Threads(String, bool),
     Days(String, bool),
+    PageSize(String, bool),
 }
 
 impl Settings {
@@ -28,6 +35,22 @@ impl Settings {
                         cfg.persist = persist;
                         cfg.encrypt = encrypt;
                     }
+                    Prompt::Threads(ref text, _) => {
+                        let Some(n) = text.parse::<u16>().ok().filter(|n| *n > 0) else {
+                            self.ui.tools.clip_prompt = Some(prompt);
+                            cx.notify();
+                            return;
+                        };
+                        self.cfg.tools.video_threads = if n > 64 { 0 } else { n as u8 };
+                    }
+                    Prompt::PageSize(ref text, _) => {
+                        let Some(n) = text.parse::<i32>().ok().filter(|n| *n >= 10) else {
+                            self.ui.tools.clip_prompt = Some(prompt);
+                            cx.notify();
+                            return;
+                        };
+                        cfg.page_size = if n > 3333 { -1 } else { n };
+                    }
                     Prompt::Days(ref text, _) => {
                         let Ok(n) = text.parse::<i32>() else {
                             self.ui.tools.clip_prompt = Some(prompt);
@@ -39,8 +62,12 @@ impl Settings {
                 self.save(cx);
             }
             _ => {
-                let Some(Prompt::Days(text, replace)) = self.ui.tools.clip_prompt.as_mut() else {
-                    return;
+                let (text, replace, max) = match self.ui.tools.clip_prompt.as_mut() {
+                    Some(Prompt::Days(text, replace) | Prompt::PageSize(text, replace)) => {
+                        (text, replace, 3333)
+                    }
+                    Some(Prompt::Threads(text, replace)) => (text, replace, 64),
+                    _ => return,
                 };
                 match key {
                     "backspace" | "delete" => {
@@ -53,7 +80,7 @@ impl Settings {
                     "up" | "down" => {
                         let delta = if key == "up" { 1 } else { -1 };
                         *text = (text.parse::<i32>().unwrap_or(0) + delta)
-                            .clamp(0, 3333)
+                            .clamp(0, max)
                             .to_string();
                     }
                     "select-all" => {
@@ -79,8 +106,10 @@ impl Settings {
         cx.notify();
     }
 
-    fn clipboard_prompt(&self, prompt: &Prompt, cx: &mut Cx) -> Div {
+    pub(super) fn clipboard_prompt(&self, prompt: &Prompt, cx: &mut Cx) -> Div {
         let (title, help) = match prompt {
+            Prompt::Threads(..) => ("编码线程", "输入 1–64，超过上限表示不限制。"),
+            Prompt::PageSize(..) => ("每页加载条数", "输入 10–3333，超过上限则一次加载全部记录。"),
             Prompt::Days(..) => (
                 "保留时长",
                 "输入 1–3333 天。0 或超过上限表示永久保留，收藏不受影响。",
@@ -100,7 +129,10 @@ impl Settings {
             .p(px(12.))
             .gap(px(12.))
             .child(self.caption(tr(help)));
-        if let Prompt::Days(text, replace) = prompt {
+        if let Prompt::Days(text, replace)
+        | Prompt::PageSize(text, replace)
+        | Prompt::Threads(text, replace) = prompt
+        {
             let step = |label, key, cx: &mut Cx| {
                 self.button(key, label, cx, move |s, cx| s.clipboard_prompt_key(key, cx))
                     .w(px(32.))
@@ -227,10 +259,13 @@ impl Settings {
             )
             .tooltip(tr("分别记住剪切板和快捷翻译的窗口大小。")),
         );
-        let quick = stack()
-            .gap(px(6.))
-            .child(previews)
-            .child(self.rows([self.tool_choice(OptionRow::Position, cx)]));
+        let quick = stack().gap(px(6.)).child(previews).child(
+            self.rows([
+                self.tool_choice(OptionRow::Position, cx),
+                self.tool_choice(OptionRow::PageSize, cx)
+                    .tooltip(tr("每次加载的记录越少，剪切板浮窗打开越快。")),
+            ]),
+        );
         let clipboard = stack()
             .gap(px(6.))
             .child(pair(

@@ -129,6 +129,107 @@ pub(super) fn clamp_lines(regions: &mut [Option<OcrRegion>], height: u32) {
     }
 }
 
+// Prefer full columns of text over the detector's interleaved row order.
+// A page title or footer may span all columns, so retry within separate
+// horizontal bands. Keep a table's existing order when its rows are sparse.
+fn reading_order<T>(lines: &mut [(OcrRegion, T)], w: f32, h: f32) {
+    if lines.iter().filter(|(r, _)| r.vertical).count() * 2 > lines.len() {
+        lines.sort_by(|(a, _), (b, _)| b.bounds[0].total_cmp(&a.bounds[0]));
+        return;
+    }
+    if lines.len() < 3 || lines.iter().any(|(r, _)| r.vertical || r.quad.is_some()) {
+        return;
+    }
+    fn median(mut values: Vec<f32>) -> f32 {
+        let mid = values.len() / 2;
+        *values.select_nth_unstable_by(mid, f32::total_cmp).1
+    }
+    fn arrange<T>(lines: &mut [(OcrRegion, T)], w: f32, h: f32, depth: u8) {
+        if lines.len() < 2 || depth >= 12 {
+            return;
+        }
+        let mut slots: Vec<_> = lines
+            .iter()
+            .map(|(r, _)| {
+                let [x, y, right, bottom] = r.bounds;
+                [x * w, y * h, right * w, bottom * h]
+            })
+            .collect();
+        slots.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut cuts = vec![0];
+        let mut right = slots[0][2];
+        for (i, &[x, y, r, b]) in slots.iter().enumerate().skip(1) {
+            if x > right + (0.35 * (b - y)).max(3.) {
+                cuts.push(i);
+            }
+            right = right.max(r);
+        }
+        cuts.push(slots.len());
+        if cuts.len() > 2 {
+            let mut overlap_top = 0_f32;
+            let mut overlap_bottom = h;
+            let mut tallest = 1_f32;
+            let mut gutters = Vec::new();
+            let dense = cuts.windows(2).all(|span| {
+                let column = &mut slots[span[0]..span[1]];
+                if column.len() < 2 {
+                    return false;
+                }
+                if span[0] > 0 {
+                    gutters.push(column[0][0]);
+                }
+                column.sort_unstable_by(|a, b| a[1].total_cmp(&b[1]));
+                let heights = column
+                    .iter()
+                    .map(|r| {
+                        tallest = tallest.max(r[3] - r[1]);
+                        r[3] - r[1]
+                    })
+                    .collect();
+                let gaps = column
+                    .windows(2)
+                    .map(|p| (p[1][1] - p[0][3]).max(0.))
+                    .collect();
+                overlap_top = overlap_top.max(column[0][1]);
+                overlap_bottom = overlap_bottom.min(column[column.len() - 1][3]);
+                median(gaps) <= 0.95 * median(heights)
+            });
+            if dense && overlap_bottom - overlap_top > tallest * 0.5 {
+                let col = |r: &OcrRegion| gutters.partition_point(|&edge| edge <= r.bounds[0] * w);
+                lines.sort_by(|(a, _), (b, _)| {
+                    col(a)
+                        .cmp(&col(b))
+                        .then_with(|| a.bounds[1].total_cmp(&b.bounds[1]))
+                });
+                return;
+            }
+        }
+        let space = (0.65 * median(slots.iter().map(|r| r[3] - r[1]).collect())).max(4.);
+        slots.sort_unstable_by(|a, b| a[1].total_cmp(&b[1]));
+        cuts.clear();
+        let mut bottom = slots[0][3];
+        for (i, &[_, y, _, b]) in slots.iter().enumerate().skip(1) {
+            if y > bottom + space {
+                cuts.push(i);
+            }
+            bottom = bottom.max(b);
+        }
+        if !cuts.is_empty() {
+            lines.sort_by(|(a, _), (b, _)| {
+                a.bounds[1]
+                    .total_cmp(&b.bounds[1])
+                    .then_with(|| a.bounds[0].total_cmp(&b.bounds[0]))
+            });
+            let mut start = 0;
+            for end in cuts.into_iter().chain([lines.len()]) {
+                arrange(&mut lines[start..end], w, h, depth + 1);
+                start = end;
+            }
+        }
+    }
+    arrange(lines, w, h, 0);
+}
+
 // Group nearby fragments of the same visual line before the editor samples
 // its paper and ink. A tilted row already has its own baseline. Its outer
 // envelope must never cause a merge with a neighboring row.
@@ -174,9 +275,7 @@ pub(super) fn merge_fragments(
             groups.push((region, vec![fragment]));
         }
     }
-    if groups.iter().filter(|(r, _)| r.vertical).count() * 2 > groups.len() {
-        groups.sort_by(|(a, _), (b, _)| b.bounds[0].total_cmp(&a.bounds[0]));
-    }
+    reading_order(&mut groups, w, h);
     let mut rows = Vec::new();
     let mut boxes = Vec::new();
     for (area, mut parts) in groups {
@@ -209,6 +308,37 @@ pub(super) fn merge_fragments(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dense_columns_read_top_to_bottom_under_a_spanning_title_without_reordering_a_sparse_table() {
+        let row = |x: f32, y: f32, w: f32| {
+            Some(OcrRegion {
+                bounds: [x, y, x + w, y + 0.08],
+                vertical: false,
+                quad: None,
+            })
+        };
+        let sample = |gap| {
+            merge_fragments(
+                "Title\nLeft one\nRight one\nLeft two\nRight two".into(),
+                vec![
+                    row(0., 0., 0.97),
+                    row(0., 0.25, 0.40),
+                    row(0.52, 0.25, 0.45),
+                    row(0., 0.33 + gap, 0.37),
+                    row(0.52, 0.33 + gap, 0.36),
+                ],
+                (600, 250),
+            )
+        };
+        let (text, boxes) = sample(0.02);
+        assert_eq!(text, "Title\nLeft one\nLeft two\nRight one\nRight two");
+        assert_eq!(boxes[2].unwrap().bounds[0], 0.);
+        assert_eq!(boxes[3].unwrap().bounds[0], 0.52);
+        assert_eq!(
+            sample(0.2).0,
+            "Title\nLeft one\nRight one\nLeft two\nRight two"
+        );
+    }
     #[test]
     fn clipping_keeps_columns_separate_and_preserves_input_order() {
         let line = |x: f32, y: f32| {

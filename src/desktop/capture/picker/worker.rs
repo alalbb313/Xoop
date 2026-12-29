@@ -56,13 +56,15 @@ impl Worker {
                     if !current() {
                         continue;
                     }
-                    let mut last = Instant::now();
+                    // Report the first usable bounds without waiting for the
+                    // rest of a slow accessibility hierarchy.
+                    let mut last: Option<Instant> = None;
                     let response = session.inspect(query, current, |path| {
                         if current()
                             && path.len() > 1
-                            && last.elapsed() >= Duration::from_millis(32)
+                            && last.is_none_or(|t| t.elapsed() >= Duration::from_millis(32))
                         {
-                            last = Instant::now();
+                            last = Some(Instant::now());
                             let _ = output.send(Response {
                                 query,
                                 path: path.to_vec(),

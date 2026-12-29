@@ -165,13 +165,13 @@ func run() -> Int32 {
     wait(0.4)
     guard let popup = children(item).first else { return false }
     let rows = children(popup)
-    let titles = rows.compactMap { attr($0, "AXTitle") as? String }
-    guard titles.contains("退出 Xoop"), titles.contains("版本 \(version)"),
-      let updates = rows.first(where: { attr($0, "AXTitle") as? String == "检查更新…" }),
+    let titles = rows.compactMap { attr($0, "AXTitle") as? String }.filter { !$0.isEmpty }
+    guard titles == ["版本 \(version)", "桌面工具", "检查更新", "打开设置", "退出 Xoop"],
+      let updates = rows.first(where: { attr($0, "AXTitle") as? String == "检查更新" }),
       attr(updates, "AXEnabled") as? Bool == true,
-      let settings = rows.first(where: { attr($0, "AXTitle") as? String == "设置…" })
+      let settings = rows.first(where: { attr($0, "AXTitle") as? String == "打开设置" })
     else {
-      print("missing settings, enabled update action, Xoop name or version in status menu")
+      print("unexpected status menu or disabled update action", titles)
       return false
     }
     print("Xoop", version, "menu verified")

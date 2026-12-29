@@ -500,6 +500,10 @@ pub(super) struct Collage {
     status: String,
 }
 impl Collage {
+    pub(super) fn take_tool_color(&mut self) -> Option<u32> {
+        self.ink.take_tool_color()
+    }
+
     pub(super) fn take_tool_style(&mut self) -> Option<crate::desktop::board::ToolStyle> {
         self.ink.take_tool_style()
     }

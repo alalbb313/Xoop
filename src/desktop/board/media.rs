@@ -57,7 +57,6 @@ pub(super) struct State {
     mic_disabled: bool,
     through_on_start: bool,
     auto_through: bool,
-    pub(super) peek: bool,
     pub(super) grip_origin: Option<Point>,
     pub(super) grip_moved: bool,
     include_toolbar: bool,
@@ -72,6 +71,8 @@ pub(super) struct State {
     rec: Option<record::Recording>,
     closing: Option<record::Closing>,
     export: Option<record::Movie>,
+    writing: Option<std::thread::JoinHandle<Result<PathBuf>>>,
+    saving_since: Option<Instant>,
     published: Option<PathBuf>,
     toggle_requested: bool,
     queued: Option<Button>,
@@ -97,7 +98,6 @@ impl State {
             self.apply_start_options();
         }
         self.through_on_start = cfg.video_through;
-        self.peek = cfg.video_peek;
         self.include_toolbar = !cfg.video_exclude_toolbar;
         self.quality = Some([
             capture::Quality::configured(cfg),
@@ -145,6 +145,9 @@ impl State {
     }
     pub(super) fn recording(&self) -> bool {
         self.rec.is_some()
+    }
+    pub(super) fn finalizing(&self) -> bool {
+        self.closing.is_some() || self.export.is_some() || self.writing.is_some()
     }
     pub(super) fn panel_open(&self) -> bool {
         self.panel.is_some() || self.modal()
@@ -363,7 +366,7 @@ impl Board {
             false
         }
     }
-    pub(super) fn dispatch_demo_keys(&mut self, ui: &mut Ui<'_>, keys: u8) {
+    pub(super) fn dispatch_demo_keys(&mut self, ui: &mut Ui<'_>, keys: u16) {
         use crate::desktop::DemoKey;
         if self.media.confirm || self.media.dialog {
             return;
@@ -389,13 +392,20 @@ impl Board {
                 DemoKey::Mic => self.media_action(ui, Button::Mic),
                 DemoKey::Audio => self.media_action(ui, Button::Audio),
                 DemoKey::Gif => self.media_action(ui, Button::Gif),
+                DemoKey::ScrollOffset => self.toggle_scroll_offset(),
             }
         }
         ui.request_repaint();
     }
 
     pub(in crate::desktop) fn take_demo_recording(&mut self) -> Option<PathBuf> {
+        if self.media.published.is_some() {
+            self.media.saving_since = None;
+        }
         self.media.published.take()
+    }
+    pub(in crate::desktop) fn recording_save_started(&self) -> Option<Instant> {
+        self.media.saving_since
     }
     fn media_action(&mut self, ui: &mut Ui<'_>, action: Button) {
         if self.media.disabled(action) {
@@ -463,7 +473,7 @@ impl Board {
         bar: &Toolbar,
         pos: Option<Point>,
     ) -> bool {
-        if self.primary == Tool::Record && self.media.peek {
+        if self.primary == Tool::Record {
             if ui.input().pressed {
                 self.media.grip_origin = pos.filter(|p| bar.hit(*p) == Some(Tool::Grip));
                 self.media.grip_moved = false;
@@ -509,15 +519,19 @@ impl Board {
                         _ => None,
                     };
                     let result = if let Some(movie) = self.media.export.take() {
-                        self.publish_recording(movie, path)
+                        self.publish_recording(movie, path, ui.waker())
                     } else {
                         Ok(())
                     };
                     if result.is_err() {
+                        self.media.saving_since = None;
                         self.copy_error = Some(tr("操作失败").into());
                     }
                 }
             }
+            return true;
+        }
+        if self.media.finalizing() {
             return true;
         }
         if self.media.confirm {

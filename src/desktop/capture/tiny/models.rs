@@ -92,7 +92,7 @@ static DOWNLOADING: AtomicU8 = AtomicU8::new(0);
 
 pub(in crate::desktop::capture) fn downloading(preference: u8) -> Option<&'static str> {
     match (preference, DOWNLOADING.load(Ordering::Relaxed)) {
-        (0 | 2, 2) => Some("正在下载 PP-OCRv6 轻量模型…"),
+        (2, 2) => Some("正在下载 PP-OCRv6 轻量模型…"),
         (3, 3) => Some("正在下载 PP-OCRv6 标准模型…"),
         _ => None,
     }
@@ -152,34 +152,33 @@ impl Package {
     }
 }
 
-// A manual request may install its selected model. Clipboard indexing,
-// automatic pin OCR and the system engine only read existing caches.
+// Auto resolves verified caches before falling back to the platform engine.
+// Only an explicit foreground model selection can trigger a download.
+fn cached<T>(preference: u8, mut load: impl FnMut(&Package) -> Option<T>) -> Option<T> {
+    match preference {
+        0 => load(&STANDARD).or_else(|| load(&TINY)),
+        2 => load(&TINY),
+        3 => load(&STANDARD),
+        _ => None,
+    }
+}
+
 fn resolve(
     root: &Path,
     preference: u8,
     interactive: bool,
     install: impl FnOnce(&Package, &Path) -> Result<Verified>,
 ) -> Result<Option<Verified>> {
+    if let Some(model) = cached(preference, |pack| {
+        pack.installed(&root.join(pack.cache)).ok()
+    }) {
+        return Ok(Some(model));
+    }
+    if !interactive || !matches!(preference, 2 | 3) {
+        return Ok(None);
+    }
     let pack = if preference == 3 { &STANDARD } else { &TINY };
     let dir = root.join(pack.cache);
-    if let Ok(model) = pack.installed(&dir) {
-        return Ok(Some(model));
-    }
-    // Auto may already have a fully verified Standard installation. Reuse
-    // that for foreground and passive recognition before fetching Tiny.
-    if preference == 0
-        && let Ok(model) = STANDARD.installed(&root.join(STANDARD.cache))
-    {
-        return Ok(Some(model));
-    }
-    if !interactive || !matches!(preference, 0 | 2 | 3) {
-        // Small used to fall back to bundled Tiny for automatic requests.
-        return Ok(if preference == 3 {
-            TINY.installed(&root.join(TINY.cache)).ok()
-        } else {
-            None
-        });
-    }
     // Serialize installs only. Recheck after a concurrent request completes.
     static INSTALL: Mutex<()> = Mutex::new(());
     let _lock = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
@@ -222,7 +221,7 @@ mod tests {
             .unwrap();
             assert!(model.is_none());
         }
-        for pref in [1, 4] {
+        for pref in [0, 1, 4] {
             let system = resolve(root.path(), pref, true, |_, _| {
                 panic!("unrequested PP-OCR download")
             })
@@ -233,13 +232,27 @@ mod tests {
     }
 
     #[test]
+    fn auto_prefers_standard_then_tiny_then_system_without_overriding_explicit_choices() {
+        let model = |pref, available: &[u8]| {
+            cached(pref, |pack| {
+                available
+                    .contains(&pack.preference)
+                    .then_some(pack.preference)
+            })
+        };
+        assert_eq!(model(0, &[2, 3]), Some(3));
+        assert_eq!(model(0, &[2]), Some(2));
+        assert_eq!(model(0, &[]), None);
+        assert_eq!(model(1, &[2, 3]), None);
+        assert_eq!(model(4, &[2, 3]), None);
+        assert_eq!(model(2, &[2, 3]), Some(2));
+        assert_eq!(model(3, &[2]), None);
+    }
+
+    #[test]
     fn manual_downloads_keep_separate_caches_and_localized_errors() {
         let root = scratch();
-        for (choice, id, cache) in [
-            (0, 2, "ppocr-v6-tiny"),
-            (2, 2, "ppocr-v6-tiny"),
-            (3, 3, "ppocr-v6"),
-        ] {
+        for (choice, id, cache) in [(2, 2, "ppocr-v6-tiny"), (3, 3, "ppocr-v6")] {
             let result = resolve(root.path(), choice, true, |pack, dir| {
                 assert_eq!(pack.preference, id);
                 assert_eq!(dir, root.path().join(cache));
@@ -264,8 +277,8 @@ mod tests {
             pack.installed(dir)
         };
         let dir = root.path().join(TINY.cache);
-        drop(resolve(root.path(), 0, true, install).unwrap().unwrap());
-        for (pref, manual) in [(0, true), (2, true), (3, false), (1, false)] {
+        drop(resolve(root.path(), 2, true, install).unwrap().unwrap());
+        for (pref, manual) in [(0, true), (0, false), (2, true), (2, false)] {
             let cached = resolve(root.path(), pref, manual, |_, _| {
                 panic!("redundant download")
             })

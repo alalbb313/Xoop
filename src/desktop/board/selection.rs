@@ -44,7 +44,9 @@ pub(super) fn draw(
     let adjusting = matches!(board.drag, Some(Drag::Crop(_, _, true) | Drag::Resize(..)));
     let moving = matches!(board.drag, Some(Drag::Move(..)));
     let region = if hover {
-        board.hover.filter(|r| *r != board.full())
+        board
+            .hover
+            .filter(|r| board.lookup == CaptureLookup::Window || *r != board.full())
     } else {
         board.current()
     };
@@ -69,7 +71,8 @@ pub(super) fn draw(
         let style = board.selection_style;
         let scale = board.dock.screen(ui.window_size(), false, rect).scale;
         let radius = if effects {
-            (style.radius as f32 * scale).min(rect.w.min(rect.h) * 0.5)
+            let radius_scale = if board.file { view.scale.0 } else { scale };
+            (style.radius as f32 * radius_scale).min(rect.w.min(rect.h) * 0.5)
         } else {
             0.
         };
@@ -121,6 +124,9 @@ pub(super) fn draw(
         // Align the nine-pixel sample grid to keep adjacent cells seamless.
         let scale = ui.scale_factor();
         let (x, y) = ((x * scale).round() / scale, (y * scale).round() / scale);
+        // The hint has its own window. Relative coordinates survive a move
+        // across the virtual desktop and are scaled on the pointer's screen.
+        board.picker_lens = Some(Rect::new(x - at.0, y - at.1, LENS_W, LENS_H + 1.));
         overlay(ui, Rect::new(x, y, LENS_W, LENS_H + 1.), |p| {
             lens(p, board, view, at)
         });
@@ -196,7 +202,13 @@ fn stroke(p: &mut Painter<'_>, r: Rect, rad: f32, width: f32, color: Color) {
     }
 }
 
-fn shadow(p: &mut Painter<'_>, r: Rect, radius: f32, scale: f32, color: Color) {
+pub(in crate::desktop) fn shadow(
+    p: &mut Painter<'_>,
+    r: Rect,
+    radius: f32,
+    scale: f32,
+    color: Color,
+) {
     // CutMask uses concentric rings with quadratic falloff and a 1.5 px drop.
     for (d, alpha) in effects::rings() {
         let d = d * scale;
@@ -509,6 +521,77 @@ fn place(size: Point, mut r: Rect, avoid: &[Rect]) -> Rect {
     r
 }
 
+fn info_position(
+    screen: Rect,
+    target: Rect,
+    size: Point,
+    hover: bool,
+    gap: f32,
+    avoid: &[Rect],
+) -> Rect {
+    let (w, h) = size;
+    let x = |p: f32| p.clamp(screen.x, (screen.right() - w).max(screen.x));
+    let y = |p: f32| p.clamp(screen.y, (screen.bottom() - h).max(screen.y));
+    let fits = |r: Rect| {
+        r.x >= screen.x
+            && r.y >= screen.y
+            && r.right() <= screen.right() + 0.01
+            && r.bottom() <= screen.bottom() + 0.01
+            && avoid.iter().all(|b| !overlaps(r, *b))
+    };
+    let across = |at: f32| {
+        [
+            target.x,
+            target.right() - w,
+            target.x + (target.w - w) * 0.5,
+        ]
+        .map(|left| Rect::new(x(left), at, w, h))
+    };
+    let alongside = |at: f32| {
+        [
+            target.y,
+            target.bottom() - h,
+            target.y + (target.h - h) * 0.5,
+        ]
+        .map(|top| Rect::new(at, y(top), w, h))
+    };
+    let above = across(target.y - gap - h);
+    let below = across(target.bottom() + gap);
+    let right = alongside(target.right() + gap);
+    let left = alongside(target.x - gap - w);
+    let choices = if hover {
+        [above, below, right, left]
+    } else {
+        [above, right, left, below]
+    };
+    for r in choices.into_iter().flatten() {
+        if fits(r) && !overlaps(target, r) {
+            return r;
+        }
+    }
+    // A toolbar above the selection may itself leave room above it.
+    for obstacle in avoid {
+        for r in across(obstacle.y - gap - h)
+            .into_iter()
+            .chain(across(obstacle.bottom() + gap))
+        {
+            if fits(r) && !overlaps(target, r) {
+                return r;
+            }
+        }
+    }
+    let inset = 0.75 * gap;
+    for top in [target.y + inset, target.bottom() - h - inset] {
+        for left in [target.x + inset, target.right() - w - inset] {
+            let r = Rect::new(x(left), y(top), w, h);
+            if fits(r) {
+                return r;
+            }
+        }
+    }
+    Rect::new(x(target.x + inset), y(target.y + inset), w, h)
+}
+
 fn info(
     ui: &mut Ui<'_>,
     board: &Board,
@@ -557,21 +640,19 @@ fn info(
     // value, and the shadow color appears only when the effect is active.
     let controls = 56. * d + if round { 144. * d } else { 0. } + if shade { 26. * d } else { 0. };
     let width = dims + 24. * d + if effects { 21. * d + controls } else { 0. };
-    let wrap = effects && width > w;
+    let screen = board
+        .dock
+        .screen((w, h), false, r)
+        .bounds
+        .intersect(Rect::new(0., 0., w, h));
+    let wrap = effects && width > screen.w;
     let width = if wrap {
         dims.max(controls) + 24. * d
     } else {
         width
     };
     let height = if wrap { 72. * d } else { 36. * d };
-    let (x, y) = if r.y >= height + 4. * d {
-        (r.x, r.y - height - 4. * d)
-    } else if hover && r.y + r.h + height + 4. * d <= h {
-        (r.x, r.y + r.h + 4. * d)
-    } else {
-        (r.x + 3. * d, r.y + 3. * d)
-    };
-    let body = place((w, h), Rect::new(x, y, width, height), &[toolbar]);
+    let body = info_position(screen, r, (width, height), hover, 4. * d, &[toolbar]);
     let (x, y) = (body.x + 12. * d, body.y);
     let aspect = Rect::new(x + pos_width + 8. * d, y + 6. * d, 24. * d, 24. * d);
     let (ex, ey) = if wrap {
@@ -653,7 +734,9 @@ fn info(
         }
         if let Some(r) = slider {
             let (x, y) = (r.x + 7. * d, r.y + 18. * d);
-            let progress = 86. * d * (style.radius - 1) as f32 / 255.;
+            let limit = board.radius_limit(region);
+            let radius = style.radius.min(limit);
+            let progress = 86. * d * (radius - 1) as f32 / (limit - 1).max(1) as f32;
             p.rounded(
                 Rect::new(x, y - 2. * d, 86. * d, 4. * d),
                 2. * d,
@@ -663,7 +746,7 @@ fn info(
                 p.rounded(Rect::new(x, y - 2. * d, progress, 4. * d), 2. * d, GREEN);
             }
             dot(p, (x + progress, y), 7. * d, Color::hex(0xe0e0e5));
-            let label = style.radius.to_string();
+            let label = radius.to_string();
             let width = p.measure(font, &label);
             p.text(
                 font,
@@ -697,7 +780,16 @@ fn lens_position((x, y): Point, (w, h): Point) -> Point {
 
 fn focus(board: &Board, view: View, pointer: Point) -> (u32, u32) {
     let (x, y) = view.pixel(pointer);
-    let (mut x, mut y) = (x.round() as u32, y.round() as u32);
+    // Sample the pixel used by automatic selection, including right before
+    // a shared edge. Manual handles still snap to the nearest crop edge.
+    let (mut x, mut y) = if board.selected.is_none()
+        && board.lookup != CaptureLookup::Manual
+        && matches!(board.drag, None | Some(Drag::Crop(_, _, false)))
+    {
+        (hit_pixel(x).max(0) as u32, hit_pixel(y).max(0) as u32)
+    } else {
+        (x.round() as u32, y.round() as u32)
+    };
     // The resize hit band is wider than the magnified patch. Keep the actual
     // edge under the crosshair, while the shell still dodges the pointer.
     if let Some(Drag::Resize(_, dx, dy, _)) = board.drag
@@ -898,6 +990,19 @@ mod tests {
     }
 
     #[test]
+    fn info_prefers_free_space_outside_the_target_on_its_own_monitor() {
+        let screen = Rect::new(800., 0., 800., 600.);
+        let target = Rect::new(800., 0., 400., 600.);
+        let info = info_position(screen, target, (300., 36.), false, 4., &[]);
+        assert_eq!(info.x, 1204.);
+        assert!(!overlaps(info, target));
+        let toolbar = Rect::new(800., 0., 400., 60.);
+        let inside = info_position(screen, screen, (300., 36.), false, 4., &[toolbar]);
+        assert!(!overlaps(inside, toolbar));
+        assert!(inside.x >= 800. && inside.right() <= 1600.);
+    }
+
+    #[test]
     fn info_controls_follow_the_bar_above_an_upward_toolbar() {
         let shot = Shot {
             x: 0,
@@ -986,7 +1091,8 @@ mod tests {
         );
         assert!(app.0.take_selection_style().is_none());
         app.0.finish(None);
-        assert_eq!(app.0.take_selection_style().unwrap().radius, 256);
+        assert_eq!(app.0.take_selection_style().unwrap().radius, 124);
+        assert_eq!(app.0.export_style(app.0.selected.unwrap()).radius, 185);
         assert!(app.0.take_selection_style().is_none());
         assert!(app.0.info_press(at(info.shadow.unwrap())));
         assert!(app.0.take_selection_style().unwrap().shadow);

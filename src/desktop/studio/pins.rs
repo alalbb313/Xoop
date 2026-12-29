@@ -7,7 +7,7 @@ mod tools;
 mod view;
 
 use super::{
-    Output, Request, bitmap,
+    Output, PinLayers, Request, bitmap,
     history::{self, Content},
     load_image, panel,
     reader::PinText,
@@ -58,13 +58,15 @@ enum Command {
     Opacity(u8),
     Crop(bool),
     Reset,
+    Destroy,
     Close,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Behavior {
     wheel: u8,
-    close_on_double: bool,
+    double_click: Command,
+    radius: u8,
     fit: bool,
     auto_ocr: bool,
     copy_ocr: bool,
@@ -81,7 +83,12 @@ impl From<&ToolsConfig> for Behavior {
     fn from(cfg: &ToolsConfig) -> Self {
         Self {
             wheel: cfg.pin_wheel_action.min(2),
-            close_on_double: cfg.pin_double_click != 0,
+            double_click: match cfg.pin_double_click {
+                1 => Command::Close,
+                2 => Command::Destroy,
+                _ => Command::Thumbnail,
+            },
+            radius: cfg.pin_border_radius.min(24),
             fit: cfg.pin_auto_fit,
             auto_ocr: cfg.pin_auto_ocr,
             copy_ocr: cfg.pin_copy_ocr,
@@ -100,8 +107,11 @@ struct View {
     #[cfg(target_os = "linux")]
     initial_pixels: Option<crate::layout::Rect>,
     opacity_by_wheel: bool,
+    opacity_remainder: i32,
+    discard_on_close: bool,
     text: ocr::Layer,
     original: Option<Frame>,
+    restore_frame: Option<Frame>,
     drag: Option<Drag>,
     click: Option<(Instant, Point)>,
     tip: Option<(Instant, String)>,
@@ -110,6 +120,8 @@ struct View {
     unlock_started: Option<Instant>,
     top: bool,
     border: bool,
+    baked: Option<view::BakedFrame>,
+    shadow: Option<view::Shadow>,
     opacity: u8,
 }
 impl Default for View {
@@ -124,8 +136,11 @@ impl Default for View {
             #[cfg(target_os = "linux")]
             initial_pixels: None,
             opacity_by_wheel: false,
+            opacity_remainder: 0,
+            discard_on_close: false,
             text: Default::default(),
             original: None,
+            restore_frame: None,
             drag: None,
             click: None,
             tip: None,
@@ -134,6 +149,8 @@ impl Default for View {
             unlock_started: None,
             top: true,
             border: true,
+            baked: None,
+            shadow: None,
             opacity: 100,
         }
     }
@@ -232,6 +249,12 @@ pub(super) struct Pins {
 }
 
 impl Pins {
+    pub(super) fn take_tool_color(&mut self) -> Option<u32> {
+        self.open
+            .iter_mut()
+            .find_map(|(_, pin)| pin.ink.take_tool_color())
+    }
+
     pub(super) fn configure(&mut self, cfg: &ToolsConfig) {
         let mut style = cfg.pin_toolbar;
         style.initial = cfg.toolbar.initial;
@@ -263,7 +286,7 @@ impl Pins {
     ) -> Result<()> {
         let (payload, source) = Payload::from_content(content);
         self.reserve(payload.bytes())?;
-        self.add(app, payload, None, source, anchor, None);
+        self.add(app, payload, None, source, anchor, (None, None));
         Ok(())
     }
     pub(super) fn image(
@@ -272,8 +295,16 @@ impl Pins {
         image: Bitmap,
         selection: Option<[i32; 4]>,
         text: Option<PinText>,
+        layers: Option<PinLayers>,
     ) {
-        self.add(app, Payload::Image(image), selection, None, None, text);
+        self.add(
+            app,
+            Payload::Image(image),
+            selection,
+            None,
+            None,
+            (text, layers),
+        );
     }
 
     fn add(
@@ -283,8 +314,18 @@ impl Pins {
         selection: Option<[i32; 4]>,
         source: Option<animation::Source>,
         anchor: Option<(i32, i32)>,
-        text: Option<PinText>,
+        (text, layers): (Option<PinText>, Option<PinLayers>),
     ) {
+        let baked = match &payload {
+            Payload::Image(image) if layers.is_none() && source.is_none() => {
+                view::BakedFrame::read(image)
+            }
+            _ => None,
+        };
+        let ink = match (&payload, layers) {
+            (Payload::Image(b), Some(layers)) => PinInk::from_layers(b, layers),
+            _ => PinInk::default(),
+        };
         let (size, position, _dpi) = placement(&payload, selection, anchor, self.behavior.fit);
         #[cfg(target_os = "linux")]
         let initial_pixels = position.map(|(x, y)| {
@@ -300,11 +341,12 @@ impl Pins {
             Pin {
                 payload,
                 motion: animation::Motion::new(source),
-                ink: Default::default(),
+                ink,
                 palette: Default::default(),
                 position,
                 size,
                 view: View {
+                    baked,
                     #[cfg(target_os = "linux")]
                     initial_pixels,
                     ..View::default()
@@ -347,7 +389,11 @@ impl Pins {
     pub(super) fn restore(&mut self, app: &mut AppControl<'_>) -> Result<()> {
         let pin = self.last.as_ref().context("没有可恢复的贴图")?;
         self.reserve(pin.bytes())?;
-        let pin = self.last.take().unwrap();
+        let mut pin = self.last.take().unwrap();
+        pin.view.restore_frame = pin.position.map(|origin| Frame {
+            origin,
+            size: pin.size,
+        });
         self.show(app, pin, None);
         Ok(())
     }
@@ -392,15 +438,22 @@ impl Pins {
     }
     fn sync_closed(&mut self, ids: &[Window]) {
         for (_, mut pin) in self.open.extract_if(.., |(id, _)| !ids.contains(id)) {
+            // Only a regular close enters the restore slot. A destroyed pin
+            // owns neither its original file nor a previous pin's history.
+            if pin.view.discard_on_close {
+                continue;
+            }
             pin.view.drag = None;
             pin.view.click = None;
             pin.view.tip = None;
             pin.view.text = Default::default();
+            pin.view.shadow = None;
             #[cfg(windows)]
             {
                 pin.view.wheel_mounted = false;
             }
             pin.view.opacity_by_wheel = false;
+            pin.view.opacity_remainder = 0;
             pin.view.unlock_started = None;
             pin.motion.suspend();
             pin.ink.finish(false);
@@ -459,6 +512,14 @@ impl Pins {
         pin.size = ui.window_size();
         if let Some(position) = ui.window_position() {
             pin.position = Some(position)
+        }
+        if let Some(saved) = pin.view.restore_frame.take() {
+            let screens = ui.monitors().iter().map(|m| m.work_area);
+            if let Some(large) = &mut pin.view.original {
+                *large = large.restored(screens.clone());
+            }
+            let target = saved.restored(screens);
+            pin.set_frame(ui, target);
         }
         #[cfg(target_os = "linux")]
         if let Some(pixels) = pin.view.initial_pixels.take() {
@@ -587,7 +648,7 @@ impl Pins {
 
 impl Pin {
     fn edit_input(&mut self, ui: &mut Ui<'_>) -> Option<Command> {
-        if (self.view.wheel.delta.is_some() && direct_zoom(ui)) || ui.input().pinch.is_some() {
+        if (self.view.wheel.delta.is_some() && wheel_modifier(ui)) || ui.input().pinch.is_some() {
             self.ink.interrupt();
             return self.pointer(ui);
         } else if let Payload::Image(image) = &self.payload {
@@ -728,8 +789,8 @@ impl Pin {
                 && let Some((then, prev)) = self.view.click.take()
                 && double_click(now.duration_since(then), prev, cursor)
             {
-                if self.view.behavior.close_on_double {
-                    return Some(Command::Close);
+                if self.view.behavior.double_click != Command::Thumbnail {
+                    return Some(self.view.behavior.double_click);
                 }
                 self.thumbnail(ui, pos);
                 return None;
@@ -753,26 +814,19 @@ impl Pin {
         } else if let Some(delta) = self.view.wheel.delta
             && self.view.original.is_none()
         {
-            let direct = direct_zoom(ui);
-            #[cfg(unix)]
-            let steps = delta as f32 / 120.;
-            if direct {
-                #[cfg(windows)]
-                let factor = 1.1_f32.powi(delta.signum() as i32);
-                #[cfg(unix)]
-                let factor = 1.1_f32.powf(steps);
-                self.zoom(ui, pos, factor, true);
-            } else if self.view.behavior.wheel == 2 {
-                self.view.adjust_opacity(delta);
+            let modified = wheel_modifier(ui);
+            if self.view.opacity_wheel(modified) {
+                self.view.adjust_opacity(delta, modified);
             } else {
-                let anchor = if self.view.behavior.wheel == 1 {
+                let anchor = if !modified && self.view.behavior.wheel == 1 {
                     frame.nearest_edge(pos)
                 } else {
                     pos
                 };
+                let steps = delta as f32 / 120.;
                 #[cfg(windows)]
-                let steps = delta as f32 / 120. * super::screen_scale(ui);
-                self.zoom(ui, anchor, 1.1_f32.powf(steps), false);
+                let steps = steps * super::screen_scale(ui);
+                self.zoom(ui, anchor, 1.1_f32.powf(steps), modified);
             }
         }
         None
@@ -798,7 +852,7 @@ impl Pin {
             Copy | CopyClose => {
                 match &self.payload {
                     Payload::Image(b) => {
-                        if self.ink.has_marks() {
+                        if self.ink.needs_export() {
                             let pixels = self.ink.pixels(b);
                             history::copy_image(
                                 ui,
@@ -818,7 +872,10 @@ impl Pin {
                     ui.close_window();
                 }
             }
-            Close => ui.close_window(),
+            Close | Destroy => {
+                self.view.discard_on_close = cmd == Destroy;
+                ui.close_window();
+            }
             Top => {
                 self.view.top = !self.view.top;
                 ui.set_always_on_top(self.view.top);
@@ -829,6 +886,7 @@ impl Pin {
             Opacity(percent) => {
                 self.view.opacity = percent;
                 self.view.opacity_by_wheel = false;
+                self.view.opacity_remainder = 0;
             }
             Play => self.motion.toggle(),
             Crop(crop) => {
@@ -860,10 +918,10 @@ impl Pin {
                 };
                 self.motion.stop();
                 self.view.text = Default::default();
-                self.payload = Payload::Image(transform(&self.ink.composite(b), cmd));
-                let style = self.ink.style();
-                self.ink = Default::default();
-                self.ink.configure(style);
+                let transformed = transform(&self.ink.content_bitmap(b), cmd);
+                self.ink.transformed(&transformed);
+                self.view.baked = view::BakedFrame::read(&transformed);
+                self.payload = Payload::Image(transformed);
                 if matches!(cmd, Rotate(_)) {
                     if let Some(frame) = &mut self.view.original {
                         *frame = frame.rotated();
@@ -903,16 +961,19 @@ impl Pin {
                         &Content::Files(vec![file.to_string_lossy().into_owned()]),
                     )?;
                 } else {
-                    let pixels = self.ink.pixels(b);
-                    return Ok(Some(match cmd {
-                        Import => {
-                            if self.view.original.is_some() {
-                                self.thumbnail(ui, (0., 0.));
-                            }
-                            Request::Edit(pixels)
+                    let request = if cmd == Import {
+                        let request = match self.ink.document() {
+                            Some((source, layers)) => Request::EditPin(source, layers),
+                            None => Request::Edit(self.ink.pixels(b)),
+                        };
+                        if self.view.original.is_some() {
+                            self.thumbnail(ui, (0., 0.));
                         }
-                        _ => Request::Output(Output::Save(pixels)),
-                    }));
+                        request
+                    } else {
+                        Request::Output(Output::Save(self.ink.pixels(b)))
+                    };
+                    return Ok(Some(request));
                 }
             }
             Focus => unreachable!("focus is coordinated across pins"),
@@ -960,7 +1021,7 @@ fn screen_cursor() -> Option<Point> {
 }
 
 #[cfg(windows)]
-fn direct_zoom(ui: &Ui<'_>) -> bool {
+fn wheel_modifier(ui: &Ui<'_>) -> bool {
     // An unfocused pin may receive the wheel without a modifier key event.
     ui.input().command || unsafe { GetKeyState(VK_CONTROL.into()) } < 0
 }
@@ -980,7 +1041,7 @@ fn screen_cursor() -> Option<Point> {
 }
 
 #[cfg(unix)]
-fn direct_zoom(ui: &Ui<'_>) -> bool {
+fn wheel_modifier(ui: &Ui<'_>) -> bool {
     if ui.input().command {
         return true;
     }
@@ -1138,8 +1199,18 @@ mod tests {
     fn default_behavior_and_auto_fit_respect_the_target_work_area() {
         let settings = Behavior::default();
         assert!(settings.fit);
-        assert!(!settings.auto_ocr && !settings.copy_ocr && !settings.close_on_double);
+        assert!(!settings.auto_ocr && !settings.copy_ocr);
+        assert_eq!(settings.double_click, Command::Thumbnail);
+        assert_eq!(settings.radius, 6);
         assert_eq!(settings.wheel, 0);
+        let cfg = ToolsConfig {
+            pin_double_click: 2,
+            pin_border_radius: 40,
+            ..Default::default()
+        };
+        let custom = Behavior::from(&cfg);
+        assert_eq!(custom.double_click, Command::Destroy);
+        assert_eq!(custom.radius, 24);
         let work = Some(crate::layout::Rect::new(-1920., 0., 1920., 1080.));
         assert_eq!(image_size((4000, 2000), 1.5, work), (1280., 640.));
         assert_eq!(image_size((2000, 4000), 1.5, work), (360., 720.));
@@ -1198,6 +1269,14 @@ mod tests {
             matches!(pins.last.as_ref().map(|p|&p.payload), Some(Payload::Note(Content::Text(s))) if s=="2")
         );
         assert!(pins.reserve(256 << 20).is_err());
+        // Closing the first pin with Destroy must not replace or clear the
+        // second pin that can still be restored at its last position.
+        pins.open[0].1.view.discard_on_close = true;
+        pins.sync_closed(&[]);
+        assert!(pins.open.is_empty());
+        let last = pins.last.unwrap();
+        assert_eq!(last.position, Some((25., 40.)));
+        assert!(matches!(last.payload, Payload::Note(Content::Text(s)) if s == "2"));
     }
 
     #[test]

@@ -26,6 +26,13 @@ impl Default for Tone {
 }
 
 impl Tone {
+    pub(super) fn initial(style: crate::desktop::ToolbarStyle) -> Self {
+        Self {
+            rgb: style.initial.color & 0xff_ffff,
+            percent: style.initial.color_opacity.clamp(MIN, MAX),
+        }
+    }
+
     pub(super) fn alpha(self) -> u8 {
         ((self.percent as u16 * 255 + 50) / 100) as u8
     }
@@ -207,7 +214,10 @@ impl Field {
 #[derive(Default)]
 pub(super) struct Picker {
     tools: [Tone; 11],
-    pub(super) marker_percent: Option<u8>,
+    initial: Option<Tone>,
+    linked: bool,
+    pending_rgb: Option<u32>,
+    marker_percent: Option<u8>,
     hsv: Hsv,
     pub(super) stroke: bool,
     drag: Option<Part>,
@@ -219,6 +229,48 @@ pub(super) struct Picker {
 }
 
 impl Picker {
+    // Open editors can survive a change in settings, including a reset.
+    // Don't overwrite the active tool on every live configuration refresh.
+    pub(super) fn configure(&mut self, style: crate::desktop::ToolbarStyle) {
+        let initial = Tone::initial(style);
+        let linked = style.initial.color_link;
+        if self.initial == Some(initial) && self.linked == linked {
+            return;
+        }
+        if self.pending_rgb.is_some() && linked {
+            return;
+        }
+        self.initial = Some(initial);
+        self.linked = linked;
+        self.pending_rgb = None;
+        self.tools.fill(initial);
+        // The marker has its own initial opacity, like the watermark.
+        self.marker_percent = Some(style.initial.info(12).1 as u8);
+    }
+
+    fn link_rgb(&mut self, rgb: u32) {
+        if !self.linked {
+            return;
+        }
+        for tool in &mut self.tools {
+            tool.rgb = rgb;
+        }
+        if let Some(initial) = &mut self.initial {
+            initial.rgb = rgb;
+        }
+        self.pending_rgb = Some(rgb);
+    }
+
+    pub(super) fn activate(&mut self, tool: Tool) {
+        // Re-selecting an older mark temporarily loads its own color. The
+        // next newly activated tool should still start on the linked RGB.
+        if self.linked
+            && let Some(initial) = self.initial
+        {
+            self.tools[tool.width_index()].rgb = initial.rgb;
+        }
+    }
+
     pub(super) fn remember(&mut self, mark: &Mark) {
         self.store(
             mark.tool,
@@ -249,6 +301,14 @@ impl Picker {
 }
 
 impl Board {
+    pub(in crate::desktop) fn take_tool_color(&mut self) -> Option<u32> {
+        // Scrubbing a color should not write the profile on every frame.
+        if self.colors.drag.is_some() {
+            return None;
+        }
+        self.colors.pending_rgb.take()
+    }
+
     pub(super) fn current_tone(&self) -> Tone {
         if let Some(tone) = self.group_tone() {
             return tone;
@@ -319,8 +379,14 @@ impl Board {
     }
 
     fn apply_tone(&mut self, tone: Tone) {
-        if self.picker_tone() == tone {
+        let previous = self.picker_tone();
+        if previous == tone {
             return;
+        }
+        // Selecting an existing mark, editing its alpha or changing the
+        // outline of text must never replace the initial fill color.
+        if !self.colors.stroke && previous.rgb != tone.rgb {
+            self.colors.link_rgb(tone.rgb);
         }
         if self.tool == Tool::Watermark {
             self.colors
@@ -619,6 +685,122 @@ mod tests {
             false,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn linking_updates_only_rgb_and_waits_for_the_end_of_a_drag() {
+        let mut cfg = crate::desktop::ToolsConfig::default();
+        cfg.toolbar.initial.color = 0x184478;
+        cfg.toolbar.initial.color_opacity = 46;
+        cfg.toolbar.initial.color_link = true;
+        cfg.toolbar.initial.set(12, 27);
+        let mut b = board();
+        b.configure_toolbar(&cfg);
+        b.configure_initial();
+        b.command(Tool::Pen);
+        assert_eq!(
+            b.current_tone(),
+            Tone {
+                rgb: 0x184478,
+                percent: 46
+            }
+        );
+        b.colors.drag = Some(Part::Hue);
+        b.apply_tone(Tone {
+            rgb: 0x445566,
+            percent: 75,
+        });
+        assert_eq!(b.take_tool_color(), None);
+        b.configure_toolbar(&cfg);
+        b.apply_tone(Tone {
+            rgb: 0x567890,
+            percent: 75,
+        });
+        b.close_picker();
+        cfg.toolbar.initial.color = b.take_tool_color().unwrap();
+        assert_eq!(cfg.toolbar.initial.color, 0x567890);
+        b.configure_toolbar(&cfg);
+        b.command(Tool::Text);
+        assert_eq!(
+            b.current_tone(),
+            Tone {
+                rgb: 0x567890,
+                percent: 46
+            }
+        );
+        b.toggle_stroke_picker();
+        b.choose_preset(2);
+        assert_eq!(b.take_tool_color(), None);
+        b.command(Tool::Marker);
+        assert_eq!(
+            b.current_tone(),
+            Tone {
+                rgb: 0x567890,
+                percent: 27
+            }
+        );
+        b.command(Tool::Watermark);
+        assert_eq!(
+            b.current_tone(),
+            Tone {
+                rgb: 0x567890,
+                percent: 10
+            }
+        );
+        let mut next = board();
+        next.configure_toolbar(&cfg);
+        next.configure_initial();
+        next.command(Tool::Pen);
+        assert_eq!(
+            next.current_tone(),
+            Tone {
+                rgb: 0x567890,
+                percent: 46
+            }
+        );
+    }
+
+    #[test]
+    fn unlinked_tools_keep_local_colors_and_export_initial_alpha() {
+        let mut b = board();
+        b.appearance.initial.color = 0x184478;
+        b.appearance.initial.color_opacity = 40;
+        b.configure_initial();
+        b.command(Tool::Pen);
+        let view = View::new((1280., 800.), b.full(), false, 0.);
+        let bar = Toolbar::new(&b, (1280., 800.));
+        b.begin(view, &bar, (200., 300.));
+        b.motion(view, (300., 300.));
+        b.finish(None);
+        assert_eq!(b.marks().next().unwrap().color, 0x184478);
+        assert_eq!(
+            b.render(Region {
+                x: 248,
+                y: 299,
+                w: 3,
+                h: 3
+            })[(1, 1)]
+                .0[3],
+            102
+        );
+        b.choose_preset(4);
+        assert_eq!(b.take_tool_color(), None);
+        b.command(Tool::Arrow);
+        assert_eq!(
+            b.current_tone(),
+            Tone {
+                rgb: 0x184478,
+                percent: 40
+            }
+        );
+        b.command(Tool::Pen);
+        assert_eq!(
+            b.current_tone(),
+            Tone {
+                rgb: PRESETS[4],
+                percent: 40
+            }
+        );
     }
 
     #[test]

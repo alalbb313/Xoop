@@ -322,6 +322,10 @@ pub(super) fn run(
     } else {
         settings::RAIL
     };
+    #[cfg(windows)]
+    let start_hidden = launch.starts_in_tray();
+    #[cfg(unix)]
+    let start_hidden = false;
     let options = Options::new("Xoop")
         .app_id(APP_ID)
         .size(width, 652)
@@ -331,8 +335,8 @@ pub(super) fn run(
         .transparent(cfg!(target_os = "macos"))
         // Hiding in ui() is too late. CPUI presents the first frame before
         // it applies that frame's hide request.
-        .visible(!cfg!(target_os = "windows") || launch != Launch::Login)
-        .focused(launch != Launch::Login);
+        .visible(!start_hidden)
+        .focused(!start_hidden && launch != Launch::Login);
     let options = options.fonts(crate::desktop::ocr_fonts());
     let owner = Rc::new(RefCell::new(Settings::new(cfg, launch == Launch::Demo)));
     let executor = Rc::new(LocalExecutor::new());
@@ -342,8 +346,10 @@ pub(super) fn run(
         // hook ready now. The executor still runs only on the CPUI thread.
         owner.borrow_mut().listen(jobs, &mut cx);
         #[cfg(windows)]
-        if launch == Launch::CheckUpdates {
-            cx.request_update_check();
+        match launch {
+            Launch::About => owner.borrow_mut().select_page(Page::About, &mut cx),
+            Launch::CheckUpdates => cx.request_update_check(),
+            _ => {}
         }
     }
     let client = Client {
@@ -488,9 +494,17 @@ impl cpui::App for Client {
                 platform::Tray::refresh_tasks(APP_ID);
             }
             #[cfg(target_os = "windows")]
-            if self.launch == Launch::Login {
+            if self.launch.starts_in_tray() {
                 match platform::Tray::login(app.waker()) {
-                    Ok(tray) => self.owner.borrow_mut().tray = Some(tray),
+                    Ok(tray) => {
+                        if self.launch == Launch::DesktopTools
+                            && let Err(error) = tray.show_tools()
+                        {
+                            eprintln!("无法打开桌面工具 • {error:#}");
+                            app.show_window(Id::MAIN);
+                        }
+                        self.owner.borrow_mut().tray = Some(tray);
+                    }
                     Err(error) => {
                         // Explorer may not be ready. Keep a way back into settings.
                         eprintln!("系统托盘不可用 • {error:#}");
@@ -521,16 +535,6 @@ impl cpui::App for Client {
                         return;
                     }
                     TrayEvent::CheckUpdates => self.cx.request_update_check(),
-                    TrayEvent::Desktop => {
-                        self.owner.borrow_mut().show_desktop_tools(&mut self.cx);
-                        focus_settings = true;
-                    }
-                    TrayEvent::Hotkeys | TrayEvent::Rack => {
-                        self.owner
-                            .borrow_mut()
-                            .open_capture_settings(event == TrayEvent::Rack, &mut self.cx);
-                        focus_settings = true;
-                    }
                     TrayEvent::Clipboard(target) => {
                         let mut s = self.owner.borrow_mut();
                         if !s.demo {
@@ -538,8 +542,8 @@ impl cpui::App for Client {
                             self.cx.notify();
                         }
                     }
-                    TrayEvent::Tool(action) => {
-                        self.owner.borrow_mut().tool_action(action, &mut self.cx);
+                    TrayEvent::Tool(tool) => {
+                        self.owner.borrow_mut().tray_tool(tool, &mut self.cx);
                     }
                     TrayEvent::Shortcut(action) => {
                         let mut s = self.owner.borrow_mut();
@@ -577,8 +581,8 @@ impl cpui::App for Client {
         if self.launch != Launch::Demo {
             let mut s = self.owner.borrow_mut();
             #[cfg(target_os = "macos")]
-            if let Some(action) = status::take_tool() {
-                s.tool_action(action, &mut self.cx);
+            if let Some(tool) = status::take_tool() {
+                s.tray_tool(tool, &mut self.cx);
             }
             // Read a committed change before update can close the capture board.
             let tool_style = s.desktop.take_tool_style().filter(|&(demo, style)| {
@@ -586,6 +590,14 @@ impl cpui::App for Client {
             });
             if let Some((demo, style)) = tool_style {
                 *s.cfg.tools.remembered_style_mut(demo) = style;
+            }
+            // Color following works independently of remembering shapes and sizes.
+            let tool_color = s.desktop.take_tool_color().filter(|&(kind, rgb)| {
+                let initial = s.cfg.tools.bar_style(kind).initial;
+                initial.color_link && initial.color != rgb
+            });
+            if let Some((kind, rgb)) = tool_color {
+                s.cfg.tools.bar_style_mut(kind).initial.color = rgb;
             }
             let config = s.cfg.tools;
             #[cfg(unix)]
@@ -609,7 +621,12 @@ impl cpui::App for Client {
             if let Some(pair) = pair {
                 s.cfg.tools.translation = Some(pair);
             }
-            if provider.is_some() || layout.is_some() || pair.is_some() || tool_style.is_some() {
+            if provider.is_some()
+                || layout.is_some()
+                || pair.is_some()
+                || tool_style.is_some()
+                || tool_color.is_some()
+            {
                 s.save(&mut self.cx);
             }
             if let Some(open) = s.desktop.settings_request() {

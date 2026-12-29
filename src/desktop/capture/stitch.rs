@@ -63,9 +63,9 @@ impl From<Page> for Patch {
     }
 }
 
-impl Patch {
-    pub(crate) fn apply(self, page: &mut Page) {
-        match self.pixels {
+impl Pixels {
+    fn apply(self, page: &mut Page) {
+        match self {
             Pixels::Full(image) => page.image = image,
             Pixels::Keep => (),
             Pixels::Tail { keep, suffix } => {
@@ -78,6 +78,12 @@ impl Patch {
                     RgbaImage::from_raw(width, height as u32, bytes).expect("validated whole rows");
             }
         }
+    }
+}
+
+impl Patch {
+    pub(crate) fn apply(self, page: &mut Page) {
+        self.pixels.apply(page);
         page.last = self.last;
         page.profile = self.profile;
         page.viewport = self.viewport;
@@ -104,6 +110,36 @@ impl Page {
 
     pub fn viewport(&self) -> u32 {
         self.viewport
+    }
+
+    // Offset moves the *frame*, not the page. Its displacement is exact
+    // even on blank areas and repeated patterns. Keep the original seam
+    // fingerprints intact until the frame returns to its starting position.
+    pub(crate) fn offset(
+        &mut self,
+        from: u32,
+        to: u32,
+        read: impl FnOnce(u32, u32) -> Result<RgbaImage>,
+    ) -> Result<()> {
+        let h = self.last.len() as u32;
+        let top = i64::from(self.viewport) + i64::from(to) - i64::from(from);
+        let above = (-top).max(0) as u32;
+        let below = (top + i64::from(h) - i64::from(self.image.height())).max(0) as u32;
+        let extra = above.max(below);
+        if extra > 0 {
+            // Read only rows that extend beyond the accumulated document.
+            // A quick swipe can move by more than a whole crop in one frame.
+            let y = if above > 0 { to } else { to + h - below };
+            let strip = read(y, extra)?;
+            ensure!(
+                strip.dimensions() == (self.image.width(), extra),
+                "长截图选区不一致或过小"
+            );
+            join(&self.image, &strip, extra, 0, above > 0)?.apply(self);
+        }
+        self.viewport = top.max(0) as u32;
+        self.added_top = above;
+        Ok(())
     }
     // The opening frame may still be settling. Keep the original selection
     // untouched until we know it overlaps the real aperture.
@@ -567,7 +603,7 @@ fn join(
     // Reserve room for at least one more viewport where possible. Keep the
     // same hard ceiling and retry with just this frame on a tight machine.
     let max_rows = crate::desktop::board::MAX_CAPTURE_HEIGHT as usize;
-    let limit = (max_rows * stride).min(64_000_000 * 4);
+    let limit = max_rows.saturating_mul(stride).min(64_000_000 * 4);
     let reserve = (size + (size / 3).max(next.as_raw().len())).min(limit);
     if prepend || bytes.try_reserve_exact(reserve).is_err() {
         bytes.try_reserve_exact(size)?;
@@ -576,7 +612,7 @@ fn join(
         bytes.extend_from_slice(&next.as_raw()[..(middle + shift) * stride]);
         bytes.extend_from_slice(&top.as_raw()[middle * stride..]);
     } else {
-        let prior = top.height() as usize - h as usize + middle + shift;
+        let prior = new_height as usize - h as usize + middle;
         bytes.extend_from_slice(&top.as_raw()[..prior * stride]);
         bytes.extend_from_slice(&next.as_raw()[middle * stride..]);
     }
@@ -589,6 +625,22 @@ fn join(
 mod tests {
     use super::*;
     use image::{Rgba, imageops::crop_imm};
+
+    #[test]
+    fn offset_can_jump_beyond_a_whole_crop_and_retrace_without_reading_again() {
+        let source = RgbaImage::from_fn(64, 500, |x, y| Rgba([x as u8, y as u8, 7, 255]));
+        let read = |y, h| Ok(crop_imm(&source, 0, y, 64, h).to_image());
+        let mut page = Page::new(read(150, 50).unwrap());
+        page.offset(150, 450, read).unwrap();
+        page.offset(450, 0, read).unwrap();
+        assert_eq!(page.added_top, 150);
+        page.offset(0, 150, |_, _| panic!("already captured"))
+            .unwrap();
+        assert_eq!(page.image, source);
+        assert_eq!(page.viewport(), 150);
+        assert!(page.patch(&read(150, 50).unwrap()).unwrap().is_none());
+    }
+
     fn stitch(top: &RgbaImage, next: &RgbaImage) -> Result<RgbaImage> {
         let count = next.height() as usize;
         ensure!(

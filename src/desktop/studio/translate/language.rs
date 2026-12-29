@@ -1,5 +1,5 @@
-//! Infer a writing system only when it distinguishes the languages. Keep
-//! explicit choices for languages sharing one script (e.g. French/English).
+//! Detect the writing system first. A small local classifier disambiguates
+//! Latin text without uploading it or loading a translation pack.
 use super::{LANGUAGES, Route, engine};
 use anyhow::{Result, ensure};
 
@@ -31,6 +31,54 @@ fn script_index(c: char) -> Option<usize> {
 }
 const SCRIPTS: [&str; 10] = ["en", "zh", "ja", "ko", "ru", "th", "he", "el", "ar", "hi"];
 
+fn latin(text: &str) -> &'static str {
+    use whichlang::Lang;
+    // A single short UI label is poor evidence for switching language
+    // packs. Keep common short greetings and ambiguous ASCII spellings.
+    let sample: String = text
+        .chars()
+        .take(2048)
+        .map(|c| {
+            if c.is_alphabetic() && script_index(c) != Some(0) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let lower = sample.trim().to_lowercase();
+    let first = lower
+        .split(|c: char| !c.is_alphabetic())
+        .find(|s| !s.is_empty())
+        .unwrap_or("");
+    match first {
+        "hola" | "gracias" | "buenos" | "buenas" => return "es",
+        "olá" | "obrigado" | "obrigada" | "ola" if first != "ola" || lower.contains("voce") => {
+            return "pt";
+        }
+        "bonjour" | "merci" | "bonsoir" => return "fr",
+        "guten" | "danke" | "hallo" | "vielen" => return "de",
+        "ciao" | "grazie" => return "it",
+        "hello" | "please" => return "en",
+        _ => {}
+    }
+    if lower.chars().filter(|c| c.is_alphabetic()).take(10).count() < 10 {
+        return "en";
+    }
+    match whichlang::detect_language(&sample) {
+        Lang::Deu => "de",
+        Lang::Spa => "es",
+        Lang::Fra => "fr",
+        Lang::Por => "pt",
+        Lang::Ita => "it",
+        Lang::Nld => "nl",
+        Lang::Swe => "sv",
+        Lang::Tur => "tr",
+        Lang::Vie => "vi",
+        _ => "en",
+    }
+}
+
 fn detect(text: &str) -> Option<&'static str> {
     let mut scores = [0usize; 10];
     for i in text
@@ -45,7 +93,11 @@ fn detect(text: &str) -> Option<&'static str> {
         scores[1] = 0;
     }
     let best = scores.iter().enumerate().max_by_key(|(_, n)| *n)?;
-    (*best.1 > 0).then_some(SCRIPTS[best.0])
+    match (best.0, *best.1) {
+        (_, 0) => None,
+        (0, _) => Some(latin(text)),
+        (i, _) => Some(SCRIPTS[i]),
+    }
 }
 
 fn code(index: usize) -> &'static str {
@@ -66,7 +118,7 @@ pub(super) fn initial(text: &str) -> Route {
     if detected == "en" {
         return Route(0, local);
     }
-    let from = if script(code(local)) == detected {
+    let from = if language_group(code(local)) == detected {
         local
     } else {
         LANGUAGES
@@ -76,12 +128,20 @@ pub(super) fn initial(text: &str) -> Route {
     };
     Route(
         from,
-        if ui == "en" || script(code(local)) == detected {
+        if ui == "en" || from == local {
             0
         } else {
             local
         },
     )
+}
+
+fn language_group(code: &str) -> &str {
+    if script(code) == "en" {
+        code
+    } else {
+        script(code)
+    }
 }
 
 pub(super) fn for_capture(text: &str, preferred: Option<(usize, usize)>) -> Route {
@@ -90,8 +150,8 @@ pub(super) fn for_capture(text: &str, preferred: Option<(usize, usize)>) -> Rout
     else {
         return initial(text);
     };
-    let source = script(code(from));
-    let target = script(code(to));
+    let source = language_group(code(from));
+    let target = language_group(code(to));
     // Ignore target-language labels around a foreign paragraph, but never
     // reverse the user's preferred target just because labels dominate.
     let mut candidates = String::new();
@@ -104,6 +164,7 @@ pub(super) fn for_capture(text: &str, preferred: Option<(usize, usize)>) -> Rout
     if let Some(s) = detect(&candidates)
         && s != source
         && s != target
+        && !(s == "en" && script(source) == "en")
         && let Some(i) = LANGUAGES.iter().position(|l| l.code == s)
     {
         return Route(i, to);
@@ -124,7 +185,12 @@ fn keep(route: Route, row: &str) -> bool {
         return true;
     }
     let Some(s) = detect(text) else { return true };
-    let (a, b) = (script(code(route.0)), script(code(route.1)));
+    let (a, b) = (language_group(code(route.0)), language_group(code(route.1)));
+    if script(a) == "en" && script(b) == "en" {
+        // Do not drop a short source label just because both languages use
+        // Latin letters. The explicitly selected pair has priority.
+        return false;
+    }
     if a == b || b != s {
         return false;
     }
@@ -133,7 +199,7 @@ fn keep(route: Route, row: &str) -> bool {
         return !text
             .chars()
             .filter_map(script_index)
-            .any(|i| SCRIPTS[i] == a);
+            .any(|i| SCRIPTS[i] == script(a));
     }
     true
 }
@@ -284,6 +350,20 @@ pub(super) fn translate_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn english_target_stays_english_for_latin_source_languages() {
+        for (text, from) in [
+            ("Guten Morgen, wie geht es Ihnen?", 8),
+            ("Hola, como estas?", 7),
+            ("Bonjour le monde", 6),
+            ("Ola, como vai voce?", 9),
+        ] {
+            let route = for_capture(text, Some((1, 0)));
+            assert_eq!(route, Route(from, 0));
+            assert!(!keep(route, text));
+        }
+        assert_eq!(detect("Please select an option:"), Some("en"));
+    }
     #[test]
     fn short_labels_do_not_reverse_the_main_language() {
         assert_eq!(detect("请 Open the File menu to get started."), Some("en"));

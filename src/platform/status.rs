@@ -1,5 +1,39 @@
-//! Monochrome macOS menu bar and Windows/Linux tray artwork.
+//! Shared menu commands and artwork for the macOS menu bar and Windows/Linux tray.
+use crate::{
+    desktop::{ACTIONS, Action},
+    i18n::tr,
+};
 use image::{ImageFormat, ImageResult, Rgba, RgbaImage, imageops};
+
+pub(crate) fn version_label() -> String {
+    format!("{} {}", tr("版本"), env!("CARGO_PKG_VERSION"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrayTool {
+    Action(Action),
+    ToggleNetwork,
+}
+
+// Keep native command IDs stable when individual capture tools are disabled.
+// The network window is independent of the capture master switch.
+pub(crate) fn tray_tools(mask: u32) -> impl Iterator<Item = (usize, TrayTool, &'static str)> {
+    ACTIONS
+        .iter()
+        .enumerate()
+        .filter(move |(i, _)| mask & (1 << i) != 0)
+        .map(|(i, &(action, label))| (i, TrayTool::Action(action), label))
+        .chain(std::iter::once((
+            ACTIONS.len(),
+            TrayTool::ToggleNetwork,
+            "显示或隐藏网络窗口",
+        )))
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn tray_tool(id: usize) -> Option<TrayTool> {
+    tray_tools(u32::MAX).find_map(|(i, tool, _)| (i == id).then_some(tool))
+}
 
 // Loop ships 2x and 3x templates only. At 1x, downsampling spreads each
 // one-pixel ring across two translucent pixels. Snap both rims to pixel
@@ -54,6 +88,19 @@ pub fn status_png(size: u32, shade: u8) -> ImageResult<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_command_is_always_last_and_independent_of_capture() {
+        let network = (ACTIONS.len(), TrayTool::ToggleNetwork, "显示或隐藏网络窗口");
+        assert_eq!(tray_tools(0).collect::<Vec<_>>(), [network]);
+        for mask in [1, 0xaaaa, u32::MAX] {
+            assert_eq!(tray_tools(mask).last(), Some(network));
+            for (id, command, _) in tray_tools(mask) {
+                assert_eq!(tray_tool(id), Some(command));
+            }
+        }
+        assert_eq!(tray_tool(ACTIONS.len() + 1), None);
+    }
 
     #[test]
     fn both_tray_themes_preserve_the_menu_bar_mask() {

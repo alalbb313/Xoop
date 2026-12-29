@@ -15,6 +15,7 @@ pub(in crate::desktop) struct Quality {
     pub(in crate::desktop) fps: u32,
     pub(super) codec: Option<Codec>,
     pub(super) hardware: bool,
+    pub(super) threads: u8,
     bitrate_preset: u8,
 }
 
@@ -26,6 +27,7 @@ impl Quality {
             fps: [24, 30, 60, 15, 10, 5][rate.min(5) as usize],
             codec: None,
             hardware: true,
+            threads: 0,
             bitrate_preset: 1,
         }
     }
@@ -37,6 +39,7 @@ impl Quality {
                 _ => Some(Codec::Hevc),
             },
             hardware: cfg.video_hardware,
+            threads: cfg.encoder_threads(),
             bitrate_preset: cfg.video_bitrate.min(2),
             ..Self::video(cfg.video_quality, cfg.video_fps)
         }
@@ -49,6 +52,7 @@ impl Quality {
             fps: [10, 15, 24][rate.min(2) as usize],
             codec: None,
             hardware: false,
+            threads: 0,
             bitrate_preset: 1,
         }
     }
@@ -138,7 +142,8 @@ mod tests {
         let mut cfg: crate::desktop::ToolsConfig = serde_json::from_str("{}").unwrap();
         let defaults = Quality::configured(&cfg);
         assert!(defaults.hardware && defaults.codec.is_none() && cfg.video_exclude_toolbar);
-        assert!(!cfg.video_through && !cfg.video_peek && !cfg.video_mic_disabled);
+        assert!(!cfg.video_through && !cfg.video_mic_disabled);
+        assert_eq!(defaults.threads, 0);
         assert_eq!(defaults.bitrate(1920, 1080), 7_962_000);
         cfg.video_hardware = false;
         cfg.video_encoder = 2;
@@ -148,6 +153,17 @@ mod tests {
             assert_eq!(q.codec, Some(Codec::Hevc));
             assert!(!q.hardware);
             assert_eq!(q.bitrate(1920, 1080), expected);
+        }
+    }
+
+    #[test]
+    fn software_workers_are_frozen_at_start_and_out_of_range_means_automatic() {
+        let mut cfg = crate::desktop::ToolsConfig::default();
+        for n in [0, 1, 2, 4, 6, 17, 64, 65, 255] {
+            cfg.video_threads = n;
+            let active = Quality::configured(&cfg);
+            cfg.video_threads = 0;
+            assert_eq!(active.threads, if n > 64 { 0 } else { n });
         }
     }
 

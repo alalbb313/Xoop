@@ -293,7 +293,7 @@ fn center() -> Div {
 }
 
 impl Settings {
-    fn select_page(&mut self, page: Page, cx: &mut Cx) {
+    pub(super) fn select_page(&mut self, page: Page, cx: &mut Cx) {
         self.page = page;
         if page == Advanced {
             self.refresh_permission(cx);

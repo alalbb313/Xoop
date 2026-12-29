@@ -11,7 +11,7 @@
 
 Posicione o ponteiro sobre uma janela e mantenha a tecla de ativação pressionada. Aponte para um layout no anel e solte a tecla para encaixar a janela.
 
-| Plataforma | Download · [v0.0.14](https://github.com/alalbb313/Xoop/releases/latest) | Tecla de ativação padrão |
+| Plataforma | Download · [v0.0.15](https://github.com/alalbb313/Xoop/releases/latest) | Tecla de ativação padrão |
 | --- | --- | --- |
 | **macOS 13+** | DMG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.dmg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.dmg)<br>PKG　[Apple Silicon](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-arm64.pkg) · [Intel](https://github.com/alalbb313/Xoop/releases/latest/download/Xoop-macos-x86_64.pkg) | <kbd>Shift da esquerda</kbd> + <kbd>⌘ da esquerda</kbd> |
 | **Windows** | Instalador　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-setup.exe) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-setup.exe) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-setup.exe)<br>Portátil ZIP　[x64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86_64-portable.zip) · [ARM64](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-arm64-portable.zip) · [x86](https://github.com/alalbb313/Xoop/releases/latest/download/xoop-windows-x86-portable.zip) | <kbd>Shift da esquerda</kbd> + <kbd>Win da esquerda</kbd> |

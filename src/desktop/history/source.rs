@@ -157,6 +157,7 @@ use super::{CF_HDROP, Item, Source};
 use std::sync::{Arc, OnceLock, Weak, mpsc};
 
 pub(super) type FileImage = OnceLock<Option<Bitmap>>;
+const PREVIEW_QUEUE: usize = 32;
 
 struct Request {
     image: Weak<FileImage>,
@@ -233,8 +234,8 @@ fn artwork(req: &Request) -> Option<Bitmap> {
 }
 
 impl Artwork {
-    fn new() -> Option<Self> {
-        let (worker, requests) = mpsc::sync_channel::<Request>(super::MAX_ITEMS);
+    fn new(waker: cpui::Waker) -> Option<Self> {
+        let (worker, requests) = mpsc::sync_channel::<Request>(PREVIEW_QUEUE);
         std::thread::Builder::new()
             .name("Xoop file previews".into())
             .spawn(move || {
@@ -248,7 +249,12 @@ impl Artwork {
                 }
                 for request in requests {
                     if let Some(slot) = request.image.upgrade() {
-                        let _ = slot.set(artwork(&request));
+                        let bitmap = artwork(&request);
+                        let repaint = bitmap.is_some();
+                        let _ = slot.set(bitmap);
+                        if repaint {
+                            waker.wake();
+                        }
                     }
                 }
                 #[cfg(windows)]
@@ -262,19 +268,31 @@ impl Artwork {
             visible: vec![],
         })
     }
-}
 
-pub(super) fn file_artwork(ui: &mut cpui::Ui<'_>, items: &mut VecDeque<Item>) {
-    if !items.iter().any(|i| i.format == CF_HDROP) {
-        return;
-    }
-    ui.local_mut("xoop-file-images", Artwork::new, |state| {
-        let Some(cache) = state else {
-            return;
-        };
-        cache.visible.retain(|icon| Arc::weak_count(icon) > 0);
-        for item in items.iter_mut().filter(|i| i.format == CF_HDROP) {
-            if item.file_art.strong_count() != 0 {
+    // Each popup owns only its viewport plus overscan. Upgrade before
+    // replacing the old set so overlapping rows and open popups share work.
+    fn refresh(&mut self, items: &mut VecDeque<Item>, rows: &[usize]) -> bool {
+        if rows.len() == self.visible.len()
+            && self
+                .visible
+                .iter()
+                .zip(rows)
+                .all(|(slot, &i)| Arc::as_ptr(slot) == items[i].file_art.as_ptr())
+        {
+            return false;
+        }
+        let mut next = Vec::with_capacity(rows.len());
+        let mut retry = false;
+        for &i in rows {
+            let item = &mut items[i];
+            if item.format != CF_HDROP {
+                continue;
+            }
+            if let Some(image) = item.file_art.upgrade() {
+                next.push(image);
+                continue;
+            }
+            if retry {
                 continue;
             }
             let image = Arc::new(FileImage::new());
@@ -283,16 +301,90 @@ pub(super) fn file_artwork(ui: &mut cpui::Ui<'_>, items: &mut VecDeque<Item>) {
                 paths: item.data.clone(),
                 recording: item.source == Source::Recording,
             };
-            if cache.worker.try_send(request).is_ok() {
-                item.file_art = Arc::downgrade(&image);
-                cache.visible.push(image);
+            match self.worker.try_send(request) {
+                Ok(()) => {
+                    item.file_art = Arc::downgrade(&image);
+                    next.push(image);
+                }
+                Err(mpsc::TrySendError::Full(_)) => retry = true,
+                Err(mpsc::TrySendError::Disconnected(_)) => {}
             }
         }
+        self.visible = next;
+        retry
+    }
+}
+
+pub(super) fn file_artwork(ui: &mut cpui::Ui<'_>, items: &mut VecDeque<Item>, rows: &[usize]) {
+    let waker = ui.waker();
+    let retry = ui.local_mut("xoop-file-images", Option::<Artwork>::default, |state| {
+        if state.is_none() && !rows.is_empty() {
+            *state = Artwork::new(waker);
+        }
+        state
+            .as_mut()
+            .is_some_and(|cache| cache.refresh(items, rows))
     });
+    if retry {
+        ui.request_repaint_after(std::time::Duration::from_millis(80));
+    }
 }
 
 pub(super) fn file_image(item: &Item) -> Option<Bitmap> {
     item.file_art.upgrade()?.get()?.clone()
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use crate::desktop::history::Content;
+
+    fn files(count: u32) -> VecDeque<Item> {
+        (0..count)
+            .map(|id| Item::from_content(id, &Content::Files(vec![format!("file-{id}")])))
+            .collect()
+    }
+
+    #[test]
+    fn filtered_popups_share_previews_and_release_scrolled_rows() {
+        let mut items = files(200);
+        let (worker, queue) = mpsc::sync_channel(PREVIEW_QUEUE);
+        let mut panel = Artwork {
+            worker: worker.clone(),
+            visible: vec![],
+        };
+        let mut envelope = Artwork {
+            worker,
+            visible: vec![],
+        };
+        assert!(!panel.refresh(&mut items, &[199, 25]));
+        assert!(!envelope.refresh(&mut items, &[199]));
+        assert_eq!(queue.try_iter().count(), 2);
+        assert!(!panel.refresh(&mut items, &[42]));
+        assert!(items[25].file_art.upgrade().is_none());
+        assert!(items[199].file_art.upgrade().is_some());
+        assert!(!envelope.refresh(&mut items, &[]));
+        assert!(items[199].file_art.upgrade().is_none());
+        assert!(items[42].file_art.upgrade().is_some());
+    }
+
+    #[test]
+    fn backpressure_retries_missing_previews_without_dropping_existing_rows() {
+        let mut items = files(3);
+        let (worker, queue) = mpsc::sync_channel(1);
+        let mut panel = Artwork {
+            worker,
+            visible: vec![],
+        };
+        assert!(!panel.refresh(&mut items, &[2]));
+        assert!(panel.refresh(&mut items, &[1, 2]));
+        assert!(items[1].file_art.upgrade().is_none());
+        let original = queue.try_recv().unwrap().image;
+        assert!(original.upgrade().is_some());
+        assert!(!panel.refresh(&mut items, &[1, 2]));
+        assert!(original.ptr_eq(&items[2].file_art));
+        assert_eq!(queue.try_iter().count(), 1);
+    }
 }
 
 #[cfg(all(windows, test))]

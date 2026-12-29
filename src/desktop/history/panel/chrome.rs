@@ -37,11 +37,11 @@ pub(super) fn tone(ui: &Ui<'_>, light: u32, dark: u32) -> Color {
 }
 
 pub(super) fn tag(ui: &Ui<'_>) -> Color {
-    tone(ui, 0xe9e7e7, 0x333333)
+    tone(ui, 0xe7e4e4, 0x333333)
 }
 
 pub(super) fn chip_hover(ui: &Ui<'_>) -> Color {
-    tone(ui, 0xedecec, 0x2e2e2e)
+    tone(ui, 0xd4d4d4, 0x525252)
 }
 
 // Ordinary toolbar symbols use the same outlines as the capture editor.
@@ -55,7 +55,7 @@ pub(super) fn button(
     pinned: bool,
 ) -> bool {
     let t = ui.theme();
-    let hover = tone(ui, 0xe5e5e5, 0x4a4a4a);
+    let hover = tone(ui, 0xe5e5e5, 0x404040);
     let (radius, size, base, hot) = match side as i32 {
         32 => (
             8.,
@@ -63,7 +63,7 @@ pub(super) fn button(
             if ink.is_some() {
                 hover
             } else {
-                tone(ui, 0xf5f4f4, 0x3a3a3a)
+                tone(ui, 0xf5f5f5, 0x171717)
             },
             hover,
         ),
@@ -160,7 +160,7 @@ pub(super) fn title(ui: &mut Ui<'_>, nav: &Navigation, history: &mut History, bu
 
 fn chip(ui: &mut Ui<'_>, slot: &categories::catalog::Slot, width: f32, selected: bool) -> bool {
     let t = ui.theme();
-    let on = tone(ui, 0xe5e5e5, 0x424242);
+    let on = tone(ui, 0xe5e5e5, 0x404040);
     let hot = chip_hover(ui);
     let (_, chip) = ui
         .row()
@@ -301,7 +301,7 @@ pub(super) fn search(
                     });
                 None
             } else {
-                let bg = tone(ui, 0xf5f4f4, 0x1a1a1a);
+                let bg = tone(ui, 0xf5f5f5, 0x171717);
                 Some(
                     ui.row()
                         .size(width, 32)

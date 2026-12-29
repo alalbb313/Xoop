@@ -32,7 +32,7 @@ pub(crate) const HOTKEYS: [(Action, &str); 19] = [
     (Action::TogglePins, "toggle_pins"),
 ];
 
-// Session bindings belong to a demo canvas or a selected recording. Keep their
+// Session bindings belong to a canvas, recording or long capture. Keep their
 // config IDs independent of the global hotkey table and of translated labels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
@@ -45,6 +45,7 @@ pub(crate) enum DemoKey {
     Gif,
     Mic,
     Snapshot,
+    ScrollOffset,
 }
 pub(super) type SessionBindings = [Option<Binding>; DemoKey::ALL.len()];
 impl DemoKey {
@@ -56,7 +57,7 @@ impl DemoKey {
         }
     }
 
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Through,
         Self::Toolbar,
         Self::Record,
@@ -65,6 +66,7 @@ impl DemoKey {
         Self::Gif,
         Self::Mic,
         Self::Snapshot,
+        Self::ScrollOffset,
     ];
 
     pub fn id(self) -> &'static str {
@@ -77,6 +79,7 @@ impl DemoKey {
             Self::Gif => "cmd_toggle_gif",
             Self::Mic => "cmd_toggle_mic",
             Self::Snapshot => "cmd_demo_snapshot",
+            Self::ScrollOffset => "cmd_scroll_offset",
         }
     }
 
@@ -90,6 +93,7 @@ impl DemoKey {
             Self::Gif => "录制动图",
             Self::Mic => "录制麦克风",
             Self::Snapshot => "创建快照",
+            Self::ScrollOffset => "选区偏移",
         }
     }
 
@@ -98,6 +102,7 @@ impl DemoKey {
             Self::Through => Binding::session(0, VK_OEM_3),
             Self::Toolbar => Binding::session(0, VK_F1),
             Self::Record => Binding::session(0, VK_F2),
+            Self::Magnifier => Binding::session(MOD_CONTROL, 0),
             _ => None,
         }
     }
@@ -135,7 +140,9 @@ impl Binding {
     }
 
     pub fn session(mods: u32, vk: u16) -> Option<Self> {
-        if mods == 0 && vk == VK_OEM_3 {
+        if (mods == 0 && vk == VK_OEM_3)
+            || (vk == 0 && matches!(mods, MOD_CONTROL | MOD_SHIFT | MOD_ALT))
+        {
             Some(Self { mods, vk })
         } else {
             Self::new(mods, vk)
@@ -182,6 +189,21 @@ impl Binding {
 
 impl fmt::Display for Binding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.vk == 0 {
+            let name = match self.mods {
+                MOD_CONTROL => "Ctrl",
+                MOD_ALT => {
+                    if cfg!(target_os = "macos") {
+                        "Option"
+                    } else {
+                        "Alt"
+                    }
+                }
+                MOD_SHIFT => "Shift",
+                _ => return Err(fmt::Error),
+            };
+            return write!(f, "{name} ×2");
+        }
         for (bit, prefix) in [
             (MOD_WIN, "Win+"),
             (MOD_CONTROL, "Ctrl+"),

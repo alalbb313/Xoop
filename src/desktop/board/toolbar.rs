@@ -169,6 +169,7 @@ pub(super) fn glyph(tool: Tool) -> Option<char> {
         Translate => '\u{e631}',
         Long => '\u{e608}',
         Scroll => '\u{e678}',
+        ScrollOffset => return None,
         ScrollEdit => '\u{e61a}',
         Video(_) => return None,
         Save => '\u{e635}',
@@ -220,7 +221,22 @@ impl OutlineBuilder for Outline {
 }
 
 pub(super) fn icon(p: &mut Painter<'_>, tool: Tool, at: Point, size: f32, color: Color) {
-    if let Some(code) = glyph(tool) {
+    if tool == Tool::ScrollOffset {
+        // Vertical travel through the selected band. Keep the thin lines
+        // in vector coordinates even on fractional display scales.
+        let k = size / 24.;
+        let pt = |x: f32, y: f32| (at.0 + x * k, at.1 + y * k);
+        let mut line = |a, b| p.line(a, b, 1.65 * k, color);
+        line(pt(0., -10.), pt(0., 10.));
+        for sign in [-1., 1.] {
+            line(pt(-4., 6. * sign), pt(0., 10. * sign));
+            line(pt(4., 6. * sign), pt(0., 10. * sign));
+            line(pt(10. * sign, -3.), pt(10. * sign, 3.));
+            for y in [-3., 3.] {
+                line(pt(10. * sign, y), pt(4. * sign, y));
+            }
+        }
+    } else if let Some(code) = glyph(tool) {
         symbol(p, code, at, size, color);
         if tool == Tool::Blur {
             symbol(p, '\u{e627}', at, size, color.alpha(0.25));
@@ -477,7 +493,7 @@ impl Toolbar {
             }
             &custom[..count]
         } else if board.primary == Long {
-            &[Scroll, ScrollEdit, Pin, Save, Cancel, Copy]
+            &[Scroll, ScrollOffset, ScrollEdit, Pin, Save, Cancel, Copy]
         } else if board.primary == Record {
             let mut count = 0;
             board.appearance.video_slots(|id, split| {
@@ -515,6 +531,7 @@ impl Toolbar {
                 0.
             };
             let gap = if (board.demo && tool == Box)
+                || tool == ScrollEdit
                 || ((pin || board.primary == Record) && video_break[i])
             {
                 SPLIT * scale
@@ -1571,6 +1588,7 @@ impl Toolbar {
                 Tool::Ocr => reading && board.language_widths.is_none(),
                 Tool::Translate => reading && board.language_widths.is_some(),
                 Tool::Scroll => board.scrolling(),
+                Tool::ScrollOffset => board.offsetting(),
                 Tool::Video(c) => board.media.video_icon(c).2,
                 Tool::Through => board.dock.through,
                 Tool::Whiteboard => board.whiteboard_active() || board.backdrop.open,
@@ -1754,6 +1772,9 @@ impl Toolbar {
                 None
             } else if board.pin.is_some() && tool == Tool::Copy {
                 Some("Enter".into())
+            } else if tool == Tool::ScrollOffset {
+                board.dock.shortcuts[crate::desktop::DemoKey::ScrollOffset as usize]
+                    .map(|key| key.platform_label())
             } else if tool == Tool::Scroll
                 || (tool == Tool::Video(media::Control::Play) && hint.is_none())
             {
@@ -2301,7 +2322,7 @@ mod tests {
         let mut b = board();
         b.select(b.full());
         b.enter_capture_mode(Tool::Long);
-        for (size, width) in [(0, 298.), (1, 296.), (2, 294.)] {
+        for (size, width) in [(0, 357.), (1, 355.), (2, 353.)] {
             b.appearance.size = size;
             let bar = Toolbar::new(&b, (1200., 800.));
             assert_eq!(bar.panel.w, width);

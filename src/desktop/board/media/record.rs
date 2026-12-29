@@ -37,6 +37,49 @@ enum Message {
 struct Sample {
     background: Option<RgbaImage>,
     captured_at: Instant,
+    hardware: bool,
+}
+
+fn show_save_progress(
+    elapsed: Duration,
+    hardware: bool,
+    animation: Option<crate::desktop::AnimationFormat>,
+) -> bool {
+    let minutes = match animation {
+        // GIF is streamed during recording. Only the last frame needs flushing.
+        Some(crate::desktop::AnimationFormat::Gif) => return false,
+        Some(_) => 3,
+        None if hardware => 20,
+        None => 5,
+    };
+    elapsed.as_secs() >= minutes * 60
+}
+
+#[test]
+fn export_notice_depends_on_active_time_and_actual_encoder() {
+    use crate::desktop::AnimationFormat::*;
+    for (animation, hardware, seconds) in [
+        (None, true, 1200),
+        (None, false, 300),
+        (Some(Webp), false, 180),
+        (Some(Apng), false, 180),
+    ] {
+        assert!(!show_save_progress(
+            Duration::from_secs(seconds - 1),
+            hardware,
+            animation
+        ));
+        assert!(show_save_progress(
+            Duration::from_secs(seconds),
+            hardware,
+            animation
+        ));
+    }
+    assert!(!show_save_progress(
+        Duration::from_secs(600),
+        false,
+        Some(Gif)
+    ));
 }
 
 // Keep the phase of the original sampling clock when CPUI wakes late.
@@ -96,6 +139,7 @@ fn recording_and_pause_allow_the_ring_until_a_modal_or_edit_takes_input() {
         ready: mpsc::channel().1,
         worker: thread::spawn(|| anyhow::bail!("no encoder in input test")),
         start: Some(now),
+        hardware: false,
         #[cfg(unix)]
         first_frame: false,
         elapsed: Duration::ZERO,
@@ -142,6 +186,7 @@ pub(super) struct Recording {
     ready: Receiver<Sample>,
     worker: JoinHandle<Result<Movie>>,
     start: Option<Instant>,
+    hardware: bool,
     #[cfg(unix)]
     first_frame: bool,
     elapsed: Duration,
@@ -223,6 +268,7 @@ impl Recording {
             ready,
             worker,
             start: Some(now),
+            hardware: false,
             #[cfg(unix)]
             first_frame: !gif,
             elapsed: Duration::ZERO,
@@ -316,6 +362,7 @@ fn encode(
                 let sample = Sample {
                     background: bg,
                     captured_at: Instant::now(),
+                    hardware: mp4.as_ref().is_some_and(|encoder| encoder.hardware),
                 };
                 if send.send(sample).is_err() {
                     anyhow::bail!("操作失败");
@@ -505,7 +552,7 @@ impl Board {
     }
 
     pub(super) fn record_action(&mut self, ui: &mut Ui<'_>, action: Button) -> Result<()> {
-        if self.media.closing.is_some() {
+        if self.media.finalizing() {
             return Ok(());
         }
         self.media.hud.dismiss(ui);
@@ -534,7 +581,12 @@ impl Board {
                 self.begin_recording(ui)?;
             }
         } else if let Some(rec) = self.media.rec.take() {
-            let _ = rec.submit.send(Message::End(rec.elapsed()));
+            let elapsed = rec.elapsed();
+            let _ = rec.submit.send(Message::End(elapsed));
+            let animation = self.media.gif.then_some(self.media.gif_format);
+            self.media.saving_since = (action != Button::Discard
+                && show_save_progress(elapsed, rec.hardware, animation))
+            .then(Instant::now);
             self.media.apply_start_options();
             self.restore_recording_input();
             self.media.closing = Some(Closing {
@@ -547,11 +599,31 @@ impl Board {
         }
         Ok(())
     }
-    pub(super) fn publish_recording(&mut self, movie: Movie, path: Option<PathBuf>) -> Result<()> {
-        let Some(mut target) = path else {
+    pub(super) fn publish_recording(
+        &mut self,
+        movie: Movie,
+        path: Option<PathBuf>,
+        wake: cpui::Waker,
+    ) -> Result<()> {
+        let Some(target) = path else {
+            self.media.saving_since = None;
             self.media.exit = self.primary == Tool::Record;
             return Ok(());
         };
+        // A large movie can take seconds to copy across volumes. Keep the UI
+        // and progress indicator live until the atomic publication succeeds.
+        self.media.writing = Some(
+            thread::Builder::new()
+                .name("Xoop recording export".into())
+                .spawn(move || {
+                    let result = Self::write_recording(movie, target);
+                    wake.wake();
+                    result
+                })?,
+        );
+        Ok(())
+    }
+    fn write_recording(movie: Movie, mut target: PathBuf) -> Result<PathBuf> {
         let exact = target
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case(movie.ext));
@@ -567,9 +639,7 @@ impl Board {
         } else {
             dest.persist_noclobber(&target)?;
         }
-        self.media.exit = self.primary == Tool::Record;
-        self.media.published = Some(target);
-        Ok(())
+        Ok(target)
     }
     fn finish_recording(&mut self, ui: &mut Ui<'_>, closing: Closing) -> Result<()> {
         let result = closing
@@ -633,6 +703,23 @@ impl Board {
         } else {
             self.media.hud.dismiss(ui);
         }
+        if let Some(writer) = &self.media.writing {
+            if !writer.is_finished() {
+                ui.request_repaint_after(Duration::from_millis(32));
+                return;
+            }
+            match self.media.writing.take().unwrap().join() {
+                Ok(Ok(path)) => {
+                    self.media.published = Some(path);
+                    self.media.exit = self.primary == Tool::Record;
+                }
+                _ => {
+                    self.media.saving_since = None;
+                    self.copy_error = Some(tr("操作失败").into());
+                }
+            }
+            ui.waker().wake();
+        }
         if let Some(closing) = &self.media.closing {
             if !closing.worker.is_finished() {
                 ui.request_repaint_after(Duration::from_millis(32));
@@ -640,8 +727,10 @@ impl Board {
             }
             let closing = self.media.closing.take().unwrap();
             if let Err(e) = self.finish_recording(ui, closing) {
+                self.media.saving_since = None;
                 self.copy_error = Some(tr(&e.to_string()).to_owned());
             }
+            ui.waker().wake();
         }
         let Some(mut rec) = self.media.rec.take() else {
             return;
@@ -665,8 +754,10 @@ impl Board {
                 Ok(Sample {
                     background,
                     captured_at,
+                    hardware,
                 }) => {
                     rec.awaiting = false;
+                    rec.hardware = hardware;
                     // X11 samples the composited root, while snapshot and
                     // whiteboard recordings may have no desktop sample.
                     let includes_ui =

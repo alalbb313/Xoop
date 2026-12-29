@@ -1,5 +1,22 @@
 use super::*;
 use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Connector {
+    Gradient,
+    Tangents,
+    Edge,
+}
+
+impl Connector {
+    fn next(self) -> Self {
+        match self {
+            Self::Gradient => Self::Tangents,
+            Self::Tangents => Self::Edge,
+            Self::Edge => Self::Gradient,
+        }
+    }
+}
 impl Board {
     pub(in crate::desktop::board) fn wheel_lens(&mut self, at: Point, direction: f32) -> bool {
         let found = self
@@ -51,10 +68,15 @@ impl Board {
         let max = add(c, r);
         let lower = sub(origin.center, origin.half);
         let upper = add(origin.center, origin.half);
-        let tile = clipped(
-            (min.0.min(lower.0), min.1.min(lower.1)),
-            (max.0.max(upper.0), max.1.max(upper.1)),
-        );
+        let gradient = m.style.geometry.lens_link == Connector::Gradient;
+        let tile = if gradient {
+            clipped(
+                (min.0.min(lower.0), min.1.min(lower.1)),
+                (max.0.max(upper.0), max.1.max(upper.1)),
+            )
+        } else {
+            clipped(min, max)
+        };
         let o = m.center();
         let pad = add(mul(r, 1. / zoom), (1., 1.));
         let sample = clipped(sub(o, pad), add(o, pad));
@@ -68,7 +90,7 @@ impl Board {
         let mut dst: Arc<[u8]> = std::iter::repeat_n(0u8, size).collect();
         let v = sub(c, o);
         let length2 = v.0 * v.0 + v.1 * v.1;
-        let spans = (length2 > 0.01).then(|| coverage(origin, lens, tile));
+        let spans = (gradient && length2 > 0.01).then(|| coverage(origin, lens, tile));
         let [_, red, green, blue] = m.color.to_be_bytes();
         // The inverse transform is separable. Calculate the source pixels
         // and weights once per column and row, even when the lens is 10x.
@@ -194,6 +216,66 @@ const HANDLES: [Point; 8] = [
     (-1., 0.),
 ];
 impl LensBox {
+    fn pulled_out(self, zoom: Self) -> bool {
+        let overlap =
+            |a: f32, r: f32, b: f32, s: f32| ((a + r).min(b + s) - (a - r).max(b - s)).max(0.);
+        let x = overlap(self.center.0, self.half.0, zoom.center.0, zoom.half.0);
+        let y = overlap(self.center.1, self.half.1, zoom.center.1, zoom.half.1);
+        let half_area = self.half.0 * self.half.1 * 2.;
+        half_area > 0. && x * y <= half_area
+    }
+
+    // Furthest point of the rounded rectangle along a unit normal.
+    fn support(self, axis: Point) -> Point {
+        let side = |v: f32| if v.abs() < 1e-6 { 0. } else { v.signum() };
+        add(
+            self.corner((side(axis.0), side(axis.1)), self.radius),
+            mul(axis, self.radius),
+        )
+    }
+
+    fn links(self, zoom: Self, style: Connector, emit: &mut impl FnMut(bool, Point)) {
+        if style == Connector::Gradient || dist(zoom.center, self.center) < 1. {
+            return;
+        }
+        let axis = unit(sub(zoom.center, self.center));
+        let dot = |a: Point, b: Point| a.0 * b.0 + a.1 * b.1;
+        if style == Connector::Tangents {
+            // An outer tangent has equal support on both outlines. Solve
+            // once per side, without sampling the contents of either lens.
+            let mut drawn = false;
+            for sign in [-1., 1.] {
+                let mut lo = 0.;
+                let mut hi = PI;
+                let direction = |t: f32| add(mul(axis, t.cos()), mul(normal(axis), sign * t.sin()));
+                for _ in 0..22 {
+                    let t = (lo + hi) * 0.5;
+                    let n = direction(t);
+                    if dot(sub(zoom.support(n), self.support(n)), n) > 0. {
+                        lo = t;
+                    } else {
+                        hi = t;
+                    }
+                }
+                let n = direction((lo + hi) * 0.5);
+                let (a, b) = (self.support(n), zoom.support(n));
+                if dist(a, b) >= 2. && dot(sub(b, a), n).abs() <= 0.05 {
+                    emit(true, a);
+                    emit(false, b);
+                    drawn = true;
+                }
+            }
+            if drawn {
+                return;
+            }
+        }
+        let (a, b) = (self.support(axis), zoom.support(mul(axis, -1.)));
+        if dot(sub(b, a), axis) >= 2. {
+            emit(true, a);
+            emit(false, b);
+        }
+    }
+
     fn edge(self, at: Point) -> f32 {
         // Only the narrow antialiased edge needs the actual distance.
         let (x, y) = sub(at, self.center);
@@ -283,17 +365,34 @@ impl Mark {
     }
     pub(super) fn lens_path(&self, emit: &mut impl FnMut(bool, Point)) {
         let zoom = self.lens_bounds(true);
+        let source = self.lens_bounds(false);
+        source.links(zoom, self.style.geometry.lens_link, emit);
         for (i, p) in zoom.outline().enumerate() {
             emit(i == 0, p);
         }
         let mut start = true;
-        for p in self.lens_bounds(false).outline() {
-            if zoom.distance(p) <= 0. {
-                start = true;
-                continue;
+        let mut previous = None;
+        for p in source.outline() {
+            let a = previous.unwrap_or(p);
+            previous = Some(p);
+            // A long straight side can cross a lens even when its two
+            // endpoints lie outside. Split just these potentially hidden runs.
+            let d = dist(a, p);
+            let padding = self.width * 0.5;
+            let steps = if zoom.distance(a) + zoom.distance(p) <= d + padding * 2. {
+                (d / 2.).ceil().max(1.) as usize
+            } else {
+                1
+            };
+            for k in 1..=steps {
+                let pt = mix(a, p, k as f32 / steps as f32);
+                if zoom.distance(pt) <= padding {
+                    start = true;
+                    continue;
+                }
+                emit(start, pt);
+                start = false;
             }
-            emit(start, p);
-            start = false;
         }
     }
 }
@@ -362,11 +461,30 @@ impl DragPart {
 }
 impl Board {
     pub(in crate::desktop::board) fn lens_press(&mut self, at: Point, view: View) -> bool {
+        let last = self.geometry.lens_click.take();
         let Some((i, m)) = self.focused_mark() else {
             return false;
         };
         if !m.is_lens() {
             return false;
+        }
+        let zoom = m.lens_bounds(true);
+        let now = Instant::now();
+        let point = view.screen(at);
+        let switchable = m.lens_bounds(false).pulled_out(zoom)
+            && zoom.distance(at) <= (8. / view.scale.0).max(m.width * 0.5 + 4. / view.scale.0);
+        if switchable
+            && last.is_some_and(|(index, pos, time)| {
+                index == i && double_press(now.duration_since(time), pos, point)
+            })
+        {
+            let before = m.clone();
+            if let Edit::Mark(m) = &mut self.edits[i] {
+                m.style.geometry.lens_link = m.style.geometry.lens_link.next();
+                self.style = m.style;
+            }
+            self.change(i, before);
+            return true;
         }
         let enlarged = self.geometry.zoom_focus == Some(i);
         let active = m.lens_bounds(enlarged);
@@ -393,6 +511,7 @@ impl Board {
             lens: Some(part),
         };
         self.geometry.zoom_focus = zoom.then_some(i);
+        self.geometry.lens_click = switchable.then_some((i, point, now));
         self.drag = Some(Drag::Geometry(d));
         true
     }
@@ -485,6 +604,35 @@ fn coverage(a: LensBox, b: LensBox, tile: Region) -> Vec<(f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_lens_connectors_stay_outside_both_shapes() {
+        for radius in [0., 7., 26.] {
+            let origin = LensBox {
+                center: (80., 70.),
+                half: (42., 26.),
+                radius,
+            };
+            let zoom = LensBox {
+                center: (360., 280.),
+                half: (84., 52.),
+                radius: radius * 2.,
+            };
+            assert!(origin.pulled_out(zoom));
+            assert!(!origin.pulled_out(origin));
+            for (mode, count) in [(Connector::Tangents, 2), (Connector::Edge, 1)] {
+                let mut points = vec![];
+                origin.links(zoom, mode, &mut |_, p| points.push(p));
+                assert_eq!(points.len(), count * 2);
+                for pair in points.chunks_exact(2) {
+                    for step in 0..=100 {
+                        let pt = mix(pair[0], pair[1], step as f32 / 100.);
+                        assert!(origin.distance(pt) >= -0.01 && zoom.distance(pt) >= -0.01);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn lens_sampling_matches_rgba_bilinear_at_fractional_positions_and_last_pixels() {

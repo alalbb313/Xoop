@@ -4,7 +4,6 @@ use super::*;
 use crate::desktop::history;
 use toolbar::Rail;
 mod anchor;
-mod trace;
 
 #[derive(Default)]
 pub(in crate::desktop) struct Layer {
@@ -65,6 +64,10 @@ impl Placement {
 }
 
 impl Layer {
+    pub(in crate::desktop) fn take_tool_color(&mut self) -> Option<u32> {
+        self.board.as_deref_mut()?.take_tool_color()
+    }
+
     pub(in crate::desktop) fn take_tool_style(&mut self) -> Option<ToolStyle> {
         self.board.as_deref_mut()?.take_tool_style()
     }
@@ -95,6 +98,7 @@ impl Layer {
         };
         b.cancel_drag();
         self.trace.finish(b, false);
+        b.finish_arrow_path();
         let transform = |m: &mut Mark| {
             for xy in &mut m.points {
                 *xy = (xy.0 * scale.0 + shift.0, xy.1 * scale.1 + shift.1);
@@ -151,7 +155,10 @@ impl Layer {
             && !self.editing_field()
             && !self.trace.active()
             && self.pressed.is_none()
-            && self.board.as_ref().is_none_or(|b| b.drag.is_none())
+            && self
+                .board
+                .as_ref()
+                .is_none_or(|b| b.drag.is_none() && !b.geometry.arrow.active())
     }
     pub(in crate::desktop) fn paste_marks(&mut self) {
         if let Some(b) = self.board.as_deref_mut() {
@@ -304,6 +311,7 @@ impl Layer {
     pub(in crate::desktop) fn export(&mut self) -> Option<RgbaImage> {
         let b = self.board.as_mut()?;
         self.trace.finish(b, false);
+        b.finish_arrow_path();
         b.commit_text();
         b.finish_watermark();
         if b.tool != Tool::Patina && b.marks().next().is_none() && b.watermark.style.text.is_empty()
@@ -326,7 +334,7 @@ impl Layer {
         let (w, h) = ui.window_size();
         let size = (w, h);
         let mut rail = area.rail(b);
-        rail.can_undo |= self.trace.active();
+        rail.can_undo |= self.trace.active() || b.geometry.arrow.active();
         let view = rail.view;
         let bar = Toolbar::for_collage(b, size, rail);
         let pt = ui.pointer();
@@ -382,6 +390,7 @@ impl Layer {
             !self.layout_key && !self.layout_press && area.ready && area.mode.is_none() && !field;
         let anchor_input = canvas
             && !self.trace.active()
+            && !b.geometry.arrow.active()
             && self
                 .anchors
                 .input(b, view, ui, pt.filter(|_| !self.over && on_canvas));
@@ -430,7 +439,9 @@ impl Layer {
             None
         };
         if let Some(t) = released.or(keyboard) {
-            if t == Tool::Undo && self.trace.active() {
+            if t == Tool::Undo && b.geometry.arrow.active() {
+                b.geometry.arrow.undo();
+            } else if t == Tool::Undo && self.trace.active() {
                 self.trace.undo();
             } else if !rail.disabled(b, t) || t == Tool::ClearCanvas && self.trace.active() {
                 if t == Tool::ClearCanvas {

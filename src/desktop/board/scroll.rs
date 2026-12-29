@@ -6,10 +6,12 @@ mod aperture;
 #[cfg(windows)]
 pub(super) use aperture::Aperture;
 mod layout;
+mod offset;
 mod paint;
 mod wheel;
 use crate::desktop::studio::long::Long;
 use layout::{DragView, Inspect, Layout};
+use offset::Offset;
 pub(super) use paint::hint;
 pub(in crate::desktop) use wheel::Wheel;
 
@@ -57,6 +59,8 @@ pub(super) struct Session {
     thumbnail: Option<Thumbnail>,
     live: Long,
     excluded: bool,
+    frozen_column: Option<RgbaImage>,
+    offset: Option<Offset>,
     generation: u64,
     content_generation: u64,
     prepended: u32,
@@ -99,7 +103,7 @@ impl Session {
         View::new(size, self.desktop, false, 0.)
     }
     pub(super) fn active(&self) -> bool {
-        self.live.active()
+        self.live.active() || self.offset.is_some()
     }
     fn start(&mut self, _manual: Option<i16>) {
         self.editing = false;
@@ -109,7 +113,10 @@ impl Session {
         self.live.run(_manual);
     }
     fn status(&self) -> &str {
-        self.live.status()
+        match &self.offset {
+            Some(offset) => offset.status(),
+            None => self.live.status(),
+        }
     }
 }
 impl Board {
@@ -134,7 +141,9 @@ impl Board {
         self.scroll.as_ref().is_some_and(|s| s.editing)
     }
     pub(super) fn scrolling(&self) -> bool {
-        self.scroll.as_ref().is_some_and(|s| s.live.auto())
+        self.scroll
+            .as_ref()
+            .is_some_and(|s| s.offset.as_ref().map_or_else(|| s.live.auto(), |o| o.auto))
     }
     pub(super) fn toolbar_anchor(&self, size: Point, height: f32) -> Rect {
         if let Some(session) = &self.scroll {
@@ -152,10 +161,24 @@ impl Board {
         let Some(rect) = self.screen_rect() else {
             return;
         };
-        let pixels = self.render(area);
-        // Keep only the desktop extent for placement. The frozen desktop
-        // must never cover the live application outside the captured area.
+        // The wheel may already have moved the application. Seed the manual
+        // stitch directly from the pre-selection frame, before any overlays.
+        let pixels = if manual.is_some() {
+            self.original_crop(area)
+        } else {
+            self.render(area)
+        };
         let desktop = self.full();
+        let excluded = self.mounted != 0 && capture::exclude_overlay(self.mounted as _);
+        // X11 and older Windows compositors cannot exclude the dimming mask.
+        // Retain only the selected column for offset on these platforms.
+        let frozen_column = (!excluded && area.h < desktop.h).then(|| {
+            self.original_crop(Region {
+                y: 0,
+                h: desktop.h,
+                ..area
+            })
+        });
         self.source =
             Bitmap::from_rgba(area.w, area.h, pixels.as_raw().clone()).expect("validated crop");
         self.enter_capture_mode(Tool::Long);
@@ -172,7 +195,9 @@ impl Board {
             held: false,
             thumbnail: None,
             live: Long::new(rect, pixels),
-            excluded: self.mounted != 0 && capture::exclude_overlay(self.mounted as _),
+            excluded,
+            frozen_column,
+            offset: None,
             generation: 0,
             content_generation: 0,
             prepended: 0,
@@ -267,6 +292,7 @@ impl Board {
         }
     }
     pub(super) fn hold_scroll(&mut self) {
+        self.finish_offset(false);
         if let Some(s) = self.scroll.as_mut() {
             s.live.pause();
             self.adopt_page(None);
@@ -295,7 +321,9 @@ impl Board {
         }
     }
     pub(super) fn toggle_scroll(&mut self) {
-        if self.scroll.is_none() {
+        if let Some(offset) = self.scroll.as_mut().and_then(|s| s.offset.as_mut()) {
+            offset.toggle();
+        } else if self.scroll.is_none() {
             self.begin_scroll(false, None);
         } else if self.scrolling() {
             self.hold_scroll();
@@ -305,9 +333,11 @@ impl Board {
             s.start(None);
         }
     }
+    pub(super) fn scroll_crop(&self) -> Region {
+        self.scroll.as_ref().unwrap().inspect.crop(self.full())
+    }
     pub(super) fn scroll_image(&self) -> RgbaImage {
-        let r = self.scroll.as_ref().unwrap().inspect.crop(self.full());
-        self.render(r)
+        self.render(self.scroll_crop())
     }
     pub(in crate::desktop) fn session_key(&mut self, a: Action) -> bool {
         // A selected recorder uses its configured Record binding. The
@@ -394,6 +424,14 @@ impl Board {
         {
             self.toggle_scroll();
             handled = true;
+        } else if !on_side
+            && s.offset.is_some()
+            && self.drag.is_none()
+            && s.inspect.drag.is_none()
+            && let Some(delta) = self.scroll_wheel.delta
+        {
+            self.scroll_offset_wheel(delta);
+            handled = true;
         } else if !over_bar
             && self.drag.is_none()
             && s.inspect.drag.is_none()
@@ -450,6 +488,7 @@ impl Board {
         } else {
             ui.request_repaint();
         }
+        self.tick_scroll_offset(ui, on_side || self.drag.is_some());
         self.paint_scroll_frame(ui)
     }
 }

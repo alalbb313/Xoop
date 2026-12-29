@@ -36,10 +36,11 @@ struct Slot<'a> {
     base: &'a Line,
     rect: Rect,
     pad: f32,
+    right: f32,
 }
 impl Slot<'_> {
     fn width(&self) -> f32 {
-        (self.rect.w - self.pad * 2.).max(1.)
+        ((self.right - self.rect.x).max(self.rect.w) - self.pad * 2.).max(1.)
     }
 }
 
@@ -102,7 +103,9 @@ impl ParagraphFit {
         let probe = 32. * dpi;
         let ink = fonts.ink_bounds(face(wide, bold, probe), text);
         let src = first.physical.unwrap_or(area);
-        let target = if first.metrics.ink > 1. {
+        let target = if first.vertical {
+            (src.w * 0.72).max(1.)
+        } else if first.metrics.ink > 1. {
             first.metrics.ink
         } else {
             src.h
@@ -142,7 +145,9 @@ impl ParagraphFit {
         let capacity = slots.iter().map(Slot::width).sum::<f32>();
         let mut em = self.em;
         if self.width > capacity && capacity > 1. {
-            em = (em * capacity / self.width).max(self.min_read.max(7.));
+            em = (em * capacity / self.width)
+                .max(self.min_read.max(7.))
+                .min(em);
         }
         let mut result = Vec::new();
         for (i, slot) in slots.iter().enumerate() {
@@ -152,8 +157,15 @@ impl ParagraphFit {
             let limit = slot.width().max(4.);
             if i + 1 == slots.len() {
                 let width = |size| fonts.measure(face(self.wide, self.bold, size), text);
-                while em > self.min_read && width(em) > limit {
-                    let next = (em * 0.92).max(self.min_read);
+                // A single UI label has no second slot. Permit a modest
+                // reduction before moving the remaining text to a new row.
+                let floor = if slots.len() == 1 {
+                    (8. * self.dpi).max(self.em * 0.45).min(self.min_read)
+                } else {
+                    self.min_read
+                };
+                while em > floor && width(em) > limit {
+                    let next = (em * 0.92).max(floor);
                     if next >= em - 0.01 {
                         break;
                     }
@@ -230,13 +242,27 @@ impl Slot<'_> {
             .min(height / ink_h.max(1.))
             .min(1.);
         let f = em * scale;
-        let natural = fonts.metrics(line.font(f));
+        let font = line.font(f);
+        // Extend the selection and hit area only as far as the new text.
+        // Any remaining empty paper is still part of the underlying image.
+        area.w = area
+            .w
+            .max(fonts.measure(font, text).min(self.width()) + self.pad * 2.);
         area.y += shift;
         line.raw = normalized(area, size);
         line.metrics.em = f / area.h;
         line.metrics.left = self.pad / area.w;
-        line.metrics.offset =
-            (self.pad + (height - natural.ascent - natural.descent) * 0.5).round() / area.h;
+        let top = if self.base.metrics.raw_ink > 0. {
+            self.base.metrics.raw_top
+        } else {
+            self.pad
+        };
+        line.metrics.offset = if let Some(bounds) = fonts.ink_bounds(font, text) {
+            (top - baseline(fonts, font) - bounds.y).round() / area.h
+        } else {
+            let natural = fonts.metrics(font);
+            (self.pad + (height - natural.ascent - natural.descent) * 0.5).round() / area.h
+        };
         line
     }
 }
@@ -269,6 +295,11 @@ impl Document {
         area.w = (right - area.x).max(1.);
         if !fit.wide {
             let mut limit = width.min(area.x + (area.w * 1.6).max(area.w + 8. * fit.source_em));
+            for row in &self.rows[range.clone()] {
+                if row.metrics.blank_right > 0. {
+                    limit = limit.min(row.metrics.blank_right);
+                }
+            }
             for (i, line) in self.rows.iter().enumerate() {
                 if range.contains(&i) {
                     continue;
@@ -346,7 +377,7 @@ impl Document {
                 continue;
             }
             let area = envelope(group, size);
-            if area.y + 1. < previous {
+            if area.y + 1. < previous || area.y >= previous + shift + 2. {
                 shift = 0.;
             }
             previous = area.bottom();
@@ -418,6 +449,7 @@ impl Document {
                             base,
                             rect,
                             pad: inset(rect),
+                            right: self.rows[range.end - 1].metrics.blank_right,
                         }
                     })
                     .collect();
@@ -472,10 +504,9 @@ impl ParagraphFit {
     ) -> Vec<Line> {
         let first = slots[0].base;
         let mut em = self.em;
-        // ToolOcr uses one YaHei UI paragraph even for Latin text on
-        // the block fallback. Measure and draw with that same stack.
+        // Use the very same typeface as the width probe for block wrapping.
         let compose = |em| {
-            let font = face(true, self.bold, em);
+            let font = face(self.wide, self.bold, em);
             let metrics = fonts.metrics(font);
             let natural = (metrics.ascent + metrics.descent).max(1.);
             let mut rows = Vec::new();
@@ -512,7 +543,7 @@ impl ParagraphFit {
             em = fit_height(em, self.min_read.min(em), 8);
         }
         let (parts, natural) = compose(em);
-        let font = face(true, self.bold, em);
+        let font = face(self.wide, self.bold, em);
         let stride = if parts.len() <= slots.len() && area.h > 1. {
             let room = area.h / parts.len() as f32;
             let pitch = metrics::median(
@@ -538,7 +569,7 @@ impl ParagraphFit {
         let mut rows = Vec::with_capacity(parts.len());
         for (start, part) in parts {
             let mut row = first.fragment(part, start);
-            row.metrics.wide = true;
+            row.metrics.wide = self.wide;
             row.metrics.bold = self.bold;
             row.metrics.em = em / stride;
             if first.metrics.align == 1 {
@@ -564,6 +595,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn translated_labels_can_use_blank_paper_without_covering_a_neighbour() {
+        let src = RgbaImage::from_pixel(600, 120, image::Rgba([255; 4]));
+        let doc = Document::from_ocr(
+            &src,
+            (
+                "短\nXoop".into(),
+                vec![Some([0.05, 0.1, 0.12, 0.35]), Some([0.74, 0.1, 0.92, 0.35])],
+            ),
+        );
+        let fitted = doc.translated("Preferences\nXoop").unwrap();
+        assert_eq!(fitted.rows.len(), 2);
+        assert!(fitted.rows[0].raw[2] > 0.12);
+        assert!(fitted.rows[0].raw[2] <= 0.74);
+        assert!(fitted.rows[1].metrics.keep_pixels);
+        assert_eq!(fitted.all_text(), "Preferences\nXoop");
+    }
+
+    #[test]
     fn a_visual_wrap_is_not_a_logical_break_in_either_mode() {
         let src = RgbaImage::from_pixel(384, 160, image::Rgba([255; 4]));
         let mut doc = Document::from_ocr(
@@ -582,7 +631,7 @@ mod tests {
         doc.fit_source_at(&fonts, 1.25);
         let text = "an especially long translation that needs more room than the original pair of boxes and must remain selectable.";
         let inline = doc.translated_with_fonts(text, &fonts, false).unwrap();
-        assert!(inline.rows.len() > 2 && inline.rows.iter().all(|l| l.metrics.wide));
+        assert!(inline.rows.len() > 2 && inline.rows.iter().all(|l| !l.metrics.wide));
         assert_eq!(inline.all_text(), text);
         let mut reader = doc.translated_with_fonts(text, &fonts, true).unwrap();
         assert_eq!(reader.rows.len(), 1);

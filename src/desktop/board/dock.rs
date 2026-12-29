@@ -65,7 +65,7 @@ pub(super) struct Dock {
     #[cfg(windows)]
     pub keys: native::Session,
     pub shortcuts: SessionBindings,
-    pub queued: u8,
+    pub queued: u16,
 }
 
 impl Dock {
@@ -182,19 +182,13 @@ impl Board {
 
     pub(super) fn configure_recording(&mut self, cfg: &super::super::ToolsConfig) {
         self.configure_shortcuts(cfg.demo_hotkeys);
-        if self.demo {
-            let edge = cfg.demo_edge.min(2);
-            if self.dock.edge != edge {
-                self.dock.detach();
-                self.dock.edge = edge;
-                self.dock.pending_edge = edge != 2;
-            }
-        } else if self.media.peek && !cfg.video_peek {
-            // A folded strip needs its hover watcher to expand. Restore it
-            // before switching off that watcher for this recording.
+        let edge = cfg.demo_edge.min(2);
+        if self.dock.edge != edge {
             self.dock.detach();
-            self.media.grip_moved = false;
-            self.media.grip_origin = None;
+            self.dock.edge = edge;
+            // Only the demo canvas docks at launch. The recorder follows
+            // the selection until the user actually drags its grip.
+            self.dock.pending_edge = self.demo && edge != 2;
         }
         self.media.configure(cfg);
     }
@@ -203,7 +197,13 @@ impl Board {
         let shortcuts = if self.media.modal() || self.file {
             SessionBindings::default()
         } else if self.demo {
-            bindings
+            let mut demo = bindings;
+            demo[DemoKey::ScrollOffset as usize] = None;
+            demo
+        } else if self.primary == Tool::Long {
+            let mut capture = SessionBindings::default();
+            capture[DemoKey::ScrollOffset as usize] = bindings[DemoKey::ScrollOffset as usize];
+            capture
         } else {
             let mut video = SessionBindings::default();
             for key in [DemoKey::Through, DemoKey::Record, DemoKey::Magnifier] {
@@ -223,8 +223,16 @@ impl Board {
         self.dock.keys.release_shortcuts();
     }
 
-    fn has_session(&self) -> bool {
-        self.demo || self.primary == Tool::Record && self.selected.is_some()
+    pub(in crate::desktop) fn tap_binding(&self) -> Option<Binding> {
+        self.dock.shortcuts[DemoKey::Magnifier as usize]
+            .filter(|b| b.vk == 0 && self.has_session() && !self.file && !self.media.modal())
+    }
+
+    pub(super) fn has_session(&self) -> bool {
+        self.demo
+            || self.selected.is_some()
+                && (self.primary == Tool::Record
+                    || self.primary == Tool::Long && !self.scroll_editing())
     }
 
     #[cfg(unix)]
@@ -307,21 +315,27 @@ impl Board {
         if self.demo && bar.panel.w > 0. {
             self.toolbar = Some(self.dock.snap(size, bar.panel));
         } else if self.primary == Tool::Record
-            && self.media.peek
             && std::mem::take(&mut self.media.grip_moved)
             && bar.panel.w > 0.
         {
-            // ToolVideo only folds on a deliberate drag to a monitor edge.
-            // Use monitor bounds, including the taskbar, for the four-pixel tab.
+            // Re-evaluate the anchor at the selection's DPI. Returning here
+            // leaves the bar unpinned, so it follows subsequent crop changes.
+            self.dock.detach();
             let screen = self.dock.screen(size, false, bar.panel);
-            let edge = 8. * screen.scale;
-            if bar.panel.y <= screen.bounds.y + edge
-                || bar.panel.bottom() >= screen.bounds.bottom() - edge
+            let position = self.toolbar.take();
+            let anchor = Toolbar::new(self, size).panel;
+            let radius = 24. * screen.scale;
+            if (bar.panel.x - anchor.x).abs() <= radius && (bar.panel.y - anchor.y).abs() <= radius
             {
-                let previous = self.dock.edge;
-                self.dock.edge = 1;
+                return;
+            }
+            self.toolbar = position;
+            let edge = 8. * screen.scale;
+            if self.dock.edge != 2
+                && (bar.panel.y <= screen.bounds.y + edge
+                    || bar.panel.bottom() >= screen.bounds.bottom() - edge)
+            {
                 self.toolbar = Some(self.dock.snap(size, bar.panel));
-                self.dock.edge = previous;
             }
         }
     }
@@ -457,14 +471,14 @@ pub(super) mod native {
     }
     const BASE: i32 = 0x5C50;
     struct Events {
-        flags: Cell<u8>,
+        flags: Cell<u16>,
         wake: cpui::Waker,
     }
     #[derive(Default)]
     pub(crate) struct Session {
         hwnd: usize,
         events: Option<Rc<Events>>,
-        mask: u8,
+        mask: u16,
         registered: bool,
         passing: bool,
     }
@@ -532,6 +546,7 @@ pub(super) mod native {
                 // Fill in only unclaimed bindings for the lifetime of this canvas.
                 for (i, key) in shortcuts.iter().enumerate() {
                     if let Some(key) = key
+                        && key.vk != 0
                         && RegisterHotKey(
                             hwnd,
                             BASE + i as i32,
@@ -566,7 +581,7 @@ pub(super) mod native {
                 *self = Self::default();
             }
         }
-        pub fn take(&self) -> u8 {
+        pub fn take(&self) -> u16 {
             self.events.as_ref().map_or(0, |e| e.flags.replace(0))
         }
         pub fn return_input(&mut self) {
@@ -705,7 +720,7 @@ mod tests {
     }
     #[cfg(unix)]
     #[test]
-    fn session_shortcuts_start_on_demo_or_selected_video_only() {
+    fn session_shortcuts_are_scoped_to_the_active_canvas_and_capture_mode() {
         let make = |action| {
             Board::new(
                 Shot {
@@ -741,6 +756,20 @@ mod tests {
         }
         video.media.confirm = true;
         assert!(video.session_bindings(bindings).is_none());
+
+        let offset = DemoKey::ScrollOffset as usize;
+        let chord = Binding::from_key("f8", 0).unwrap();
+        assert!(bindings[offset].is_none());
+        bindings[offset] = Some(chord);
+        assert!(demo.session_bindings(bindings).unwrap()[offset].is_none());
+        capture.command(Tool::Long);
+        let keys = capture.session_bindings(bindings).unwrap();
+        assert_eq!(keys[offset], Some(chord));
+        assert_eq!(keys.iter().flatten().count(), 1);
+        assert!(capture.demo_shortcut(chord));
+        assert_eq!(capture.dock.queued, 1 << offset);
+        capture.command(Tool::ScrollEdit);
+        assert!(capture.session_bindings(bindings).is_none());
     }
     #[test]
     fn demo_auto_hide_attaches_before_drag_and_rebinding_clears_queued_actions() {

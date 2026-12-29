@@ -1,7 +1,9 @@
 //! Explorer owns the taskbar button's menu, separately from the tray popup.
 use super::Tray;
 use crate::{
+    app::{ABOUT_ARG, SETTINGS_ARG, TOOLS_ARG},
     i18n::tr,
+    platform::status::version_label,
     update::{CHECK_FOR_UPDATES, CHECK_UPDATES_ARG},
 };
 use anyhow::Result;
@@ -60,19 +62,17 @@ impl Drop for Apartment {
     }
 }
 
-fn update_task(_apartment: &Apartment) -> Result<IShellLinkW> {
-    let exe = HSTRING::from(std::env::current_exe()?.as_os_str());
-    // Both Setup and portable builds must reopen this exact executable.
+fn task(exe: &HSTRING, label: &str, arg: &str) -> Result<IShellLinkW> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-        link.SetPath(&exe)?;
-        link.SetIconLocation(&exe, 0)?;
-        link.SetArguments(&HSTRING::from(CHECK_UPDATES_ARG))?;
+        link.SetPath(exe)?;
+        link.SetIconLocation(exe, 0)?;
+        link.SetArguments(&HSTRING::from(arg))?;
         let store: IPropertyStore = link.cast()?;
         let mut title = PROPVARIANT::default();
         PropVariantChangeType(
             &mut title,
-            &PROPVARIANT::from(tr(CHECK_FOR_UPDATES)),
+            &PROPVARIANT::from(label),
             PVCHF_DEFAULT,
             VT_LPWSTR,
         )?;
@@ -82,15 +82,27 @@ fn update_task(_apartment: &Apartment) -> Result<IShellLinkW> {
     }
 }
 
+fn task_links(_apartment: &Apartment) -> Result<[IShellLinkW; 4]> {
+    // Both Setup and portable builds must reopen this exact executable.
+    let exe = HSTRING::from(std::env::current_exe()?.as_os_str());
+    Ok([
+        task(&exe, &version_label(), ABOUT_ARG)?,
+        task(&exe, tr("桌面工具"), TOOLS_ARG)?,
+        task(&exe, tr(CHECK_FOR_UPDATES), CHECK_UPDATES_ARG)?,
+        task(&exe, tr("打开设置"), SETTINGS_ARG)?,
+    ])
+}
+
 fn publish(app_id: &str) -> Result<()> {
     let apartment = Apartment::new()?;
-    let link = update_task(&apartment)?;
-    // Keep every interface in the worker's apartment. Only add an application
-    // task, never recent documents or destinations removed by the user.
+    // Keep every interface in the worker's apartment. Only add application
+    // tasks, never recent documents or destinations removed by the user.
     unsafe {
         let tasks: IObjectCollection =
             CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
-        tasks.AddObject(&link)?;
+        for link in task_links(&apartment)? {
+            tasks.AddObject(&link)?;
+        }
         let list: ICustomDestinationList =
             CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
         list.SetAppID(&HSTRING::from(app_id))?;
@@ -105,21 +117,26 @@ fn publish(app_id: &str) -> Result<()> {
 }
 
 #[test]
-fn task_has_a_localized_title_and_requests_the_gui_updater() -> Result<()> {
-    // Inspect an in-memory link without modifying the user's Jump List.
+fn tasks_follow_the_status_menu_order_and_dispatch_the_matching_commands() -> Result<()> {
+    // Inspect in-memory links without modifying the user's Jump List.
     let apartment = Apartment::new()?;
-    let link = update_task(&apartment)?;
-    let mut args = [0; 64];
-    unsafe {
-        link.GetArguments(&mut args)?;
-        let store: IPropertyStore = link.cast()?;
-        let title = store.GetValue(&PKEY_Title)?;
-        assert_eq!(
-            windows::core::BSTR::try_from(&title)?.to_string(),
-            tr(CHECK_FOR_UPDATES)
-        );
+    let version = version_label();
+    let expected = [
+        (version.as_str(), ABOUT_ARG),
+        (tr("桌面工具"), TOOLS_ARG),
+        (tr("检查更新"), CHECK_UPDATES_ARG),
+        (tr("打开设置"), SETTINGS_ARG),
+    ];
+    for (link, (label, arg)) in task_links(&apartment)?.into_iter().zip(expected) {
+        let mut args = [0; 64];
+        unsafe {
+            link.GetArguments(&mut args)?;
+            let store: IPropertyStore = link.cast()?;
+            let title = store.GetValue(&PKEY_Title)?;
+            assert_eq!(windows::core::BSTR::try_from(&title)?.to_string(), label);
+        }
+        let end = args.iter().position(|&x| x == 0).unwrap();
+        assert_eq!(String::from_utf16(&args[..end])?, arg);
     }
-    let end = args.iter().position(|&x| x == 0).unwrap();
-    assert_eq!(String::from_utf16(&args[..end])?, CHECK_UPDATES_ARG);
     Ok(())
 }

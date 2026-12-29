@@ -47,7 +47,13 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     if !matches!(
         args.as_slice(),
-        [] | ["--demo" | "--preview" | "--login" | update::CHECK_UPDATES_ARG]
+        [] | ["--demo"
+            | "--preview"
+            | "--login"
+            | app::SETTINGS_ARG
+            | app::ABOUT_ARG
+            | app::TOOLS_ARG
+            | update::CHECK_UPDATES_ARG]
     ) {
         use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
@@ -109,6 +115,12 @@ fn main() -> Result<()> {
             println!("窗口接口可用");
         }
         [] => app::launch(Config::load()?, app::Launch::Normal),
+        #[cfg(windows)]
+        [app::SETTINGS_ARG] => app::launch(Config::load()?, app::Launch::Normal),
+        #[cfg(windows)]
+        [app::ABOUT_ARG] => app::launch(Config::load()?, app::Launch::About),
+        #[cfg(windows)]
+        [app::TOOLS_ARG] => app::launch(Config::load()?, app::Launch::DesktopTools),
         #[cfg(windows)]
         [update::CHECK_UPDATES_ARG] => app::launch(Config::load()?, app::Launch::CheckUpdates),
         ["--demo"] => app::launch(Config::load()?, app::Launch::Demo),

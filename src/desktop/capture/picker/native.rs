@@ -18,8 +18,9 @@ use windows::{
             AutomationElementMode_Full, CUIAutomation8, IUIAutomation2, IUIAutomationCacheRequest,
             IUIAutomationElement, IUIAutomationElementArray, TreeScope, TreeScope_Children,
             TreeScope_Element, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
-            UIA_E_TIMEOUT, UIA_GroupControlTypeId, UIA_IsOffscreenPropertyId,
-            UIA_PaneControlTypeId,
+            UIA_DocumentControlTypeId, UIA_E_TIMEOUT, UIA_GroupControlTypeId,
+            UIA_IsOffscreenPropertyId, UIA_ListControlTypeId, UIA_PaneControlTypeId,
+            UIA_ToolBarControlTypeId, UIA_TreeControlTypeId,
         },
     },
     core::Result,
@@ -204,6 +205,26 @@ impl Pass<'_> {
     }
 }
 
+// A toolbar or split pane need not span 80% of the window to host
+// controls. A second provider may refine it, but must never jump sideways
+// to a different overlapping element or discard a useful wheel ancestor.
+fn refine(
+    path: &[WindowFrame],
+    frames: &[WindowFrame],
+    at: super::Point,
+) -> Option<Vec<WindowFrame>> {
+    let parent = *path.last()?;
+    let leaf = *frames.last()?;
+    if leaf == parent || nested(parent, leaf, at) != Some(leaf) {
+        return None;
+    }
+    let inside = frames
+        .iter()
+        .copied()
+        .filter(|&f| nested(parent, f, at) == Some(f));
+    Some(tree::path(path[0], path.iter().copied().chain(inside), at))
+}
+
 pub(super) struct Inspector {
     trees: Vec<Tree>,
     anchors: Anchors,
@@ -233,9 +254,9 @@ impl Inspector {
         q: Query,
         current: &dyn Fn() -> bool,
         progress: &mut impl FnMut(&[WindowFrame]),
-    ) -> (Vec<WindowFrame>, bool) {
+    ) -> (Vec<WindowFrame>, bool, bool) {
         let Some(client) = self.automation.as_ref() else {
-            return (vec![], false);
+            return (vec![], false, false);
         };
         let mut last = Instant::now();
         let deadline = last + Duration::from_millis(if q.attempt == 0 { 168 } else { 1500 });
@@ -252,7 +273,7 @@ impl Inspector {
                         .client
                         .ElementFromHandleBuildCache(HWND(hit.hwnd as _), &client.cache)
                 }) else {
-                    return (vec![], true);
+                    return (vec![], true, false);
                 };
                 if self.trees.len() >= 3 {
                     let i = self
@@ -283,7 +304,7 @@ impl Inspector {
         if q.hit.is_none() {
             // The desktop list's first level contains icon+caption pairs.
             if !pass.expand(&mut tree.nodes, 0) {
-                return (vec![], true);
+                return (vec![], true, false);
             }
             return (
                 tree.nodes[0]
@@ -295,13 +316,16 @@ impl Inspector {
                     .into_iter()
                     .collect(),
                 false,
+                false,
             );
         }
-        tree::walk(
+        let mut last_control = None;
+        let (frames, pending) = tree::walk(
             &mut tree.nodes,
             q.at,
             |nodes, i| pass.expand(nodes, i),
             |trail, nodes| {
+                last_control = trail.last().copied();
                 // Cached walks usually finish in one pass. Avoid rebuilding
                 // a full path for every individual ancestor on those walks.
                 if q.attempt > 0 && last.elapsed() >= Duration::from_millis(32) {
@@ -310,7 +334,18 @@ impl Inspector {
                     progress(&tree::path(q.root, frames, q.at));
                 }
             },
-        )
+        );
+        let container = last_control.is_some_and(|index| {
+            let node = &tree.nodes[index];
+            node.wrapper
+                || unsafe { node.data.item.CachedControlType() }.is_ok_and(|kind| {
+                    kind == UIA_DocumentControlTypeId
+                        || kind == UIA_ToolBarControlTypeId
+                        || kind == UIA_ListControlTypeId
+                        || kind == UIA_TreeControlTypeId
+                })
+        });
+        (frames, pending, container)
     }
 
     pub fn inspect(
@@ -326,7 +361,7 @@ impl Inspector {
         };
         let Some(hit) = q.hit else {
             if let Some(desktop) = self.anchors.hit(None, q.at) {
-                let (icons, pending) = self.lookup(desktop, q, &current, &mut progress);
+                let (icons, pending, _) = self.lookup(desktop, q, &current, &mut progress);
                 out.path.extend(icons);
                 out.retry = pending;
             }
@@ -335,32 +370,48 @@ impl Inspector {
         if !anchors::current_top(hit) {
             return out;
         }
-        let (top, pending) = self.lookup(hit, q, &current, &mut progress);
+        let (top, pending, mut container) = self.lookup(hit, q, &current, &mut progress);
         out.path = tree::path(q.root, top, q.at);
         let mut retry = pending;
         let mut base = q.root;
-        if current() && tree::page(*out.path.last().unwrap(), base) {
+        let page = tree::page(*out.path.last().unwrap(), base);
+        // A real toolbar, list or pane is already a useful target while the
+        // mouse moves. Only ask an additional provider about it on dwell.
+        if container && !page && q.attempt == 0 {
+            retry = true;
+        } else if current() && (container || page) {
             let anchor = self.anchors.hit(Some(hit), q.at).unwrap_or(hit);
             if anchor.hwnd != hit.hwnd
+                && current()
                 && let Some(frame) = nested(q.root, anchor.frame, q.at)
             {
-                let (controls, unfinished) = self.lookup(anchor, q, &current, &mut progress);
+                let (controls, unfinished, child_container) =
+                    self.lookup(anchor, q, &current, &mut |frames| {
+                        if let Some(path) = refine(&out.path, frames, q.at) {
+                            progress(&path);
+                        }
+                    });
                 retry |= unfinished;
                 let candidate = tree::path(q.root, std::iter::once(frame).chain(controls), q.at);
-                if tree::area(*candidate.last().unwrap()) <= tree::area(*out.path.last().unwrap()) {
+                if let Some(path) = refine(&out.path, &candidate, q.at) {
                     base = frame;
-                    out.path = candidate;
+                    out.path = path;
+                    container = child_container;
                 }
             }
-            if current() && self.apartment.is_some() && tree::page(*out.path.last().unwrap(), base)
+            if current()
+                && self.apartment.is_some()
+                && (tree::page(*out.path.last().unwrap(), base) || (container && q.attempt > 0))
             {
                 progress(&out.path);
                 if let Some(frame) = anchors::msaa(anchor, q.at)
-                    && let Some(leaf) = nested(base, frame, q.at)
-                    && tree::area(leaf) < tree::area(*out.path.last().unwrap())
+                    && let Some(leaf) = nested(intersection(q.root, anchor.frame), frame, q.at)
+                    && let Some(path) = refine(&out.path, &[leaf], q.at)
                 {
-                    out.path = tree::path(q.root, out.path.into_iter().chain([leaf]), q.at);
+                    out.path = path;
                 }
+            } else if container && q.attempt == 0 {
+                retry = true;
             }
             // Chromium can expose just one huge pane until it has built
             // its accessibility tree. Refresh a coarse tree on dwell rather
@@ -378,5 +429,27 @@ impl Inspector {
         }
         out.retry = retry;
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_refinements_preserve_the_toolbar_and_require_a_real_descendant() {
+        let root = (-1200, -300, -100, 800);
+        let bar = (-1000, -270, -180, -220);
+        let group = (-920, -269, -730, -225);
+        let button = (-910, -265, -850, -230);
+        let at = (-870, -240);
+        let path = [root, bar];
+        assert_eq!(
+            refine(&path, &[root, group, button], at).unwrap(),
+            [root, bar, group, button]
+        );
+        assert_eq!(refine(&path, &[bar], at), None);
+        assert_eq!(refine(&path, &[(-880, -290, -820, -230)], at), None);
+        assert_eq!(refine(&path, &[button], (-850, -240)), None);
     }
 }

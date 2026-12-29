@@ -51,6 +51,7 @@ impl Settings {
                 s.ui.tools.toolbar_kind = value;
                 s.ui.tools.initial_open = false;
                 s.ui.tools.initial_tool = None;
+                s.ui.tools.initial_color = false;
                 s.ui.tools.initial_form = None;
                 s.ui.tools.menu = None;
                 cx.notify();
@@ -96,6 +97,7 @@ impl Settings {
                     self.button("initial-toolbar", tr("初始属性"), cx, |s, cx| {
                         s.ui.tools.initial_open = !s.ui.tools.initial_open;
                         s.ui.tools.initial_tool = None;
+                        s.ui.tools.initial_color = false;
                         s.ui.tools.initial_form = None;
                         s.ui.tools.menu = None;
                         cx.notify();
@@ -278,6 +280,147 @@ impl Settings {
 }
 
 impl Settings {
+    fn initial_color_button(&self, config: ToolbarStyle, cx: &mut Cx) -> Div {
+        let selected = self.ui.tools.initial_color;
+        let initial = config.initial;
+        let fill = self.fill();
+        center()
+            .id("initial-color-button")
+            .flex_1()
+            .min_w_0()
+            .h(px(33.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .tooltip(tr("初始颜色"))
+            .justify_center()
+            .hover(move |d| d.bg(fill))
+            .when(selected, |d| d.bg(fill))
+            .child(
+                center()
+                    .size(px(22.))
+                    .justify_center()
+                    .rounded(px(4.))
+                    .when(selected, |d| d.border_1().border_color(rgb(0x34c759)))
+                    .child(
+                        div()
+                            .size(px(18.))
+                            .rounded(px(2.))
+                            .bg(rgb(initial.color & 0xffffff)
+                                .alpha(initial.color_opacity.clamp(10, 100) as f32 / 100.)),
+                    ),
+            )
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.ui.tools.initial_color = !selected;
+                s.ui.tools.initial_tool = None;
+                s.ui.tools.initial_form = None;
+                cx.notify()
+            }))
+    }
+
+    fn initial_color_editor(&self, config: ToolbarStyle, cx: &mut Cx) -> Div {
+        let kind = self.ui.tools.toolbar_kind;
+        let initial = config.initial;
+        let color = initial.color & 0xffffff;
+        let opacity = initial.color_opacity.clamp(10, 100);
+        let field = |hex: bool| {
+            let owner = cx.weak_entity();
+            let mut c = cx.clone();
+            widget(move |ui, _| {
+                ui.key(("initial-color", kind as u8, hex), |ui| {
+                    let mut draft = ui.local("draft", Option::<String>::default);
+                    let mut text = draft.take().unwrap_or_else(|| {
+                        if hex {
+                            format!("#{color:06X}")
+                        } else {
+                            opacity.to_string()
+                        }
+                    });
+                    let input = ui
+                        .text_input(&mut text)
+                        .max_length(if hex { 7 } else { 3 })
+                        .small()
+                        .w_fill()
+                        .response();
+                    let commit = input.submitted() || input.lost_focus();
+                    if input.changed() || commit {
+                        let raw = text.trim();
+                        let next = if hex {
+                            let digits = raw.strip_prefix('#').unwrap_or(raw);
+                            (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+                                .then(|| u32::from_str_radix(digits, 16).ok())
+                                .flatten()
+                        } else if commit {
+                            raw.parse::<u32>().ok().map(|n| n.clamp(10, 100))
+                        } else {
+                            None
+                        };
+                        if let Some(value) = next
+                            && value != if hex { color } else { u32::from(opacity) }
+                        {
+                            let _ = owner.update(&mut c, |s, cx| {
+                                let target = &mut s.cfg.tools.bar_style_mut(kind).initial;
+                                if hex {
+                                    target.color = value;
+                                } else {
+                                    target.color_opacity = value as u8;
+                                }
+                                s.save(cx)
+                            });
+                        }
+                    }
+                    ui.local_mut("draft", Option::<String>::default, |saved| {
+                        *saved = (input.focused() && !commit).then_some(text)
+                    });
+                })
+            })
+            .h(px(30.))
+            .w(px(if hex { 90. } else { 48. }))
+            .cursor_text()
+        };
+        let fields = center()
+            .gap(px(4.))
+            .child(field(true))
+            .child(field(false))
+            .child(self.caption("%"));
+        self.group().child(
+            self.row()
+                .h_auto()
+                .min_h(px(42.))
+                .flex_wrap()
+                .gap(px(8.))
+                .child(
+                    center()
+                        .id("initial-color-link")
+                        .gap(px(6.))
+                        .cursor_pointer()
+                        .child(tr("颜色跟随"))
+                        .child(self.switch(initial.color_link))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.cfg.tools.bar_style_mut(kind).initial.color_link =
+                                !initial.color_link;
+                            s.save(cx)
+                        })),
+                )
+                .child(
+                    center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .id("initial-color-picker")
+                                .size(px(18.))
+                                .rounded(px(2.))
+                                .cursor_pointer()
+                                .tooltip(tr("初始颜色"))
+                                .bg(rgb(color).alpha(opacity as f32 / 100.))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.select_tool_color(ToolColor::Initial(kind), color, cx)
+                                })),
+                        )
+                        .child(fields),
+                ),
+        )
+    }
+
     fn initial_editor(&self, config: ToolbarStyle, demo: bool, cx: &mut Cx) -> Div {
         let kind = self.ui.tools.toolbar_kind;
         let defaults = config.initial;
@@ -288,6 +431,9 @@ impl Settings {
             .filter(|t| t.slot(demo).is_some());
         let dark = self.cfg.dark;
         let mut bar = center().gap(px(2.));
+        if demo {
+            bar = bar.child(self.initial_color_button(config, cx));
+        }
         let mut tools = Property::ALL;
         tools.sort_by_key(|t| {
             t.slot(demo)
@@ -318,12 +464,19 @@ impl Settings {
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.ui.tools.initial_tool = if on { None } else { Some(t) };
+                        s.ui.tools.initial_color = false;
                         s.ui.tools.initial_form = None;
                         cx.notify()
                     })),
             );
+            if t == Property::Cursor {
+                bar = bar.child(self.initial_color_button(config, cx));
+            }
         }
         let base = column().child(self.group().p(px(8.)).child(bar));
+        if self.ui.tools.initial_color {
+            return base.child(self.initial_color_editor(config, cx));
+        }
         let Some(tool) = picked else {
             return base.child(
                 self.group()
@@ -448,10 +601,28 @@ impl Settings {
                     ui.row().fill().items_center().gap(3).children(|ui| {
                         let old = value;
                         ui.slider(&mut value, min..=max).step(1);
-                        ui.number_input(&mut value, min..=max)
-                            .no_steppers()
+                        // Keep partial numbers (e.g. the first 1 of 120) out
+                        // of the slider and the persisted settings until commit.
+                        let mut draft = ui.local("numeric-draft", Option::<String>::default);
+                        let mut text = draft.take().unwrap_or_else(|| value.to_string());
+                        let field = ui
+                            .text_input(&mut text)
+                            .max_length(8)
                             .small()
-                            .w(41);
+                            .w(47)
+                            .response();
+                        if value == old {
+                            if field.submitted() || field.lost_focus() {
+                                if let Ok(n) = text.trim().parse::<u32>() {
+                                    value = n.clamp(min, max);
+                                }
+                            } else if field.focused() {
+                                draft = Some(text);
+                            }
+                        }
+                        ui.local_mut("numeric-draft", Option::<String>::default, |saved| {
+                            *saved = draft
+                        });
                         if value != old {
                             let _ = owner.update(&mut c, |s, cx| {
                                 s.cfg

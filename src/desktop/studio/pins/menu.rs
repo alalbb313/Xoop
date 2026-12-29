@@ -189,6 +189,7 @@ fn items(pin: &Pin, focused: bool) -> Vec<Item> {
         list.push(zoom);
     }
     list.push(Item::separator());
+    list.push(Item::new("销毁贴图", Destroy));
     list.push(Item::new(if image { "关闭贴图" } else { "关闭" }, Close));
     list
 }
@@ -770,11 +771,12 @@ mod tests {
         let mut pin = sample();
         let rows = items(&pin, true);
         let actions = |entries: &[Item]| entries.iter().filter_map(|r| r.cmd).collect::<Vec<_>>();
-        assert_eq!(height(&rows), 444.);
+        assert_eq!(height(&rows), 444. + ROW);
         assert_eq!(
             actions(&rows),
             [
-                Copy, CopyFile, Save, Ocr, Import, Edit, Thumbnail, Focus, Top, Border, Close
+                Copy, CopyFile, Save, Ocr, Import, Edit, Thumbnail, Focus, Top, Border, Destroy,
+                Close
             ]
         );
         assert_eq!(
@@ -788,8 +790,8 @@ mod tests {
         assert_eq!(actions(&rows[15].children), [Crop(false), Crop(true)]);
         assert!(rows[14].children[2].checked);
         assert!(rows[10].checked && rows[11].checked && rows[12].checked);
-        assert_eq!(step(&rows, None, false), Some(17));
-        assert_eq!(step(&rows, Some(17), true), Some(0));
+        assert_eq!(step(&rows, None, false), Some(18));
+        assert_eq!(step(&rows, Some(18), true), Some(0));
         pin.view.original = Some(view::Frame {
             origin: (0., 0.),
             size: pin.size,

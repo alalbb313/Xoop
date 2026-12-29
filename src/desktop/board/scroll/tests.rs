@@ -184,7 +184,16 @@ fn same_window_long_toolbar_uses_original_order_and_selection_edge() {
     let tools = |bar: &Toolbar| bar.buttons.iter().map(|(t, _)| *t).collect::<Vec<_>>();
     assert_eq!(
         tools(&bar),
-        [Grip, Scroll, ScrollEdit, Pin, Save, Cancel, Copy]
+        [
+            Grip,
+            Scroll,
+            ScrollOffset,
+            ScrollEdit,
+            Pin,
+            Save,
+            Cancel,
+            Copy
+        ]
     );
     assert!((bar.panel.right() - 728.).abs() < 1.);
     assert!(bar.panel.y >= 580.);
@@ -202,6 +211,56 @@ fn same_window_long_toolbar_uses_original_order_and_selection_edge() {
     b.edit_scroll();
     assert_eq!(tools(&Toolbar::new(&b, SIZE)), tools(&bar));
 }
+#[test]
+fn offset_adds_the_exact_exterior_rows_once_and_restores_the_physical_crop() {
+    let mut b = scene();
+    let column = b.original_crop(Region {
+        y: 0,
+        h: b.full().h,
+        ..AREA
+    });
+    b.command(Tool::Long);
+    b.command(Tool::ScrollOffset);
+    assert!(b.offsetting() && !b.scrolling());
+    let bounds = b.screen_rect();
+    b.scroll_offset_wheel(120);
+    assert_eq!(b.scroll.as_ref().unwrap().area.y, 0);
+    b.scroll_offset_wheel(-600);
+    let s = b.scroll.as_ref().unwrap();
+    assert_eq!(s.area.y, s.desktop.h - AREA.h);
+    assert_eq!(s.live.page().image, column);
+    assert!(!s.live.active());
+    b.command(Tool::ScrollOffset);
+    assert!(!b.offsetting());
+    assert_eq!(b.screen_rect(), bounds);
+    assert_eq!(b.scroll.as_ref().unwrap().live.page().viewport(), AREA.y);
+    b.command(Tool::ScrollOffset);
+    b.scroll_offset_wheel(-120);
+    b.command(Tool::ScrollEdit);
+    assert!(b.scroll_editing() && !b.offsetting());
+    assert_eq!(b.screen_rect(), bounds);
+    assert_eq!(b.scroll_image(), column);
+}
+
+#[test]
+fn offset_wheel_outside_the_crop_takes_over_auto_without_scrolling_the_page() {
+    let mut a = App(scene(), None);
+    let mut ctx = cpui::Context::new(cpui::Theme::dark());
+    let mut frame = cpui::Offscreen::new_transparent(SIZE.0, SIZE.1, 1.).unwrap();
+    a.0.command(Tool::Long);
+    a.0.command(Tool::ScrollOffset);
+    a.0.command(Tool::Scroll);
+    assert!(a.0.scrolling());
+    ctx.input.pointer = Some((20., 20.));
+    ctx.input.scroll = 60.;
+    ctx.frame(&mut frame, &mut a);
+    assert!(!a.0.scrolling());
+    let s = a.0.scroll.as_ref().unwrap();
+    assert_eq!(s.area.y, AREA.y + 96);
+    assert_eq!(s.live.page().image.height(), AREA.h + 96);
+    assert!(!s.live.active());
+}
+
 #[test]
 fn pan_and_four_edges_share_one_crop_for_copy_save_and_pin() {
     let mut b = long();

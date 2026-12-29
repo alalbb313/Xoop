@@ -22,6 +22,27 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    pub fn restored(self, mut work_areas: impl Iterator<Item = Rect>) -> Self {
+        let Some(first) = work_areas.next() else {
+            return self;
+        };
+        let bounds = Rect::new(self.origin.0, self.origin.1, self.size.0, self.size.1);
+        if std::iter::once(first).chain(work_areas).any(|work| {
+            let visible = bounds.intersect(work);
+            visible.w >= self.size.0.min(16.) && visible.h >= self.size.1.min(16.)
+        }) {
+            return self;
+        }
+        // A detached display must not leave the restored pin unreachable.
+        Self {
+            origin: (
+                first.x + (first.w - self.size.0).max(0.) * 0.5,
+                first.y + (first.h - self.size.1).max(0.) * 0.5,
+            ),
+            ..self
+        }
+    }
+
     pub fn nearest_edge(self, (x, y): Point) -> Point {
         let (w, h) = self.size;
         let nearest = x.min(w - x).min(y).min(h - y);
@@ -168,21 +189,137 @@ pub(super) fn cover((w, h): Point, (iw, ih): (u32, u32), zoom: f32) -> Rect {
 const GREEN: Color = Color::hex(0x34c759);
 const WHITE: Color = Color::hex(0xffffff);
 
+/// A file, clipboard entry or recalled capture can already include a shadow.
+/// Resolve its opaque footprint once, without changing any exported pixels.
+#[derive(Clone, Copy)]
+pub(super) struct BakedFrame {
+    content: Rect,
+    radius: u32,
+}
+
+impl BakedFrame {
+    pub fn read(image: &cpui::Bitmap) -> Option<Self> {
+        let (width, height) = image.size();
+        let (w, h) = (width as usize, height as usize);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let data = image.rgba();
+        let opaque = |x: usize, y: usize| data[(y * w + x) * 4 + 3] >= 128;
+        if opaque(0, 0) && opaque(w - 1, 0) && opaque(0, h - 1) && opaque(w - 1, h - 1) {
+            return None;
+        }
+        let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+        let mut start = 0;
+        for y in 0..h {
+            if left == 0 && right == w && opaque(w / 2, y) {
+                bottom = y + 1;
+                continue;
+            }
+            let Some(x) = (0..w).find(|&x| opaque(x, y)) else {
+                continue;
+            };
+            if top == h {
+                top = y;
+                start = x;
+            }
+            left = left.min(x);
+            bottom = y + 1;
+            right = right.max((x..w).rfind(|&x| opaque(x, y)).unwrap() + 1);
+        }
+        if right <= left || bottom <= top {
+            return None;
+        }
+        let (cw, ch) = (right - left, bottom - top);
+        let radius = ((start - left) * 2).min(cw.min(ch) / 2) as u32;
+        (radius != 0 || cw != w || ch != h).then_some(Self {
+            content: Rect::new(left as f32, top as f32, cw as f32, ch as f32),
+            radius,
+        })
+    }
+
+    fn scaled(self, origin: Rect, scale: f32) -> Rect {
+        let r = self.content;
+        Rect::new(
+            origin.x + r.x * scale,
+            origin.y + r.y * scale,
+            r.w * scale,
+            r.h * scale,
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Shadow {
+    pub bounds: Rect,
+    pub radius: f32,
+    pub scale: f32,
+    pub color: u32,
+    pub alpha: f32,
+}
+
+impl Shadow {
+    pub fn padding(self) -> f32 {
+        (12. * self.scale).ceil()
+    }
+}
+
 // CPUI supplies trackpad distance in logical pixels, not one wheel notch per
 // frame. Keep the fractional remainder for slow drags and high refresh rates.
 #[cfg(unix)]
-fn trackpad_delta(pending: &mut f32, scroll: f32, opacity: bool) -> Option<i16> {
+fn trackpad_delta(pending: &mut f32, scroll: f32) -> Option<i16> {
     if !scroll.is_finite() || scroll == 0. {
         return None;
     }
-    let quantum = if opacity { 24. } else { 1. };
     *pending = (*pending - scroll * (120. / 48.)).clamp(-1200., 1200.);
-    let delta = (*pending / quantum).trunc() * quantum;
+    let delta = pending.trunc();
     *pending -= delta;
     (delta != 0.).then_some(delta as i16)
 }
 
 impl View {
+    fn appearance(
+        &self,
+        bounds: Rect,
+        (source_radius, source_shadow): (u32, Option<u32>),
+        zoom: f32,
+        hover: bool,
+        alpha: f32,
+    ) -> (f32, Option<Shadow>) {
+        let native = self.original.is_none() && self.crop.is_none();
+        let source = if native {
+            source_radius as f32 * zoom
+        } else {
+            0.
+        };
+        let border = if self.border {
+            f32::from(self.behavior.radius)
+        } else {
+            0.
+        };
+        let radius = source.max(border).min(bounds.w.min(bounds.h) * 0.5);
+        let hover_shadow = hover && !self.border && !self.locked && self.original.is_none();
+        let shadow = source_shadow
+            .filter(|_| native)
+            .map(|color| Shadow {
+                bounds,
+                radius,
+                scale: zoom,
+                color,
+                alpha,
+            })
+            .or_else(|| {
+                hover_shadow.then_some(Shadow {
+                    bounds,
+                    radius,
+                    scale: 1.,
+                    color: 0,
+                    alpha,
+                })
+            });
+        (radius, shadow)
+    }
+
     pub fn frame_wheel(&mut self, ui: &Ui<'_>) {
         #[cfg(windows)]
         if !self.wheel_mounted
@@ -198,20 +335,30 @@ impl View {
                 self.pending_scroll = 0.;
             }
             if !input.scroll_notches {
-                self.wheel.delta = trackpad_delta(
-                    &mut self.pending_scroll,
-                    input.scroll,
-                    self.behavior.wheel == 2 && !input.command,
-                );
+                self.wheel.delta = trackpad_delta(&mut self.pending_scroll, input.scroll);
                 return;
             }
         }
         self.wheel.frame(ui.input().scroll);
     }
 
-    pub fn adjust_opacity(&mut self, delta: i16) {
-        let change = (delta as f32 * 5. / 120.).round() as i32;
-        self.opacity = (self.opacity as i32 + change).clamp(5, 100) as u8;
+    pub fn opacity_wheel(&self, modified: bool) -> bool {
+        (self.behavior.wheel == 2) != modified
+    }
+
+    pub fn adjust_opacity(&mut self, delta: i16, modified: bool) {
+        // Carry sub-percent notches, including high-resolution Windows wheels.
+        let raw = self.opacity_remainder + i32::from(delta) * if modified { 10 } else { 5 };
+        let target = i32::from(self.opacity) + raw / 120;
+        self.opacity_remainder = if (5..=100).contains(&target) {
+            raw % 120
+        } else {
+            0
+        };
+        if target == i32::from(self.opacity) {
+            return;
+        }
+        self.opacity = target.clamp(5, 100) as u8;
         self.opacity_by_wheel = true;
         self.tip = Some((
             Instant::now() + Duration::from_millis(800),
@@ -305,10 +452,31 @@ impl View {
                 self.crop.unwrap_or(1.)
             },
         );
-        let mut style = Style::stack().fill().overflow_hidden().opacity(alpha);
-        if self.border {
-            style = style.rounded(7.);
+        let scale = r.w / image.size().0 as f32;
+        let baked = self
+            .baked
+            .filter(|_| self.original.is_none() && self.crop.is_none());
+        let bounds = baked.map_or(Rect::new(0., 0., w, h), |b| b.scaled(r, scale));
+        let (source_radius, source_shadow) = ink.frame_style();
+        let (radius, shadow) = self.appearance(
+            bounds,
+            (
+                source_radius.max(baked.map_or(0, |b| b.radius)),
+                source_shadow,
+            ),
+            scale,
+            pointer.is_some(),
+            alpha,
+        );
+        if self.shadow != shadow {
+            self.shadow = shadow;
+            ui.waker().wake();
         }
+        let style = Style::stack()
+            .fill()
+            .overflow_hidden()
+            .opacity(alpha)
+            .rounded(if baked.is_none() { radius } else { 0. });
         if let Some((end, _)) = self.tip {
             if end > now {
                 ui.request_repaint_after(end.duration_since(now));
@@ -339,11 +507,11 @@ impl View {
                     ui.container(
                         Style::row()
                             .absolute()
-                            .left(0.)
-                            .top(0.)
-                            .size(w, h)
+                            .left(bounds.x)
+                            .top(bounds.y)
+                            .size(bounds.w, bounds.h)
                             .border(2., GREEN)
-                            .rounded(7.),
+                            .rounded(radius),
                     )
                     .children(|_| {});
                 }
@@ -444,15 +612,13 @@ fn client_cursor(ui: &Ui<'_>) -> Option<Point> {
 #[cfg(all(test, unix))]
 #[test]
 fn trackpad_distance_does_not_depend_on_the_number_of_frames() {
-    for opacity in [false, true] {
-        let mut pending = 0.;
-        let slow: i16 = (0..96)
-            .filter_map(|_| trackpad_delta(&mut pending, -0.5, opacity))
-            .sum();
-        assert_eq!(slow, 120);
-        assert_eq!(trackpad_delta(&mut pending, 48., opacity), Some(-120));
-        assert_eq!(trackpad_delta(&mut pending, f32::NAN, opacity), None);
-    }
+    let mut pending = 0.;
+    let slow: i16 = (0..96)
+        .filter_map(|_| trackpad_delta(&mut pending, -0.5))
+        .sum();
+    assert_eq!(slow, 120);
+    assert_eq!(trackpad_delta(&mut pending, 48.), Some(-120));
+    assert_eq!(trackpad_delta(&mut pending, f32::NAN), None);
 }
 
 fn draw_button(
@@ -494,6 +660,19 @@ mod tests {
         size: (300., 200.),
     };
     #[test]
+    fn restore_preserves_a_negative_display_origin_until_it_disconnects() {
+        let main = Rect::new(0., 0., 1000., 800.);
+        let aux = Rect::new(-800., 0., 800., 800.);
+        let frame = Frame {
+            origin: (-650., 140.),
+            ..FRAME
+        };
+        assert_eq!(frame.restored([main, aux].into_iter()), frame);
+        assert_eq!(frame.restored([main].into_iter()).origin, (350., 300.));
+        assert_eq!(frame.restored(std::iter::empty()), frame);
+    }
+
+    #[test]
     fn opposite_zoom_keeps_the_nearest_edge_and_opacity_uses_raw_wheel_units() {
         for (cursor, anchor) in [
             ((10., 50.), (0., 50.)),
@@ -508,10 +687,26 @@ mod tests {
         }
         let mut view = View::default();
         for (delta, alpha) in [(-120, 95), (-240, 85), (24, 86), (-3000, 5), (3000, 100)] {
-            view.adjust_opacity(delta);
+            view.adjust_opacity(delta, false);
             assert_eq!(view.opacity, alpha);
             assert!(view.opacity_by_wheel);
         }
+    }
+    #[test]
+    fn ctrl_reverses_the_wheel_action_and_accumulates_small_notches() {
+        let mut view = View::default();
+        for mode in 0..=2 {
+            view.behavior.wheel = mode;
+            assert_eq!(view.opacity_wheel(false), mode == 2);
+            assert_eq!(view.opacity_wheel(true), mode != 2);
+        }
+        for _ in 0..120 {
+            view.adjust_opacity(-1, true);
+        }
+        assert_eq!(view.opacity, 90);
+        view.adjust_opacity(3000, true);
+        view.adjust_opacity(-12, true);
+        assert_eq!(view.opacity, 99);
     }
     #[test]
     fn cursor_pixel_is_fixed_at_high_dpi() {
@@ -570,6 +765,44 @@ mod tests {
         );
         let r = cover(t.size, (200, 100), 1.);
         assert_eq!((r.x, r.y, r.w, r.h), (-25., 0., 100., 50.));
+    }
+    #[test]
+    fn translucent_file_shadow_does_not_receive_a_second_border() {
+        let mut rgba = [0, 0, 0, 80].repeat(20 * 16);
+        for y in 4..12 {
+            for x in 4..16 {
+                rgba[(y * 20 + x) * 4 + 3] = 255;
+            }
+        }
+        let image = cpui::Bitmap::from_rgba(20, 16, rgba).unwrap();
+        let baked = BakedFrame::read(&image).unwrap();
+        assert_eq!(baked.content, Rect::new(4., 4., 12., 8.));
+        assert_eq!(
+            baked.scaled(Rect::new(0., 0., 10., 8.), 0.5),
+            Rect::new(2., 2., 6., 4.)
+        );
+        let clear = cpui::Bitmap::from_rgba(8, 8, vec![0; 8 * 8 * 4]).unwrap();
+        assert!(BakedFrame::read(&clear).is_none());
+    }
+    #[test]
+    fn border_radius_follows_captured_corners_and_hover_shadow_respects_lock() {
+        let mut view = View::default();
+        let shape = |v: &View, source, inside| {
+            v.appearance(Rect::new(0., 0., 300., 200.), source, 0.5, inside, 0.75)
+        };
+        assert_eq!(shape(&view, (0, None), true).0, 6.);
+        assert_eq!(shape(&view, (60, None), false).0, 30.);
+        assert!(shape(&view, (0, None), true).1.is_none());
+        view.border = false;
+        assert!(shape(&view, (0, None), false).1.is_none());
+        assert!(shape(&view, (0, None), true).1.is_some());
+        view.locked = true;
+        assert!(shape(&view, (0, None), true).1.is_none());
+        let captured = shape(&view, (64, Some(0xffaa00)), true).1.unwrap();
+        assert_eq!((captured.radius, captured.color), (32., 0xffaa00));
+        view.original = Some(FRAME);
+        view.locked = false;
+        assert!(shape(&view, (0, None), true).1.is_none());
     }
     #[test]
     fn hover_controls_and_translucent_lock_use_the_same_minimum_size() {
